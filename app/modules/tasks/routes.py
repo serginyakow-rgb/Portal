@@ -158,6 +158,7 @@ async def _render_board(
     *,
     assignee_id: int | None = None,
     query: str = "",
+    show_all: bool = False,
     saved: bool = False,
     deleted: bool = False,
     gcal: str = "",
@@ -184,7 +185,14 @@ async def _render_board(
     # Версия доски — до выборки карточек: страница показывает ровно то
     # состояние, отпечаток которого попал в data-board-version (см. task_board)
     version = await board_version(db, users)
-    tasks = await list_board(db, assignee_id=assignee_id, query=query)
+    # Столбцы: до BOARD_COLUMN_LIMIT карточек в каждом (ссылка «Показать все»
+    # открывает страницу с ?all=1). totals — полное число карточек столбца
+    page = await list_board(
+        db,
+        assignee_id=assignee_id,
+        query=query,
+        include_all=show_all,
+    )
     # Справочник контактов — для окна выбора у поля «Контакт» в окне
     # «Новая карточка» (кнопка справа от поля, js/tasks.js). Список берётся
     # при каждой отрисовке доски: контакты, добавленные в разделе
@@ -201,7 +209,9 @@ async def _render_board(
         "tasks/index.html",
         user=user,
         active_menu=MENU_TASKS,
-        columns=group_by_status(tasks),
+        columns=group_by_status(page.tasks),
+        totals=page.totals,
+        show_all=show_all,
         version=version,
         status_labels=STATUS_LABELS,
         status_order=STATUS_ORDER,
@@ -374,11 +384,16 @@ async def index_page(
     gcal: str = "",
     edited: bool = False,
     moved: str = "",
+    all: bool = False,
 ) -> HTMLResponse:
     """Доска задач: четыре столбца и фильтры (исполнитель и поиск).
 
     «Все сотрудники» (пустой `?assignee=`) — вся доска; конкретный
     сотрудник — его карточки и карточки без исполнителя.
+
+    ``?all=1`` снимает ограничение на число карточек в столбце: ссылку
+    «Показать все» шаблон выводит только тогда, когда столбец урезан
+    (BOARD_COLUMN_LIMIT).
 
     При входе в раздел (адрес без параметров, например пункт меню «Задачи»)
     в фильтре «Исполнитель» подставляется текущий сотрудник: доска сразу
@@ -391,7 +406,7 @@ async def index_page(
     # «Вход в раздел» — адрес без параметров: подставляем авторизованного
     # сотрудника. Пустой `?assignee=` (пункт «Все сотрудники») и любой
     # другой параметр означают осознанный выбор — адрес не переписываем.
-    if assignee is None and not any((q, saved, deleted, gcal, moved)):
+    if assignee is None and not any((q, saved, deleted, gcal, moved, all)):
         assignee_id = user.id
     else:
         assignee_id = _filter_assignee(assignee)
@@ -406,6 +421,7 @@ async def index_page(
         gcal=gcal,
         edited=edited,
         moved=moved,
+        show_all=all,
     )
 
 
@@ -456,6 +472,7 @@ async def task_board(
     user: CurrentUser,
     assignee: str | None = None,
     q: str = "",
+    all: bool = False,
 ) -> Response:
     """Столбцы доски фрагментом: js/sync.js подменяет ими доску без перезагрузки.
 
@@ -482,12 +499,16 @@ async def task_board(
     if assignee_id is not None and all(employee.id != assignee_id for employee in users):
         assignee_id = None
     version = await board_version(db, users)
-    tasks = await list_board(db, assignee_id=assignee_id, query=q)
+    # Лимит столбца и totals — как у страницы: фрагмент обязан повторять доску
+    # один в один, иначе после обновления карточки урезанного столбца пропали бы
+    page = await list_board(db, assignee_id=assignee_id, query=q, include_all=all)
     return mark_fragment(
         render_partial(
             request,
             "tasks/_board.html",
-            columns=group_by_status(tasks),
+            columns=group_by_status(page.tasks),
+            totals=page.totals,
+            show_all=all,
             status_labels=STATUS_LABELS,
             status_order=STATUS_ORDER,
             status_classes=STATUS_CLASSES,
@@ -981,6 +1002,10 @@ async def task_move(
     badge = await count_menu_badge(db, user.id)
     # Окна по сотрудникам у остальных ролей нет — им лишний запрос не нужен
     assignee_counts = await count_tasks_by_assignee(db) if user.role == "admin" else {}
+    # Версия доски после переноса: клиент запоминает её вместе с обновлённой
+    # карточкой, иначе следующий опрос увидел бы расхождение с data-board-version
+    # и зря перезапрашивал бы столбцы после каждого перетаскивания
+    version = await board_version(db, await list_users(db))
     return TaskMoveResult(
         assignee_id=moved.assignee_id,
         assignee_name=moved.assignee.full_name if moved.assignee else None,
@@ -990,6 +1015,7 @@ async def task_move(
         menu_mine=badge.mine,
         menu_due_soon=badge.due_soon,
         assignee_counts=assignee_counts,
+        version=version,
     )
 
 

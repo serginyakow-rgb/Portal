@@ -44,9 +44,17 @@ class Task(Base):
     # без него SQLite строил временное B-дерево для сортировки.
     # ix_tasks_due — порядок карточек по сроку (ORDER BY due_date) и значок
     # «срок истекает» в меню (WHERE due_date <= …).
+    # ix_tasks_due_position — та же выборка доски целиком: deleted_at, due_date
+    # и position закрывают её WHERE и дают готовый порядок внутри одинакового
+    # срока; EXPLAIN QUERY PLAN показывает «SEARCH tasks USING COVERING INDEX».
+    # Сортировку по выражению «без срока — в конце» индекс не покрывает:
+    # выражение в индексе (due_date IS NULL) SQLite-рефлексия SQLAlchemy
+    # не читает, и _ensure_indexes при повторном старте падал бы на
+    # «index already exists». Порядок «пустые в конце» остаётся в ORDER BY.
     __table_args__ = (
         Index("ix_tasks_board", "deleted_at", "status", "position"),
         Index("ix_tasks_due", "deleted_at", "due_date"),
+        Index("ix_tasks_due_position", "deleted_at", "due_date", "position"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

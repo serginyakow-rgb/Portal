@@ -91,6 +91,15 @@
         </noscript>
       </article>
       {% endfor %}
+      {# Столбец урезан BOARD_COLUMN_LIMIT: остальные карточки открываются
+         ссылкой, а не приходят в разметке. ?all=1 сохраняет фильтры доски
+         (assignee, q) и снимает ограничение — страница и опрос синхронизации
+         получают один и тот же полный столбец #}
+      {% if totals and totals[status_key] > columns[status_key]|length %}
+      <p class="panel__hint">Показаны первые {{ columns[status_key]|length }} из {{ totals[status_key] }}.
+        <a class="btn btn--ghost" href="?{{ board_filters }}&all=1">Показать все</a>
+      </p>
+      {% endif %}
       {# Подсказка есть в каждом столбце и скрыта, пока в нём есть карточки;
          так js/tasks.js может показать её после переноса последней карточки #}
       <p class="panel__hint" data-board-empty{% if columns[status_key] %} hidden{% endif %}>Карточек нет</p>

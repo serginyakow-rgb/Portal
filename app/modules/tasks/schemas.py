@@ -259,6 +259,11 @@ class TaskMoveResult(BaseModel):
     # Числа окна «Задачи по сотрудникам» после переноса: {id сотрудника:
     # карточек в «На очереди», «В работе» и «Проверка»}; «Готово» не входит
     assignee_counts: dict[int, int] = {}
+    # Версия доски после переноса (service.board_version). js/tasks.js
+    # записывает её в data-board-version через syncHandle.setVersion: карточка
+    # уже стоит на новом месте, и без этого ближайший опрос счёл бы разметку
+    # устаревшей и перезапросил столбцы после каждого перетаскивания
+    version: str = ""
 
 
 class TaskRead(BaseModel):

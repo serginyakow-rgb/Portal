@@ -4,6 +4,7 @@
 связи assignee (она загружается вместе с карточкой), а список сотрудников
 для фильтра роуты получают из auth.service.
 """
+import time
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -36,6 +37,31 @@ DUE_SOON_WORKDAYS = 2
 
 # Рабочая неделя: понедельник (0) — пятница (4); суббота и воскресенье — выходные
 WORKWEEK_DAYS = 5
+
+# Шаг позиции карточки в столбце. Перетаскивание ставит карточку между её
+# соседями (на середину промежутка) и не перенумеровывает весь столбец, как
+# раньше: дырки в нумерации порядку не мешают. Когда промежуток исчерпан,
+# столбец один раз перенумеровывается тем же шагом
+POSITION_STEP = 1024
+
+# Сколько карточек одного столбца отдаёт доска. На экране видно два-три
+# десятка, остальные открываются ссылкой «Показать все» (?all=1). Ограничение
+# защищает от разметки на тысячу карточек, которую собирает каждый опрос
+# синхронизации; на нынешних объёмах (десятки карточек) не срабатывает
+BOARD_COLUMN_LIMIT = 100
+
+# Кэш справочника контактов: список нужен окну «Новая карточка» на каждой
+# отрисовке доски, а меняется редко. Живёт в памяти процесса несколько секунд;
+# добавление, правка и удаление контакта его сбрасывают
+CONTACTS_CACHE_TTL = 5.0
+_contacts_cache: tuple[float, list[Contact]] | None = None
+
+
+def reset_contacts_cache() -> None:
+    """Забывает копию списка контактов: её сбрасывает каждая запись."""
+    global _contacts_cache
+    _contacts_cache = None
+
 
 # Столбцы, которые считаются текущей работой сотрудника: «На очереди» и «В работе».
 # По ним считается второе число метки «Задачи» в левом меню (count_menu_badge)
@@ -233,7 +259,26 @@ async def _next_position(db: AsyncSession, status: str) -> int:
         Task.status == status,
     )
     last = (await db.execute(stmt)).scalar()
-    return 0 if last is None else last + 1
+    return 0 if last is None else last + POSITION_STEP
+
+
+def _position_between(prev: Task | None, next_task: Task | None) -> int | None:
+    """Позиция между соседями в столбце; None — промежуток исчерпан.
+
+    Расстояние POSITION_STEP оставляет место для ~10 вставок в тот же
+    промежуток; когда соседние позиции стоят вплотную (разница меньше двух),
+    середины нет и столбец нужно перенумеровать.
+    """
+    if prev is None and next_task is None:
+        return 0
+    if prev is None:
+        return next_task.position - POSITION_STEP
+    if next_task is None:
+        return prev.position + POSITION_STEP
+    gap = next_task.position - prev.position
+    if gap < 2:
+        return None
+    return prev.position + gap // 2
 
 
 def _matches_query(task: Task, needle: str) -> bool:
@@ -247,12 +292,27 @@ def _matches_query(task: Task, needle: str) -> bool:
     return any(needle in (value or "").casefold() for value in fields)
 
 
+@dataclass(frozen=True)
+class BoardPage:
+    """Страница доски: показанные карточки и полное число карточек по столбцам.
+
+    ``totals`` считает все карточки под фильтром, а ``tasks`` — только те,
+    что попали в разметку (BOARD_COLUMN_LIMIT на столбец). Разница видна
+    в подсказке «Показаны первые N из M» под столбцом.
+    """
+
+    tasks: list[TaskListItem]
+    totals: dict[str, int]
+
+
 async def list_board(
     db: AsyncSession,
     *,
     assignee_id: int | None = None,
     query: str = "",
-) -> list[TaskListItem]:
+    column_limit: int | None = BOARD_COLUMN_LIMIT,
+    include_all: bool = False,
+) -> BoardPage:
     """Карточки доски в порядке показа: только неудалённые, по сроку.
 
     В каждом столбце срок идёт по возрастанию, карточки без срока («не задан»)
@@ -262,6 +322,11 @@ async def list_board(
     Фильтр по исполнителю показывает карточки выбранного сотрудника вместе
     с карточками без исполнителя: «ничьи» карточки остаются видны в списке
     любого сотрудника, иначе после выбора фильтра они терялись бы с доски.
+
+    ``column_limit`` ограничивает число карточек в каждом столбце
+    (BOARD_COLUMN_LIMIT), ``include_all`` снимает ограничение — этот флаг
+    приходит из адреса страницы (?all=1) по ссылке «Показать все». Полное
+    число карточек столбца возвращается в ``BoardPage.totals``.
 
     Автор карточки (``Task.author``) в разметку доски не попадает, поэтому
     связь не загружается (``noload``): иначе каждая карточка тянула бы второй
@@ -289,7 +354,18 @@ async def list_board(
     needle = query.strip().casefold()
     if needle:
         tasks = [task for task in tasks if _matches_query(task, needle)]
-    return [_to_list_item(task) for task in tasks]
+    totals: dict[str, int] = {status_key: 0 for status_key in STATUS_ORDER}
+    for task in tasks:
+        totals[task.status] = totals.get(task.status, 0) + 1
+    if column_limit is not None and not include_all:
+        shown: dict[str, int] = {status_key: 0 for status_key in STATUS_ORDER}
+        limited: list[Task] = []
+        for task in tasks:
+            shown[task.status] = shown.get(task.status, 0) + 1
+            if shown[task.status] <= column_limit:
+                limited.append(task)
+        tasks = limited
+    return BoardPage(tasks=[_to_list_item(task) for task in tasks], totals=totals)
 
 
 async def list_trash(db: AsyncSession) -> list[TaskListItem]:
@@ -496,8 +572,11 @@ async def move_task(
 ) -> Task:
     """Переносит карточку в столбец status на место position.
 
-    Позиции в исходном и целевом столбцах перенумеровываются подряд (0..n-1),
-    чтобы в порядке не появлялись дырки после каждого перетаскивания.
+    Позиция карточки — середина промежутка между её новыми соседями
+    (POSITION_STEP), поэтому перенос записывает одну строку, а не
+    перенумеровывает весь столбец, как раньше. Дырки в нумерации порядку
+    не мешают: столбец читается по position, id. Если промежуток исчерпан
+    (соседи стоят вплотную), столбец один раз перенумеровывается с шагом.
 
     Если карточку перенесли в другой столбец, целевой столбец сортируется
     по сроку по возрастанию (_due_sort_key): доска показывает карточки именно
@@ -513,7 +592,6 @@ async def move_task(
     old_status = task.status
     column_changed = old_status != status
     target = await _column_tasks(db, status, exclude_id=task.id)
-    source = await _column_tasks(db, old_status, exclude_id=task.id) if column_changed else []
 
     task.status = status
     moved_out_of_queue = old_status == DEFAULT_STATUS and status != DEFAULT_STATUS
@@ -527,10 +605,21 @@ async def move_task(
         # одинаковых сроках остаётся место, куда карточку бросили (сортировка
         # стабильная). Перестановка внутри столбца ручной порядок не меняет.
         target.sort(key=_due_sort_key)
-    for order, item in enumerate(target):
-        item.position = order
-    for order, item in enumerate(source):
-        item.position = order
+    index = next(order for order, item in enumerate(target) if item is task)
+    prev = target[index - 1] if index > 0 else None
+    following = target[index + 1] if index + 1 < len(target) else None
+    new_position = _position_between(prev, following)
+    if new_position is None:
+        # Соседи стоят вплотную: один раз нумеруем столбец заново с шагом,
+        # дальше перетаскивания снова пишут только одну позицию
+        for order, item in enumerate(target):
+            item.position = order * POSITION_STEP
+        prev = target[index - 1] if index > 0 else None
+        following = target[index + 1] if index + 1 < len(target) else None
+        new_position = _position_between(prev, following)
+        if new_position is None:
+            new_position = target[index].position
+    task.position = new_position
 
     await db.commit()
     if reassigned:
@@ -568,9 +657,21 @@ async def purge_task(db: AsyncSession, task: Task) -> None:
 
 
 async def list_contacts(db: AsyncSession) -> list[Contact]:
-    """Все контакты справочника в алфавитном порядке имён."""
+    """Все контакты справочника в алфавитном порядке имён.
+
+    Между записями отдаётся копия из памяти (CONTACTS_CACHE_TTL): справочник
+    нужен окну «Новая карточка» на каждой отрисовке доски. Объекты
+    отсоединены от сессии — их читают, а меняют через функции этого файла,
+    которые сбрасывают кэш.
+    """
+    global _contacts_cache
+    now = time.monotonic()
+    if _contacts_cache is not None and now - _contacts_cache[0] < CONTACTS_CACHE_TTL:
+        return list(_contacts_cache[1])
     result = await db.execute(select(Contact).order_by(Contact.name, Contact.id))
-    return list(result.scalars().all())
+    contacts = list(result.scalars().all())
+    _contacts_cache = (now, contacts)
+    return list(contacts)
 
 
 async def get_contact(db: AsyncSession, contact_id: int) -> Contact | None:
@@ -583,6 +684,7 @@ async def create_contact(db: AsyncSession, data: ContactInput) -> Contact:
     contact = Contact(name=data.name, phone=data.phone or None, email=data.email or None)
     db.add(contact)
     await db.commit()
+    reset_contacts_cache()
     await db.refresh(contact)
     return contact
 
@@ -593,6 +695,7 @@ async def update_contact(db: AsyncSession, contact: Contact, data: ContactInput)
     contact.phone = data.phone or None
     contact.email = data.email or None
     await db.commit()
+    reset_contacts_cache()
     await db.refresh(contact)
     return contact
 
@@ -601,3 +704,4 @@ async def delete_contact(db: AsyncSession, contact: Contact) -> None:
     """Удаляет контакт из справочника без возможности восстановления."""
     await db.delete(contact)
     await db.commit()
+    reset_contacts_cache()

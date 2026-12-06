@@ -291,6 +291,13 @@
           applyProgress(card, data);
           applyMenuBadge(data);
           applyAssignees(data);
+          // Версия доски после переноса: карточка уже стоит на новом месте
+          // (её поставил сам браузер), поэтому запоминаем версию — иначе
+          // ближайший опрос счёл бы разметку устаревшей и зря перезапросил
+          // бы столбцы после каждого перетаскивания
+          if (syncHandle && typeof data.version === "string" && data.version) {
+            syncHandle.setVersion(data.version);
+          }
         }
       })
       .catch(function () {
@@ -1156,6 +1163,12 @@
     var boardFilters =
       "?assignee=" + encodeURIComponent(board.getAttribute("data-board-assignee") || "") +
       "&q=" + encodeURIComponent(board.getAttribute("data-board-query") || "");
+    // Страница открыта по ссылке «Показать все» (?all=1): фрагмент
+    // запрашивается с тем же флагом, иначе после обновления столбец
+    // вернулся бы к BOARD_COLUMN_LIMIT карточкам
+    if (board.getAttribute("data-board-all") === "1") {
+      boardFilters += "&all=1";
+    }
 
     // Опрос возвращает {poll}: им пользуется удаление перетаскиванием на
     // «Корзину» (archiveCard), чтобы метка «Задачи» обновилась сразу

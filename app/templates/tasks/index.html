@@ -107,7 +107,8 @@
 <div class="board" data-board
      data-board-version="{{ version }}"
      data-board-assignee="{{ assignee_id or '' }}"
-     data-board-query="{{ query }}">
+     data-board-query="{{ query }}"
+     data-board-all="{{ 1 if show_all else 0 }}">
   {% include "tasks/_board.html" %}
 </div>
 {# Модальное окно создания: поля — те же части, что и на странице правки,
@@ -279,6 +280,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/sync.js') }}?v=1"></script>
-<script src="{{ url_for('static', path='js/tasks.js') }}?v=19"></script>
+<script src="{{ url_for('static', path='js/sync.js') }}?v=2"></script>
+<script src="{{ url_for('static', path='js/tasks.js') }}?v=20"></script>
 {% endblock %}

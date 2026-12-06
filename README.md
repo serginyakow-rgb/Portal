@@ -217,9 +217,33 @@ Test users, scope `.../auth/calendar`, Desktop-клиент) до проверк
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | время жизни токена | `480` |
 | `BACKUP_DIR` | папка резервных копий (файлы `portal-backup-*.json`) | `backups` |
 
+`DATABASE_URL` — единственная точка переключения базы: её читает и портал,
+и Alembic.
+
+```text
+SQLite (desktop-сборка Portal.exe):  sqlite+aiosqlite:///./portal.db
+PostgreSQL (сервер конторы):         postgresql+asyncpg://portal:пароль@127.0.0.1:5432/portal
+```
+
+На PostgreSQL портал при старте выполняет `alembic upgrade head` (схему ведут
+миграции из `alembic/versions/`), на SQLite — прежние `create_all` и
+`_ensure_indexes()`. Перенос данных из файла SQLite:
+
+```powershell
+python -m alembic upgrade head
+python scripts/migrate_sqlite_to_pg.py --dry-run
+python scripts/migrate_sqlite_to_pg.py
+```
+
+Порядок и подробности — [`PROJECT_MAP.md`](PROJECT_MAP.md), §2 и §11.
+
 ## Примечания
 
-- Таблицы создаются автоматически при старте приложения (`Base.metadata.create_all`), миграции Alembic пока не настроены. При изменении схемы существующей базы колонку добавляют вручную, например:
+- SQLite: таблицы создаются автоматически при старте приложения
+  (`Base.metadata.create_all`), миграций нет. PostgreSQL: схему приводит
+  `alembic upgrade head`, новые таблицы и колонки оформляются миграцией
+  (`alembic revision --autogenerate -m "…"`). При изменении схемы существующей
+  базы SQLite колонку добавляют вручную, например:
   `ALTER TABLE users ADD COLUMN password_plain VARCHAR(128);`
 - Пароли, заданные до появления просмотра, в открытом виде не сохранены (в списке видно «—»): администратору нужно выдать такой сотрудник новый пароль, после чего он появится в колонке «Пароль».
 - `styles.css` в корне — утверждённый дизайн-код; рабочие шаблоны используют только его классы (файл-копия — `app/static/css/styles.css`).

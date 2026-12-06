@@ -14,25 +14,25 @@
 
   <div class="cards">
     {% for calculator in block %}
-    <article class="card">
+    {% if calculator.url %}
+    {# Карточка калькулятора — ссылка: щелчок по любой её части открывает
+       страницу расчёта. Кнопки «Открыть» больше нет, зато работают Tab+Enter
+       и Ctrl+клик; курсор и подсветку при наведении даёт .card в styles.css. #}
+    <a class="card" href="{{ calculator.url }}" title="Открыть калькулятор">
       <div class="card__title">{{ calculator.title }}</div>
       {% if calculator.description %}
       <p class="card__meta">{{ calculator.description }}</p>
       {% endif %}
-
-      <div class="card__foot">
-        <div class="calc__row">
-          {% if calculator.url %}
-          <a class="btn btn--primary" href="{{ calculator.url }}"
-             title="Открыть калькулятор">Открыть</a>
-          {% else %}
-          {# Калькулятор ещё не готов: кнопка-заглушка ничего не открывает #}
-          <button class="btn btn--primary" type="button" disabled
-                  title="Калькулятор в разработке">Открыть</button>
-          {% endif %}
-        </div>
-      </div>
+    </a>
+    {% else %}
+    {# Калькулятор ещё не готов: карточка без ссылки ничего не открывает #}
+    <article class="card" title="Калькулятор в разработке">
+      <div class="card__title">{{ calculator.title }}</div>
+      {% if calculator.description %}
+      <p class="card__meta">{{ calculator.description }}</p>
+      {% endif %}
     </article>
+    {% endif %}
     {% else %}
     <p class="panel__hint">Калькуляторов пока нет.</p>
     {% endfor %}

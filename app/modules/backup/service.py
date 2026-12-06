@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
+from app.core.database import sync_sequences
 from app.modules.backup import registry
 from app.modules.backup.registry import BackupValidationError, ordered_sections
 from app.modules.backup.schemas import (
@@ -249,6 +250,20 @@ async def restore_backup(
                 "Не удалось восстановить данные — база осталась прежней: "
                 + (str(exc)[:200] or type(exc).__name__)
             ) from exc
+
+        # 2a. PostgreSQL: строки вставлены с явными id — поднимаем счётчики,
+        # иначе следующая карточка или сотрудник получит занятый ключ.
+        # На SQLite счётчик rowid растёт сам, вызов ничего не делает
+        try:
+            await sync_sequences(db)
+            # setval не откатывается, но открытую SELECT-ом транзакцию
+            # закрываем сразу: сессия запроса больше не держит снимок
+            await db.commit()
+        except Exception as exc:  # noqa: BLE001 - данные уже в базе
+            logger.warning("Счётчики id не обновлены: %s", exc)
+            registry.warn(
+                f"Счётчики id не обновлены: {str(exc)[:200] or type(exc).__name__}"
+            )
 
         # 3. Файлы Google — после commit: их сбой БД уже не откатывает
         report.google_files_restored = await _restore_files(

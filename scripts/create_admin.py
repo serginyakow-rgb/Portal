@@ -9,8 +9,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pydantic import ValidationError  # noqa: E402
+from starlette.concurrency import run_in_threadpool  # noqa: E402
 
-from app.core.database import async_session_maker, engine  # noqa: E402
+from app.core.database import (  # noqa: E402
+    async_session_maker,
+    engine,
+    upgrade_postgres_schema,
+)
 from app.db.base import Base  # noqa: E402
 from app.modules.auth import models as auth_models  # noqa: E402,F401
 from app.modules.auth.schemas import UserCreate  # noqa: E402
@@ -24,8 +29,13 @@ def _prompt_full_name() -> str:
 
 async def create_admin(full_name: str, password: str) -> int:
     """Создаёт администратора портала; возвращает код выхода процесса."""
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    if engine.url.get_backend_name() == "postgresql":
+        # PostgreSQL: схему создаёт Alembic — create_all обогнал бы
+        # alembic_version, и upgrade head упал бы на существующих таблицах
+        await run_in_threadpool(upgrade_postgres_schema)
+    else:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
     try:
         data = UserCreate(full_name=full_name, password=password, role="admin")

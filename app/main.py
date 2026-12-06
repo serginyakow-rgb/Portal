@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
 from app.core.config import get_settings
-from app.core.database import async_session_maker, engine
+from app.core.database import async_session_maker, engine, upgrade_postgres_schema
 from app.core.templating import MENU_PANEL, render
 from app.db.base import Base
 
@@ -48,9 +48,9 @@ async def _enable_sqlite_wal() -> None:
     AUTOCOMMIT. Сбой (например, файл открыт только на чтение) запуску
     не мешает: остаётся прежний журнал, портал работает как раньше.
     """
+    if engine.url.get_backend_name() != "sqlite":
+        return
     async with engine.connect() as conn:
-        if conn.dialect.name != "sqlite":
-            return
         autocommit = await conn.execution_options(isolation_level="AUTOCOMMIT")
         try:
             await autocommit.exec_driver_sql("PRAGMA journal_mode=WAL")
@@ -88,28 +88,48 @@ async def _ensure_indexes() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Создаёт таблицы БД и папку копий при старте, освобождает движок при остановке."""
+    """Готовит схему БД и папку копий при старте, освобождает движок при остановке.
+
+    PostgreSQL: схему ведут миграции Alembic (``alembic upgrade head``), поэтому
+    ``create_all`` и ``_ensure_indexes()`` не нужны — они пропускали бы
+    существующие таблицы и расходились бы с версией схемы в alembic_version.
+    SQLite (desktop-сборка Portal.exe): миграций нет, всё как раньше.
+    Апгрейд идёт в отдельном потоке: env.py Alembic поднимает свой цикл событий.
+    """
     await _enable_sqlite_wal()
     await _prepare_backup_dir()
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    await _ensure_indexes()
+    if engine.url.get_backend_name() == "postgresql":
+        await run_in_threadpool(upgrade_postgres_schema)
+    else:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        await _ensure_indexes()
     yield
     await engine.dispose()
 
 
 class NoCacheStaticFiles(StaticFiles):
-    """Статика с обязательной перепроверкой у сервера.
+    """Статика с явным Cache-Control: версия в адресе кэшируется, остальное — нет.
 
     Без заголовка Cache-Control браузер держит styles.css и app.js в
     эвристическом кеше и продолжает показывать старую вёрстку — правки
     интерфейса не доходили до сотрудников даже после обновления страницы.
+    Поэтому файл без `?v=N` браузер обязан перепроверять у сервера,
+    а версионированный (`?v=N` шаблоны меняют вместе с файлом) можно держать
+    в кеше год: новый номер версии даёт новый адрес.
     """
 
     async def get_response(self, path: str, scope: Any) -> Response:
         response = await super().get_response(path, scope)
         if response.status_code == 200:
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            # Адрес со ?v= версионирован в шаблонах: такой файл можно кешировать
+            # надолго, и браузер не перепроверяет его на каждом переходе
+            versioned = b"v=" in scope.get("query_string", b"")
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable"
+                if versioned
+                else "no-cache, must-revalidate"
+            )
         return response
 
 
@@ -117,6 +137,10 @@ app = FastAPI(title="Портал нотариальной конторы", life
 
 app.mount("/static", NoCacheStaticFiles(directory="app/static"), name="static")
 app.state.templates = Jinja2Templates(directory="app/templates")
+# Кириллица в data-атрибутах (tojson) без \uXXXX-эскейпов: разметка карточек
+# короче до трёх раз, браузер разбирает её быстрее. Экранирование <, >, &, '
+# остаётся прежним — его делает htmlsafe_json_dumps уже после этих настроек
+app.state.templates.env.policies["json.dumps_kwargs"] = {"ensure_ascii": False}
 
 
 # Маршруты без левого меню: метка им не нужна, а фрагмент доски запрашивается
@@ -146,6 +170,12 @@ async def tasks_menu_badge(
     ):
         async with async_session_maker() as db:
             user = await get_optional_user(request, db)
+            # Пользователя, найденного здесь, переиспользуют зависимости
+            # маршрута (auth.dependencies._resolve_user): иначе каждый GET
+            # читал одну и ту же строку users дважды. Сессия закрывается
+            # до call_next, поэтому объект приходит отсоединённым — все
+            # колонки уже загружены, а связей у User нет
+            request.state.user = user
             if user is not None:
                 request.state.tasks_badge = await count_menu_badge(db, user.id)
     return await call_next(request)

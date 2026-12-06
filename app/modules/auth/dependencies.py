@@ -13,6 +13,13 @@ from app.modules.auth.service import get_user_by_id
 
 async def _resolve_user(request: Request, db: AsyncSession) -> User | None:
     """Пытается определить пользователя по cookie; None — если сессии нет."""
+    # Middleware меню (app/main.py, tasks_menu_badge) уже нашла пользователя
+    # на этом GET: её объект лежит в request.state.user, повторный запрос
+    # к той же строке users не нужен. Атрибута нет на путях, которые
+    # middleware пропускает (статика и фрагмент доски), — там ищем сами
+    if hasattr(request.state, "user"):
+        return request.state.user
+
     token = request.cookies.get(TOKEN_COOKIE_NAME)
     if not token:
         return None

@@ -10,8 +10,8 @@ class Settings(BaseSettings):
 
     # Секрет для подписи JWT — обязательно заменить в рабочем окружении
     SECRET_KEY: str = "dev-secret-change-me"
-    # Строка подключения к БД (асинхронный драйвер; SQLite -> позже PostgreSQL)
-    DATABASE_URL: str = "sqlite+aiosqlite:///./portal.db"
+    # Строка подключения к PostgreSQL (асинхронный драйвер asyncpg)
+    DATABASE_URL: str = "postgresql+asyncpg://portal@127.0.0.1:5432/portal"
     # Время жизни access-токена в минутах (по умолчанию 8 часов)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
     # Папка резервных копий портала (portal-backup-*.json); создаётся при старте

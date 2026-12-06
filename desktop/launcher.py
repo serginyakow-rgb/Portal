@@ -3,9 +3,10 @@
 Установщик кладёт рядом с ``Portal.exe`` само приложение (``app/``), шаблоны,
 статику и служебные файлы. При запуске этот модуль:
 
-1. переходит в папку программы — от неё считаются ``portal.db``, ``backups/``,
-   ``.env`` и ``config/google_calendar/`` (все пути в проекте относительные);
-2. при первом запуске создаёт ``.env`` со случайным ``SECRET_KEY`` и заводит
+1. переходит в папку программы — от неё считаются ``.env``, ``backups/``,
+   ``config/google_calendar/`` и журнал (все пути в проекте относительные);
+2. при первом запуске создаёт ``.env`` со случайным ``SECRET_KEY`` (строку
+   подключения к PostgreSQL берёт из ``PORTAL_DATABASE_URL``) и заводит
    учётную запись нотариуса «Админ» с паролем «111111» (только в пустую базу,
    чтобы не затронуть уже работающий портал);
 3. поднимает uvicorn с ``app.main:app`` в фоновом потоке;
@@ -61,6 +62,10 @@ MUTEX_NAME = "Local\\NotaryPortalDesktopTray"
 # портала: пакет ставится «под ключ», пароль меняется в профиле сотрудника
 DEFAULT_ADMIN_NAME = "Админ"
 DEFAULT_ADMIN_PASSWORD = "111111"
+# Строка подключения к серверу PostgreSQL на этом же компьютере. Пароль роли
+# задаётся при установке базы; переменная окружения PORTAL_DATABASE_URL
+# подменяет значение (база на другом компьютере, другой порт или роль).
+DEFAULT_DATABASE_URL = "postgresql+asyncpg://portal:CHANGE-ME@127.0.0.1:5432/portal"
 
 logger = logging.getLogger("portal.desktop")
 
@@ -131,8 +136,9 @@ def ensure_env_file() -> None:
             "# Секрет для подписи JWT (сгенерирован автоматически)\n"
             f"SECRET_KEY={secret}\n"
             "\n"
-            "# Строка подключения к БД (асинхронный драйвер)\n"
-            "DATABASE_URL=sqlite+aiosqlite:///./portal.db\n"
+            "# Строка подключения к PostgreSQL (асинхронный драйвер asyncpg).\n"
+            "# База ставится вместе с порталом; пароль роли — вместо CHANGE-ME.\n"
+            f"DATABASE_URL={os.environ.get('PORTAL_DATABASE_URL') or DEFAULT_DATABASE_URL}\n"
             "\n"
             "# Время жизни access-токена в минутах\n"
             "ACCESS_TOKEN_EXPIRE_MINUTES=480\n"
@@ -145,6 +151,11 @@ def ensure_env_file() -> None:
             encoding="utf-8",
         )
         logger.info("Создан файл настроек %s", path)
+        if "CHANGE-ME" in (_env_value("DATABASE_URL") or ""):
+            logger.warning(
+                "В %s не указан пароль PostgreSQL: замените CHANGE-ME в DATABASE_URL",
+                path,
+            )
         return
 
     text = path.read_text(encoding="utf-8")
@@ -160,16 +171,19 @@ async def _create_default_admin() -> bool:
     """Заводит нотариуса в пустой базе портала; ``True`` — запись создана."""
     from sqlalchemy import func, select
 
-    from app.core.database import async_session_maker, engine
+    from app.core.database import (
+        async_session_maker,
+        engine,
+        upgrade_postgres_schema,
+    )
     from app.core.security import hash_password
-    from app.db.base import Base
-    from app.modules.auth import models as auth_models  # noqa: F401 — нужна таблица
     from app.modules.auth.models import User
     from app.modules.auth.schemas import name_key
 
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+        # Схему создают миграции Alembic: alembic.ini и папка alembic/ лежат
+        # рядом с программой. create_all не создал бы схему notary_probate
+        await asyncio.to_thread(upgrade_postgres_schema)
         async with async_session_maker() as session:
             total = await session.scalar(select(func.count()).select_from(User))
             if total:
@@ -451,7 +465,7 @@ def copy_to_clipboard(text: str) -> bool:
 
 
 def open_data_folder(icon=None, item=None) -> None:
-    """Пункт меню трея: папка с базой, копиями и настройками портала."""
+    """Пункт меню трея: папка с настройками, копиями и журналом портала."""
     open_path(app_dir())
 
 
@@ -503,7 +517,7 @@ def create_tray_icon(port: int):
     «Открыть в браузере» — страница входа на этом компьютере; «Адрес
     подключения для локальных ПК» — строка с адресом, щелчок копирует его
     в буфер обмена (меню трея Windows не даёт выделить текст); «Открыть папку
-    с данными» — база, резервные копии, настройки и журнал; «Выход» —
+    с данными» — резервные копии, настройки и журнал; «Выход» —
     останавливает сервер и убирает значок.
     """
     import pystray

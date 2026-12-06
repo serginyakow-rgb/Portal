@@ -18,7 +18,7 @@
 - Python 3.11+
 - FastAPI (ASGI-сервер: uvicorn)
 - SQLAlchemy 2.0 (ORM, async-движок)
-- SQLite (файл portal.db в корне; позже заменим на PostgreSQL)
+- PostgreSQL (asyncpg) — единственная база проекта; схема ведётся Alembic
 - Jinja2 (шаблоны HTML, рендеринг на сервере)
 - Alembic (миграции, но в этой задаче только инициализация конфигурации)
 - passlib[bcrypt] + python-jose[cryptography] для хеширования и JWT

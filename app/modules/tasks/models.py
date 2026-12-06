@@ -26,9 +26,9 @@ def now_utc() -> datetime:
     """Текущее время UTC без пояса — в том же виде, что CURRENT_TIMESTAMP в БД.
 
     Время пишет Python, а не только ``server_default``: ``CURRENT_TIMESTAMP``
-    в SQLite хранит секунды, и две правки внутри одной секунды давали один
-    и тот же ``updated_at``. По ``updated_at`` считается версия доски
-    (``service.board_version``), поэтому нужна микросекундная точность.
+    берёт время по часовому поясу сервера, а по ``updated_at`` считается
+    версия доски (``service.board_version``), поэтому нужны UTC и
+    микросекундная точность из Python.
     """
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -41,16 +41,15 @@ class Task(Base):
     # с «не удалено» (deleted_at IS NULL), дальше столбец или срок.
     # ix_tasks_board закрывает выборку столбца (WHERE status = ? ORDER BY
     # position, id) и поиск свободной позиции в его конце (MAX(position)):
-    # без него SQLite строил временное B-дерево для сортировки.
+    # без него планировщик добавлял бы отдельный шаг Sort.
     # ix_tasks_due — порядок карточек по сроку (ORDER BY due_date) и значок
     # «срок истекает» в меню (WHERE due_date <= …).
     # ix_tasks_due_position — та же выборка доски целиком: deleted_at, due_date
     # и position закрывают её WHERE и дают готовый порядок внутри одинакового
-    # срока; EXPLAIN QUERY PLAN показывает «SEARCH tasks USING COVERING INDEX».
+    # срока (Index Only Scan).
     # Сортировку по выражению «без срока — в конце» индекс не покрывает:
-    # выражение в индексе (due_date IS NULL) SQLite-рефлексия SQLAlchemy
-    # не читает, и _ensure_indexes при повторном старте падал бы на
-    # «index already exists». Порядок «пустые в конце» остаётся в ORDER BY.
+    # выражение (due_date IS NULL) в индексе не задано, поэтому порядок
+    # «пустые в конце» остаётся в ORDER BY.
     __table_args__ = (
         Index("ix_tasks_board", "deleted_at", "status", "position"),
         Index("ix_tasks_due", "deleted_at", "due_date"),

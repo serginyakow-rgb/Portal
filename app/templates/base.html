@@ -49,7 +49,17 @@
                 <path d="M16 17H8"/>
                 <path d="M10 9H8"/>
               </svg>
-              <span class="menu__text">База данных</span>
+              <span class="menu__text">База знаний</span>
+            </button>
+          </form>
+
+          <form method="get" action="/cases/">
+            <button class="menu__item {% if active_menu == 'probate_cases' %}is-active{% endif %}" type="submit">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 4h6l2 2h8v12H4z"/>
+                <path d="M4 8h16"/>
+              </svg>
+              <span class="menu__text">Наследственные дела</span>
             </button>
           </form>
 

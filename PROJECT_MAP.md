@@ -10,7 +10,7 @@
 ## 1. Назначение и состав
 
 Внутренний портал нотариальной конторы для локальной сети: серверный рендеринг
-Jinja2, FastAPI и SQLite. Клиентского фреймворка и сборщика нет — интерактивность
+Jinja2, FastAPI и PostgreSQL. Клиентского фреймворка и сборщика нет — интерактивность
 обеспечивают обычные ES5-скрипты из `app/static/js/`.
 
 | Параметр | Значение |
@@ -18,8 +18,8 @@ Jinja2, FastAPI и SQLite. Клиентского фреймворка и сбо
 | Точка входа | `app/main.py` → `app.main:app` |
 | Python | 3.11+ (в окружении 3.12) |
 | Веб-сервер | Uvicorn, обычно `http://127.0.0.1:8000` |
-| ORM | SQLAlchemy 2.0 async + `aiosqlite` (SQLite) / `asyncpg` (PostgreSQL) |
-| БД | SQLite `portal.db` в корне (desktop, в `.gitignore`) или PostgreSQL по `DATABASE_URL` |
+| ORM | SQLAlchemy 2.0 async + `asyncpg`, схема — Alembic (`alembic/versions/`) |
+| БД | PostgreSQL по `DATABASE_URL` (локально — переносной кластер `%LOCALAPPDATA%\PortalPostgreSQL`) |
 | Шаблоны | Jinja2, `app/templates/` |
 | Статика | `app/static/`, монтируется на `/static`: адреса со `?v=N` кэшируются на год (`immutable`), без версии — `no-cache` |
 | Авторизация | bcrypt + JWT HS256 в httpOnly-cookie `portal_token` |
@@ -46,7 +46,7 @@ flowchart LR
     Google["Google Calendar API<br/>внешний сервис"]
     Services["service.py модулей<br/>бизнес-логика"]
     ORM["SQLAlchemy async<br/>AsyncSession"]
-    DB[("SQLite<br/>portal.db")]
+    DB[("PostgreSQL<br/>portal")]
 
     Browser -->|HTTP| Main
     Browser -.->|GET /static| Static
@@ -89,7 +89,7 @@ flowchart LR
 - Все страницы рендерятся через `render()` из `app/core/templating.py`, который
   добавляет `user`, `initials`, `role_label`, `role_labels`, `active_menu`,
   `tasks_badge`. Фрагменты для JavaScript (например, порция карточек
-  «Базы данных») рендерит `render_partial()` из того же файла — без шапки,
+  «Базы знаний») рендерит `render_partial()` из того же файла — без шапки,
   меню и общего контекста.
 - Метку «Задачи» в меню (числа «ничьи | мои в работе» и число срочных карточек
   сотрудника) считает HTTP-middleware `tasks_menu_badge` в `app/main.py`: кладёт
@@ -131,7 +131,7 @@ Portal/
 │   │   ├── settings/            справочники и разделы настроек
 │   │   ├── tasks/               раздел «Задачи»: карточки канбан-доски, корзина
 │   │   │                        и справочник контактов (таблица contacts)
-│   │   └── templates_db/        база заготовок: разделы, теги, блоки
+│   │   └── templates_db/        база знаний: разделы, теги, блоки
 │   ├── templates/
 │   │   ├── base.html            общий каркас, шапка, меню, блок scripts
 │   │   ├── _macros.html         иконки и строки статуса
@@ -161,7 +161,8 @@ Portal/
 ├── alembic/                     миграции PostgreSQL: env.py, script.py.mako, versions/
 ├── scripts/create_admin.py      создание администратора
 ├── scripts/check_pages.py       проверка страниц: код, размер, время (только GET)
-├── scripts/migrate_sqlite_to_pg.py   перенос данных portal.db → PostgreSQL
+├── scripts/start_pg.bat         поднять переносной PostgreSQL (зовут run.bat/start.bat)
+├── scripts/stop_pg.bat          штатно остановить переносной PostgreSQL
 ├── styles.css                   утверждённый дизайн-код (корневая копия)
 ├── alembic.ini                  конфиг Alembic (DSN берётся из настроек портала)
 ├── requirements.txt             зафиксированные зависимости
@@ -171,12 +172,11 @@ Portal/
 ├── config/google_calendar/      ключ OAuth-клиента и токен (не в git)
 ├── backups/                     резервные копии портала portal-backup-*.json (не в git)
 ├── .env.example                 шаблон настроек
-├── portal.db                    локальная SQLite (не в git)
 ├── uvicorn.log                  лог запуска (игнорируется)
 └── uvicorn.err                  баннер запуска (игнорируется)
 ```
 
-`venv/`, `__pycache__/`, `.env`, `*.db` и `*.log` исключены через `.gitignore`.
+`venv/`, `__pycache__/`, `.env` и `*.log` исключены через `.gitignore`.
 
 ## 4. Функциональные модули
 
@@ -258,7 +258,7 @@ Portal/
 - считает чистую функцию `calculate_gosposhlina()`;
 - возвращает тот же шаблон с результатом или сообщением об ошибке.
 
-### 4.3. `app/modules/templates_db` — база заготовок
+### 4.3. `app/modules/templates_db` — база знаний
 
 | Файл | Назначение |
 | --- | --- |
@@ -517,7 +517,7 @@ Middleware `tasks_menu_badge` работает на каждый `GET` стра�
 | GET | `/calculators/gosposhlina` | авторизован | `gosposhlina_page` | `calculators/gosposhlina.html` |
 | POST | `/calculators/gosposhlina` | авторизован | `gosposhlina_calculate` | тот же шаблон с результатом или ошибкой (400) |
 
-### 5.4. База заготовок (`app/modules/templates_db/routes.py`)
+### 5.4. База знаний (`app/modules/templates_db/routes.py`)
 
 | Метод | Путь | Доступ | Обработчик | Шаблон / результат |
 | --- | --- | --- | --- | --- |
@@ -606,7 +606,7 @@ Middleware `tasks_menu_badge` работает на каждый `GET` стра�
 (та же кнопка есть и в окне «Редактирование карточки», там целевое поле —
 `edit-contact`), а в конце блока `content` лежит `<dialog id="contacts-picker"
 class="modal modal--contacts">` со списком справочника. Контакты в нём идут
-друг за другом, как теги в карточках «Базы данных» (мелкая кнопка с именем
+друг за другом, как теги в карточках «Базы знаний» (мелкая кнопка с именем
 без рамки и подчёркивания, `flex-wrap` переносит по ширине окна); телефон
 в списке не показывается — он лежит в `data-contact-phone` и попадает
 в поле вместе с именем. Щелчок по имени
@@ -651,8 +651,9 @@ class="modal modal--contacts">` со списком справочника. Ко
 показывает у правого края пункта значок `icon_due_alert` — тот же флаг,
 что `due_soon` у карточки доски, но посчитанный в SQL по границе
 `_due_soon_limit()`. «Готово» в третье число не входит: работа закрыта.
-Все три числа берутся одним запросом через `count(case …)`, без `FILTER` —
-он есть только с SQLite 3.30. Числа считает middleware на каждый `GET`
+Все три числа берутся одним запросом через `count(case …)` — `FILTER` не нужен,
+`count(case …)` считает все три счётчика одним проходом. Числа считает middleware
+на каждый `GET`
 (см. §5.1). Метка серверная, но не отстаёт от доски: после сохранения
 карточки она перерисовывается сразу (там `303`), а после перетаскивания —
 из ответа `POST /tasks/move/{id}` (`menu_unassigned`, `menu_mine`,
@@ -1132,29 +1133,21 @@ erDiagram
   У карточек прежних версий здесь встроенные значения (`gift`, `sale_minor`,
   …): при сохранении они заменяются типом по умолчанию из настроек (§5.6).
 - `tasks.updated_at` пишет Python (`models.now_utc`), а не `CURRENT_TIMESTAMP`:
-  у SQLite эта функция считает секунды, а по `updated_at` строится версия
-  доски для синхронизации экранов — две правки внутри одной секунды обязаны
-  давать разные метки. `server_default` оставлен для строк, вставленных
-  в обход ORM.
+  по `updated_at` строится версия доски для синхронизации экранов — две правки
+  внутри одной секунды обязаны давать разные метки, а значение должно быть
+  в UTC независимо от часового пояса сервера. `server_default` оставлен для
+  строк, вставленных в обход ORM.
 - Индексы `tasks` подобраны под сортировку доски: `ix_tasks_board`
   (`deleted_at`, `status`, `position`), `ix_tasks_due` (`deleted_at`,
   `due_date`) и `ix_tasks_due_position` (`deleted_at`, `due_date`, `position`).
-  В плане запроса столбца доски вместо `USE TEMP B-TREE FOR ORDER BY`
-  теперь `SEARCH tasks USING INDEX ix_tasks_board`, а сортировка по сроку идёт
-  по `ix_tasks_due`; выборка доски целиком по одному `deleted_at` читается
-  covering-индексом `ix_tasks_due_position`. Сортировку по выражению «без
-  срока — в конце» (`ORDER BY due_date IS NULL, …`) индекс не покрывает:
-  индекс по выражению SQLite-рефлексия SQLAlchemy не читает, и
-  `_ensure_indexes` при повторном старте падал бы на «index already exists»
-  (проверено). Все индексы объявлены в `__table_args__` модели, поэтому новая
-  база получает их сразу, а существующая — при первом старте
-  через `_ensure_indexes()`.
-- Схему SQLite создаёт `Base.metadata.create_all` при старте, недостающие
-  индексы досоздаёт `_ensure_indexes()` — так работают desktop-сборка и
-  локальная разработка. Схему PostgreSQL ведут миграции Alembic:
-  `lifespan` выполняет `alembic upgrade head` в отдельном потоке, `create_all`
-  и `_ensure_indexes()` для PostgreSQL не вызываются. Для существующей
-  SQLite-базы колонки добавляются вручную.
+  PostgreSQL читает их индексом, поэтому сортировка по сроку и порядку не уходит
+  в отдельный шаг `Sort`; выборка доски по одному `deleted_at` покрывается
+  индексом `ix_tasks_due_position`. Сортировку по выражению «без срока —
+  в конце» (`ORDER BY due_date IS NULL, …`) индекс не покрывает. Все индексы
+  объявлены в `__table_args__` модели и создаются миграцией Alembic.
+- Схему ведут миграции Alembic: `lifespan` выполняет `alembic upgrade head`
+  в отдельном потоке, поэтому новая таблица или колонка появляется миграцией,
+  а не `create_all`.
 - `contacts` — плоский справочник кнопки «Контакты» в разделе «Задачи»: имя
   обязательно, телефон и почта необязательны и лежат как `NULL`, если поля
   пусты. Внешних ключей нет, поэтому таблица не зависит ни от `users`, ни от
@@ -1220,7 +1213,7 @@ POST /calculators/gosposhlina
 
 При ошибке валидации возвращается `400` и та же страница с текстом ошибки.
 
-### 8.4. Работа с базой заготовок
+### 8.4. Работа с базой знаний
 
 ```text
 GET /templates-db/?section_id=&saved=&deleted=
@@ -1500,15 +1493,14 @@ middleware tasks_menu_badge (GET, кроме /static) → request.state.tasks_ba
 
 ### Изменение схемы БД
 
-- Таблицы создаются автоматически только при первом запуске; `create_all` не
-  добавляет колонки в существующую таблицу.
-- Для локальной SQLite колонку добавляют вручную через `ALTER TABLE`.
-- PostgreSQL: схему меняет миграция Alembic — `alembic revision --autogenerate
-  -m "…"` (проверить файл), затем `alembic upgrade head`; портал выполняет
+- Схему меняет только миграция Alembic: `alembic revision --autogenerate -m "…"`
+  (проверить файл), затем `alembic upgrade head`; портал выполняет
   `upgrade head` и сам при следующем старте.
-- Последовательности `id` после восстановления копии и после переноса из SQLite
-  поднимает `core.database.sync_sequences`: строки приходят с явными `id`,
-  а счётчик сам не растёт. На SQLite вызов ничего не делает.
+- `create_all` не используется: он не добавляет колонки в существующую таблицу,
+  поэтому даже для новой колонки нужна миграция.
+- Последовательности `id` после восстановления копии поднимает
+  `core.database.sync_sequences`: строки приходят с явными `id`, а счётчик сам
+  не растёт.
 - После изменения модели обновить `schemas.py`, `service.py`, формы и шаблоны.
 
 ## 10. Запуск и проверка
@@ -1537,11 +1529,11 @@ python scripts/create_admin.py --name "Иванов Иван Иванович" -
 `app/`. `desktop/launcher.py` поднимает тот же `app.main:app` через `uvicorn`
 в фоновом потоке, открывает браузер и держит значок в трее (pystray). Каталог
 программы — рабочий каталог процесса, поэтому относительные пути портала
-(`portal.db`, `backups/`, `.env`, `config/google_calendar/`) указывают рядом
-с `Portal.exe`; `.env` создаётся при первом запуске со случайным `SECRET_KEY`,
-а в пустую базу тогда же добавляется нотариус «Админ» с паролем `111111`
-(`seed_default_admin`: пакет ставится «под ключ», данные существующей
-установки не меняются).
+(`backups/`, `.env`, `config/google_calendar/`) указывают рядом
+с `Portal.exe`; `.env` создаётся при первом запуске со случайным `SECRET_KEY`
+и строкой подключения к PostgreSQL, а если в базе ещё нет сотрудников, тогда же
+добавляется нотариус «Админ» с паролем `111111` (`seed_default_admin`: пакет
+ставится «под ключ», данные существующей установки не меняются).
 
 ```text
 desktop/launcher.py            сервер + трей (ключи --autostart, --no-browser,
@@ -1554,7 +1546,8 @@ desktop/build.py               сборка одной командой (pip -> 
 ```
 
 Порядок сборки: `desktop/build.py` → `dist/Portal/Portal.exe` (+ рядом копии
-`app/templates`, `app/static`, `scripts/create_admin.py`, `portal.ico`) →
+`app/templates`, `app/static`, `alembic.ini` с папкой `alembic/`,
+`scripts/create_admin.py`, `portal.ico`) →
 `output/Portal-Setup-<версия>.exe`. Шаблоны и статика кладутся рядом с exe
 намеренно: `app/main.py` монтирует их относительными путями от рабочего
 каталога, а не от `_internal`. Версию задаёт `desktop/build.py` (`--version`,
@@ -1599,8 +1592,8 @@ desktop/build.py               сборка одной командой (pip -> 
 | Компиляция всего пакета | `python -m compileall -q app` |
 | Компиляция шаблонов | Jinja2 `Environment.get_template()` по всем `app/templates/**/*.html` |
 | Пробелы в diff | `git diff --check` |
-| Схема PostgreSQL | `python -m alembic upgrade head`, затем `python -m alembic current` → `0001_initial (head)`; `python -m alembic revision --autogenerate -m "сверка"` даёт пустой diff (миграция совпадает с моделями), лишний файл удалить |
-| Перенос данных в PostgreSQL | `python scripts/migrate_sqlite_to_pg.py --dry-run`, затем без флага; повторный запуск печатает «добавлено 0» по всем таблицам |
+| Схема PostgreSQL | `python -m alembic upgrade head`, затем `python -m alembic current` → `0002_probate_cases (head)`; `python -m alembic check` → «No new upgrade operations detected» (сверка моделей со схемой, включая таблицы схемы `notary_probate`) |
+| Перенос данных в PostgreSQL | восстановление из резервной копии портала: `POST /settings/backup/restore` или файл `backups/portal-backup-*.json` |
 | HTTP и наличие элементов | `python scripts/check_pages.py` — коды, размер ответа, медиана времени; вход от первого активного admin, только GET. Разовые проверки — одноразовый Python-скрипт с cookie `portal_token` |
 | Клиентский расчёт | Node + DOM-заглушка, загрузка реального JS |
 | Вёрстка | headless Chrome, сравнение `getBoundingClientRect()` |
@@ -1625,8 +1618,8 @@ desktop/build.py               сборка одной командой (pip -> 
 - **Схема PostgreSQL ведётся Alembic**: `alembic.ini` и пакет `alembic/`
   (`env.py` берёт DSN из настроек портала, `versions/0001_initial.py` —
   начальная схема). `lifespan` выполняет `upgrade head` в отдельном потоке,
-  поэтому серверная база обновляется сама при старте. SQLite-сборка
-  по-прежнему живёт на `create_all` и `_ensure_indexes()`; общих миграций нет.
+  поэтому база обновляется сама при старте; других механизмов схемы
+  (`create_all`) в проекте нет.
 - **Диагностические файлы выведены из git**: `app/static/_probe.html` и
   `uvicorn.err` не относятся к порталу и убраны из индекса (`936e469`);
   `*.err` теперь в `.gitignore`, файлы остаются на диске.
@@ -1650,24 +1643,25 @@ desktop/build.py               сборка одной командой (pip -> 
   но не могут переподключить аккаунт.
 - **Ключ и токен Google вне git**: `config/google_calendar/` в `.gitignore`; при
   переносе портала папку копируют вручную, иначе связь настраивается заново.
-- **SQLite**: один локальный файл `portal.db`; база работает в режиме WAL
-  (включается при старте, `app/main.py::_enable_sqlite_wal`), а каждое соединение
-  получает `PRAGMA synchronous=NORMAL` (`app/core/database.py`, листенер события
-  `connect`). С WAL это безопасно — при отключении питания теряется максимум
-  последняя транзакция, — зато commit перестаёт ждать fsync журнала: изолированный
-  замер на 2000 карточках даёт 2.79 → 0.05 мс на коммит. Таймаут ожидания
-  блокировки — 15 с (`app/core/database.py`). Рядом появляются `portal.db-wal`
-  и `portal.db-shm` (в `.gitignore`). Копию данных портала снимают в разделе
-  «Резервное копирование» на работающем портале: чтение идёт по живой базе.
-  Копия самого файла SQLite (для переноса на другой компьютер) по-прежнему
-  делается при остановленном сервере — после чистой остановки журнал
-  схлопывается в основной файл.
+- **PostgreSQL — единственная база**: адрес задаётся строкой
+  `DATABASE_URL=postgresql+asyncpg://…` в `.env`; файловых баз в проекте нет.
 - **PostgreSQL**: серверная база (`DATABASE_URL=postgresql+asyncpg://…`)
   работает без прагм и WAL — вместо них пул соединений (`pool_size` 10,
   `max_overflow` 20, `pool_pre_ping`: разрыв соединения после перезапуска
   сервера БД не роняет запрос) и сессия с `timezone=UTC`, чтобы `now()`
   совпадал с `now_utc()` моделей. Схему ведёт Alembic, последовательности
   после восстановления копии поднимает `sync_sequences`.
+  На этом компьютере работает переносная сборка PostgreSQL 17.5 из
+  `%LOCALAPPDATA%\PortalPostgreSQL` (`pgsql` — программа, `data` — кластер,
+  `pg.log` — журнал, `credentials.txt` — пароли ролей): установка не нужна,
+  служба в системе не регистрируется. `run.bat` и `start.bat` поднимают
+  сервер шагом «3b» через `scripts\start_pg.bat` (порт 5432 занят — скрипт
+  молча выходит), останавливает `scripts\stop_pg.bat`. Кластер создан
+  с `-E UTF8 --locale=C`, поэтому порядок строк детерминированный (побайтовый)
+  и не зависит от локали системы.
+  Для `alembic check` в `alembic/env.py` включены `include_schemas=True`
+  и фильтр `include_name`: без них таблица `notary_probate.cases` не видна
+  инспектору и миграция считается «новой» на каждом прогоне.
 - **Синхронизация экранов — опросом, без WebSocket**: `js/sync.js` спрашивает
   состояние раздела каждые 5 секунд, поэтому чужая правка появляется на экране
   с задержкой до 5 с. Пока открыто окно правки или карточку перетаскивают,

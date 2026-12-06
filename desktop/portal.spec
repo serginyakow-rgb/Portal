@@ -3,9 +3,10 @@
 
 Запускается из ``desktop/build.py``. Результат — папка ``desktop/dist/Portal``:
 ``Portal.exe`` без консоли, ``_internal`` с библиотеками и рядом копии
-``app/templates``, ``app/static``, ``scripts/create_admin.py``, ``portal.ico``.
-Приложение подключает шаблоны и статику относительными путями, поэтому копии
-кладутся именно рядом с exe, а не внутрь ``_internal``.
+``app/templates``, ``app/static``, ``alembic.ini``, ``alembic/``,
+``scripts/create_admin.py``, ``portal.ico``. Приложение подключает шаблоны
+и статику относительными путями, а Alembic ищет миграции от рабочей папки,
+поэтому копии кладутся именно рядом с exe, а не внутрь ``_internal``.
 """
 from pathlib import Path
 
@@ -39,12 +40,12 @@ hiddenimports = [
     "python_multipart",
     "python_multipart.multipart",
     # SQLAlchemy подключает диалект и драйвер по строке из DATABASE_URL
-    "sqlalchemy.dialects.sqlite",
-    "sqlalchemy.dialects.sqlite.aiosqlite",
-    "sqlalchemy.dialects.sqlite.pysqlite",
+    "sqlalchemy.dialects.postgresql",
+    "sqlalchemy.dialects.postgresql.asyncpg",
     # Асинхронный драйвер и greenlet: SQLAlchemy загружает их через importlib
-    "aiosqlite",
-    "aiosqlite.core",
+    "asyncpg",
+    "asyncpg.protocol",
+    "asyncpg.protocol.protocol",
     "greenlet",
     # passlib ищет обработчики паролей по имени схемы («bcrypt»)
     "passlib.handlers.bcrypt",
@@ -61,6 +62,9 @@ hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("passlib")
 hiddenimports += collect_submodules("googleapiclient.discovery")
 hiddenimports += collect_submodules("googleapiclient.http")
+# Alembic поднимается из кода (app.core.database.upgrade_postgres_schema) и
+# загружает окружение по имени модуля — статический анализ его не находит
+hiddenimports += collect_submodules("alembic")
 
 a = Analysis(
     [str(DESKTOP_DIR / "launcher.py")],
@@ -72,7 +76,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     # tkinter в портале не используется: без него сборка легче на ~10 МБ
-    excludes=["tkinter", "pytest", "alembic"],
+    excludes=["tkinter", "pytest"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

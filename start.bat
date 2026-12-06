@@ -87,15 +87,18 @@ goto :db
 :env_ok
 echo [3/5] файл настроек .env найден
 
-rem --- 4. первый администратор, только пока нет базы ---
+rem --- 3b. локальный PostgreSQL ---
+rem  Скрипт поднимает сервер базы из %LOCALAPPDATA%\PortalPostgreSQL,
+rem  если он ещё не слушает порт 5432.
+call "%ROOT%\scripts\start_pg.bat"
+
+
+rem --- 4. первый администратор (нужен только пустой базе) ---
 :db
-if exist "%ROOT%\portal.db" goto :db_ok
-echo [4/5] базы данных нет - создайте администратора, вход по имени сотрудника
-"%PY%" "%ROOT%\scripts\create_admin.py"
+echo [4/5] база данных: PostgreSQL из файла .env
+rem  --if-empty: если сотрудники уже есть, скрипт выходит без вопросов
+"%PY%" "%ROOT%\scripts\create_admin.py" --if-empty
 if errorlevel 1 goto :fail
-goto :port
-:db_ok
-echo [4/5] база данных найдена: portal.db
 
 rem --- 5. свободен ли порт ---
 :port

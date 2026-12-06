@@ -9,6 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pydantic import ValidationError  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy.exc import ProgrammingError  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
 
 from app.core.database import (  # noqa: E402
@@ -16,8 +18,8 @@ from app.core.database import (  # noqa: E402
     engine,
     upgrade_postgres_schema,
 )
-from app.db.base import Base  # noqa: E402
 from app.modules.auth import models as auth_models  # noqa: E402,F401
+from app.modules.auth.models import User  # noqa: E402
 from app.modules.auth.schemas import UserCreate  # noqa: E402
 from app.modules.auth.service import create_user, get_user_by_name  # noqa: E402
 
@@ -27,15 +29,29 @@ def _prompt_full_name() -> str:
     return input("Имя администратора (ФИО): ").strip()
 
 
+async def has_users() -> bool:
+    """True — в портале уже есть сотрудники.
+
+    Таблицы может ещё не быть (база создана только что): это тоже «сотрудников
+    нет». Тогда функция возвращает False, и вызывающий создаст администратора
+    вместе с миграциями.
+    """
+    try:
+        async with async_session_maker() as session:
+            total = await session.scalar(select(func.count()).select_from(User))
+            return bool(total)
+    except ProgrammingError:
+        return False
+    finally:
+        # Пул освобождается: следующий вызов поднимет своё соединение
+        await engine.dispose()
+
+
 async def create_admin(full_name: str, password: str) -> int:
     """Создаёт администратора портала; возвращает код выхода процесса."""
-    if engine.url.get_backend_name() == "postgresql":
-        # PostgreSQL: схему создаёт Alembic — create_all обогнал бы
-        # alembic_version, и upgrade head упал бы на существующих таблицах
-        await run_in_threadpool(upgrade_postgres_schema)
-    else:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+    # Схему создаёт Alembic: create_all обогнал бы alembic_version,
+    # и upgrade head упал бы на существующих таблицах
+    await run_in_threadpool(upgrade_postgres_schema)
 
     try:
         data = UserCreate(full_name=full_name, password=password, role="admin")
@@ -65,7 +81,17 @@ def main() -> int:
     )
     parser.add_argument("--name", help="Имя администратора на русском: «Иванов Иван Иванович»")
     parser.add_argument("--password", help="Пароль (если не указан, будет запрошен скрытно)")
+    parser.add_argument(
+        "--if-empty",
+        action="store_true",
+        help="создавать администратора, только если в портале ещё нет сотрудников",
+    )
     args = parser.parse_args()
+
+    # Запуск из run.bat/start.bat: на работающем портале ничего не спрашиваем
+    if args.if_empty and asyncio.run(has_users()):
+        print("В портале уже есть сотрудники — создание администратора не требуется.")
+        return 0
 
     full_name = args.name or _prompt_full_name()
     password = args.password or getpass("Пароль: ")

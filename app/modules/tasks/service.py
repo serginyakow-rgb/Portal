@@ -285,8 +285,8 @@ def _matches_query(task: Task, needle: str) -> bool:
     """Совпадение поисковой строки хотя бы с одним полем карточки.
 
     Ищем по заголовку, контакту и описанию без учёта регистра. Сравнение
-    идёт в Python: SQLite приводит регистр только у латиницы, поэтому
-    LIKE по запросу «дкп» не нашёл бы карточку «ДКП».
+    идёт в Python: LIKE в PostgreSQL учитывает регистр и не сворачивает
+    кириллицу, поэтому поиск «дкп» не нашёл бы карточку «ДКП».
     """
     fields = (task.title, task.contact, task.description)
     return any(needle in (value or "").casefold() for value in fields)
@@ -427,8 +427,8 @@ async def count_menu_badge(db: AsyncSession, user_id: int) -> TasksMenuBadge:
     же рабочих столбцах (MENU_BADGE_DUE_STATUSES): по нему base.html показывает
     значок предупреждения слева от метки, такой же, как в карточке доски.
 
-    Все числа считаются одним запросом: count(case …) на SQLite подходит
-    везде, в отличие от FILTER, доступного только с 3.30.
+    Все числа считаются одним запросом: count(case …) считает три счётчика
+    за один проход и не требует FILTER.
     """
     mine_condition = and_(
         Task.assignee_id == user_id,

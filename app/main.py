@@ -8,16 +8,17 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
+from app.api.v1.cases import router as cases_api_router
 from app.core.config import get_settings
 from app.core.database import async_session_maker, engine, upgrade_postgres_schema
+from app.core.errors import register_error_handlers
 from app.core.templating import MENU_PANEL, render
-from app.db.base import Base
 
-# Модели импортируются до create_all, иначе SQLAlchemy не знает о таблицах
+# Модели импортируются, чтобы таблицы попали в Base.metadata: по нему работает
+# Alembic (миграции) и модуль резервного копирования
 from app.modules.auth import models as auth_models  # noqa: F401
 from app.modules.auth.dependencies import CurrentUser, get_optional_user
 from app.modules.auth.routes import router as auth_router
@@ -33,29 +34,12 @@ from app.modules.tasks.routes import router as tasks_router
 from app.modules.tasks.service import count_menu_badge
 from app.modules.templates_db.routes import router as templates_db_router
 
+# Модель реестра наследственных дел: импорт регистрирует таблицу в Base.metadata
+from app.models import case as case_models  # noqa: F401 (таблица notary_probate.cases)
+from app.web.routes import router as cases_web_router
+
 
 logger = logging.getLogger(__name__)
-
-
-async def _enable_sqlite_wal() -> None:
-    """Переводит SQLite-базу в режим WAL; для других СУБД ничего не делает.
-
-    Синхронизация разделов добавляет постоянные чтения (экраны сотрудников
-    опрашивают сервер каждые несколько секунд), а в журнале по умолчанию
-    чтения ждут каждую запись. WAL позволяет читать во время записи; прагма
-    хранится в самом файле базы, поэтому её достаточно выставить при старте.
-    Внутри транзакции журнал не переключается — запрос идёт в режиме
-    AUTOCOMMIT. Сбой (например, файл открыт только на чтение) запуску
-    не мешает: остаётся прежний журнал, портал работает как раньше.
-    """
-    if engine.url.get_backend_name() != "sqlite":
-        return
-    async with engine.connect() as conn:
-        autocommit = await conn.execution_options(isolation_level="AUTOCOMMIT")
-        try:
-            await autocommit.exec_driver_sql("PRAGMA journal_mode=WAL")
-        except SQLAlchemyError as exc:
-            logger.warning("Режим WAL для SQLite не включён: %s", exc)
 
 
 async def _prepare_backup_dir() -> None:
@@ -72,38 +56,17 @@ async def _prepare_backup_dir() -> None:
         logger.warning("Папка резервных копий %s недоступна: %s", directory, exc)
 
 
-async def _ensure_indexes() -> None:
-    """Создаёт недостающие индексы у уже существующих таблиц.
-
-    ``create_all`` создаёт индексы только вместе с новой таблицей, а таблицу,
-    которая уже есть в базе (portal.db на сервере конторы), он пропускает.
-    Поэтому индексы, добавленные в модели позже, досоздаются отдельно:
-    ``checkfirst=True`` пропускает уже созданные, то есть запуск повторяем.
-    """
-    async with engine.begin() as conn:
-        for table in Base.metadata.sorted_tables:
-            for index in table.indexes:
-                await conn.run_sync(index.create, checkfirst=True)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Готовит схему БД и папку копий при старте, освобождает движок при остановке.
 
-    PostgreSQL: схему ведут миграции Alembic (``alembic upgrade head``), поэтому
-    ``create_all`` и ``_ensure_indexes()`` не нужны — они пропускали бы
-    существующие таблицы и расходились бы с версией схемы в alembic_version.
-    SQLite (desktop-сборка Portal.exe): миграций нет, всё как раньше.
-    Апгрейд идёт в отдельном потоке: env.py Alembic поднимает свой цикл событий.
+    Схему ведут миграции Alembic (``alembic upgrade head``): на PostgreSQL
+    ``create_all`` не создаёт схему notary_probate и расходится с версией
+    в alembic_version. Апгрейд идёт в отдельном потоке: env.py Alembic
+    поднимает свой цикл событий.
     """
-    await _enable_sqlite_wal()
     await _prepare_backup_dir()
-    if engine.url.get_backend_name() == "postgresql":
-        await run_in_threadpool(upgrade_postgres_schema)
-    else:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        await _ensure_indexes()
+    await run_in_threadpool(upgrade_postgres_schema)
     yield
     await engine.dispose()
 
@@ -142,6 +105,10 @@ app.state.templates = Jinja2Templates(directory="app/templates")
 # остаётся прежним — его делает htmlsafe_json_dumps уже после этих настроек
 app.state.templates.env.policies["json.dumps_kwargs"] = {"ensure_ascii": False}
 
+# Ошибки API в едином формате {"detail", "code"}: AppError из сервисов и
+# ошибки разбора запроса. Обработчики 401/403 портала не затрагиваются
+register_error_handlers(app)
+
 
 # Маршруты без левого меню: метка им не нужна, а фрагмент доски запрашивается
 # раз в 5 секунд каждым открытым экраном
@@ -159,7 +126,7 @@ async def tasks_menu_badge(
     «Задачи». Значение кладётся в request.state, откуда его забирает render()
     (core/templating.py); по умолчанию — None, метки нет: так страница входа,
     статика и фрагменты без меню остаются без лишних запросов к БД. Сессия
-    закрывается до call_next, чтобы не держать два соединения к SQLite
+    закрывается до call_next, чтобы не держать два соединения к базе
     одновременно.
     """
     request.state.tasks_badge = None
@@ -182,7 +149,7 @@ async def tasks_menu_badge(
 
 
 # Сжатие ответов: доска на 2000 карточек уезжает как 100 КБ вместо 5.7 МБ,
-# страница «База данных» — 32 КБ вместо 278 КБ, styles.css — 18 КБ вместо 72 КБ.
+# страница «База знаний» — 32 КБ вместо 278 КБ, styles.css — 18 КБ вместо 72 КБ.
 # Добавляется последним, поэтому оказывается внешним слоем и сжимает в том числе
 # ответы /static.
 # minimum_size при нынешнем устройстве мелкие ответы не отсекает: метка меню —
@@ -198,6 +165,11 @@ app.include_router(backup_router)
 app.include_router(calculators_router, prefix="/calculators", tags=["calculators"])
 app.include_router(tasks_router, prefix="/tasks")
 app.include_router(templates_db_router, prefix="/templates-db")
+
+# Раздел «Наследственные дела»: JSON-API (/api/v1/cases) и HTML-страницы
+# (/cases/) на портальном base.html
+app.include_router(cases_api_router, prefix="/api/v1")
+app.include_router(cases_web_router)
 
 
 @app.get("/")

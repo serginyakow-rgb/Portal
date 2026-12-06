@@ -1,4 +1,4 @@
-"""Схемы (Pydantic) модуля «База данных»: разделы, заготовки и теги."""
+"""Схемы (Pydantic) модуля «База знаний»: разделы, заготовки и теги."""
 import re
 from datetime import datetime
 from typing import Any

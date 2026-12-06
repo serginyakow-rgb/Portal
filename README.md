@@ -1,12 +1,12 @@
 # Портал нотариальной конторы
 
-Внутренний портал конторы: FastAPI + SQLAlchemy 2.0 (async) + Jinja2 + SQLite.
+Внутренний портал конторы: FastAPI + SQLAlchemy 2.0 (async) + Jinja2 + PostgreSQL.
 Вход в портал выполняется по **имени сотрудника на русском языке и паролю**.
 
 ## Стек
 
 - FastAPI 0.115, Uvicorn
-- SQLAlchemy 2.0 (async) + aiosqlite
+- SQLAlchemy 2.0 (async) + asyncpg (PostgreSQL), миграции — Alembic
 - Jinja2 (шаблоны), passlib/bcrypt (пароли), python-jose (JWT HS256)
 
 ## Структура
@@ -19,6 +19,8 @@ app/
   templates/  base.html, auth/, dashboard/
   static/     css/styles.css, js/app.js
 scripts/      create_admin.py
+alembic/      миграции схемы (env.py, versions/)
+tests/        pytest: отдельная база portal_test, фикстуры входа
 desktop/      launcher.py (трей), portal.spec, portal.iss, build.py — установщик
 clinerules/   01-carcass.md — правила проекта
 ```
@@ -51,9 +53,10 @@ start.bat admin      :: создать администратора портал
 ```
 
 Скрипт сам переходит в свою папку, создаёт `venv` и ставит зависимости при первом
-запуске, копирует `.env` из `.env.example`, при отсутствии базы предлагает создать
-администратора, проверяет занятость порта и открывает браузер только когда сервер
-уже слушает порт. Остановка — `Ctrl+C` в окне консоли.
+запуске, копирует `.env` из `.env.example`, поднимает локальный PostgreSQL,
+а если в базе ещё нет сотрудников — предлагает создать администратора, проверяет
+занятость порта и открывает браузер только когда сервер уже слушает порт.
+Остановка — `Ctrl+C` в окне консоли.
 `PORTAL_NO_BROWSER=1` отключает автозапуск браузера. При первом запуске Windows
 может запросить для Python доступ в брандмауэре — без него портал не откроется
 с других компьютеров конторы.
@@ -77,7 +80,7 @@ start.bat admin      :: создать администратора портал
 
 | Что | Где |
 | --- | --- |
-| База портала | `portal.db` (рядом с `Portal.exe`) |
+| База портала | PostgreSQL, кластер `%LOCALAPPDATA%\PortalPostgreSQL` (строка подключения — в `.env`) |
 | Резервные копии | `backups\` |
 | Настройки и `SECRET_KEY` | `.env` (создаётся при первом запуске со случайным ключом) |
 | Журнал запуска | `portal-desktop.log` |
@@ -89,7 +92,7 @@ start.bat admin      :: создать администратора портал
 | --- | --- |
 | «Открыть в браузере» | страница входа на этом компьютере (то же — двойной щелчок по значку) |
 | «Адрес подключения для локальных ПК: `http://192.168.0.5:8000`» | готовый адрес для рабочих мест конторы: щелчок копирует его в буфер обмена и показывает уведомление; если сети нет, пункт неактивен и сообщает «сеть не найдена» |
-| «Открыть папку с данными» | папка программы: `portal.db`, `backups\`, `.env`, `config\google_calendar\`, журнал |
+| «Открыть папку с данными» | папка программы: `backups\`, `.env`, `config\google_calendar\`, журнал |
 | «Выход» | останавливает сервер и убирает значок из трея |
 
 - Портал слушает `0.0.0.0`, поэтому доступен с других компьютеров конторы:
@@ -110,7 +113,7 @@ start.bat admin      :: создать администратора портал
   администратора» в меню «Пуск»: откроется консоль, где скрипт спросит имя и
   пароль (в меню трея этого пункта нет — там ровно четыре пункта).
 - Остановка портала — пункт «Выход» в меню значка.
-- При удалении программы база, настройки и резервные копии по умолчанию
+- При удалении программы настройки, журнал и резервные копии по умолчанию
   остаются на месте; удалить их можно, отметив соответствующий пункт
   в установщике.
 
@@ -126,8 +129,8 @@ venv\Scripts\python.exe desktop\build.py --skip-installer # только пап�
 Скрипт ставит пакеты из `desktop\requirements-desktop.txt` (PyInstaller,
 pystray, Pillow), собирает `desktop\portal.ico` из `logo.jpg`, упаковывает
 `desktop\launcher.py` в `desktop\dist\Portal\Portal.exe`, кладёт рядом шаблоны,
-статику и `scripts\create_admin.py` и собирает установщик Inno Setup в
-`desktop\output\Portal-Setup-<версия>.exe`.
+статику, `alembic.ini` с папкой миграций `alembic\` и `scripts\create_admin.py`
+и собирает установщик Inno Setup в `desktop\output\Portal-Setup-<версия>.exe`.
 
 Файлы настольной сборки:
 
@@ -163,13 +166,21 @@ desktop/
 | Удаление сотрудника | `POST /settings/users/{id}/delete` | только `admin` (кроме себя) |
 | Свой профиль | `GET /auth/profile` | авторизованные |
 | Смена собственного пароля | `POST /auth/profile/password` | авторизованные |
+| Наследственные дела: список, создание, карточка, правка, удаление | `GET /cases/`, `GET /cases/new`, `POST /cases/`, `GET /cases/{id}`, `GET /cases/{id}/edit`, `POST /cases/{id}/edit`, `POST /cases/{id}/delete` | авторизованные |
+| Наследственные дела (JSON-API) | `GET/POST /api/v1/cases`, `GET/PATCH/DELETE /api/v1/cases/{id}` | авторизованные |
 
 ## Скрипт создания администратора
 
 ```powershell
 python scripts/create_admin.py                                   # спросит имя и пароль
 python scripts/create_admin.py --name "Иванов Иван Иванович" --password "notary-2026"
+python scripts/create_admin.py --if-empty                        # только если в базе ещё нет сотрудников
 ```
+
+Скрипт сам применяет миграции (`alembic upgrade head`), поэтому вызывать его
+можно сразу после настройки `DATABASE_URL`. Флаг `--if-empty` используется
+в `run.bat`, `start.bat` и настольным ярлыком «создать администратора»: на
+работающей базе он ничего не меняет.
 
 ## Google Календарь
 
@@ -187,7 +198,7 @@ Test users, scope `.../auth/calendar`, Desktop-клиент) до проверк
 Раздел **Настройки → Резервное копирование** (`/settings/backup`, только
 администратор): один файл `portal-backup-YYYYMMDD-HHMMSS.json` со всеми данными
 портала — сотрудники, региональные тарифы, шаблоны карточек («Задачи»), база
-заготовок, задачи (включая корзину), контакты и состояние Google Календаря.
+знаний, задачи (включая корзину), контакты и состояние Google Календаря.
 
 - **Создать копию** — кнопка «Создать и сохранить»: файл появляется в папке
   `backups/` на компьютере портала (путь задаётся переменной `BACKUP_DIR`).
@@ -213,37 +224,79 @@ Test users, scope `.../auth/calendar`, Desktop-клиент) до проверк
 | Переменная | Назначение | По умолчанию |
 | --- | --- | --- |
 | `SECRET_KEY` | подпись JWT | `dev-secret-change-me` |
-| `DATABASE_URL` | строка подключения | `sqlite+aiosqlite:///./portal.db` |
+| `DATABASE_URL` | строка подключения к PostgreSQL | `postgresql+asyncpg://portal@127.0.0.1:5432/portal` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | время жизни токена | `480` |
 | `BACKUP_DIR` | папка резервных копий (файлы `portal-backup-*.json`) | `backups` |
 
-`DATABASE_URL` — единственная точка переключения базы: её читает и портал,
+`DATABASE_URL` — единственная точка подключения к базе: её читает и портал,
 и Alembic.
 
 ```text
-SQLite (desktop-сборка Portal.exe):  sqlite+aiosqlite:///./portal.db
-PostgreSQL (сервер конторы):         postgresql+asyncpg://portal:пароль@127.0.0.1:5432/portal
+postgresql+asyncpg://portal:пароль@127.0.0.1:5432/portal
 ```
 
-На PostgreSQL портал при старте выполняет `alembic upgrade head` (схему ведут
-миграции из `alembic/versions/`), на SQLite — прежние `create_all` и
-`_ensure_indexes()`. Перенос данных из файла SQLite:
+Схему ведут миграции из `alembic/versions/`: портал при старте выполняет
+`alembic upgrade head`, поэтому новые таблицы и колонки применяются без ручных
+шагов. Порядок и подробности — [`PROJECT_MAP.md`](PROJECT_MAP.md), §2 и §11.
+
+### PostgreSQL: переносная сборка без прав администратора
+
+Если сервер базы на компьютере не установлен, годится переносная сборка EDB
+(архив «binaries»): она живёт вне проекта, в `%LOCALAPPDATA%\PortalPostgreSQL`,
+и запускается обычным процессом пользователя. Права администратора не нужны,
+служба в системе не регистрируется.
+
+| Что | Где |
+| --- | --- |
+| программа сервера (`bin`, `lib`, `share`) | `%LOCALAPPDATA%\PortalPostgreSQL\pgsql` |
+| данные кластера | `%LOCALAPPDATA%\PortalPostgreSQL\data` |
+| журнал сервера | `%LOCALAPPDATA%\PortalPostgreSQL\pg.log` |
+| пароли ролей `postgres` и `portal` | `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt` |
+
+Установка — один раз, в PowerShell (подставьте свои пароли):
 
 ```powershell
-python -m alembic upgrade head
-python scripts/migrate_sqlite_to_pg.py --dry-run
-python scripts/migrate_sqlite_to_pg.py
+$root = "$env:LOCALAPPDATA\PortalPostgreSQL"
+New-Item -ItemType Directory -Force $root | Out-Null
+# 1. Программа сервера: архив "binaries" с сайта EDB (~310 МБ)
+curl.exe -L -o "$root\pg17.zip" https://get.enterprisedb.com/postgresql/postgresql-17.5-1-windows-x64-binaries.zip
+tar.exe -xf "$root\pg17.zip" -C $root
+# 2. Кластер: UTF-8 и локаль C (детерминированный порядок сортировки)
+Set-Content "$root\superuser.pw" 'пароль-роли-postgres' -NoNewline -Encoding ascii
+& "$root\pgsql\bin\initdb.exe" -D "$root\data" -U postgres -A scram-sha-256 `
+  "--pwfile=$root\superuser.pw" -E UTF8 --locale=C
+Remove-Item "$root\superuser.pw"
+# 3. Сервер на 127.0.0.1:5432
+& "$root\pgsql\bin\pg_ctl.exe" -D "$root\data" -l "$root\pg.log" start
+# 4. Роль и база портала
+$env:PGPASSWORD = 'пароль-роли-postgres'
+& "$root\pgsql\bin\psql.exe" -h 127.0.0.1 -U postgres -d postgres -c "CREATE ROLE portal LOGIN PASSWORD 'пароль-роли-portal' CREATEDB;"
+& "$root\pgsql\bin\psql.exe" -h 127.0.0.1 -U postgres -d postgres -c "CREATE DATABASE portal OWNER portal ENCODING 'UTF8' TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C';"
 ```
 
-Порядок и подробности — [`PROJECT_MAP.md`](PROJECT_MAP.md), §2 и §11.
+Затем в `.env` строка подключения:
+
+```text
+DATABASE_URL=postgresql+asyncpg://portal:пароль-роли-portal@127.0.0.1:5432/portal
+```
+
+```powershell
+python -m alembic upgrade head          # схема: 0001_initial, 0002_probate_cases
+python -m alembic check                 # «No new upgrade operations detected»
+```
+
+Повседневная работа: `run.bat` и `start.bat` сами поднимают базу — шаг «3b»
+зовёт `scripts\start_pg.bat` (если сервер уже слушает порт 5432, тот просто
+выходит). Остановить базу вручную — `scripts\stop_pg.bat`; это нужно перед
+копированием папки `data` или чтобы освободить порт 5432. Портал при старте сам
+выполняет `alembic upgrade head`, поэтому новые миграции применяются без ручных
+шагов.
 
 ## Примечания
 
-- SQLite: таблицы создаются автоматически при старте приложения
-  (`Base.metadata.create_all`), миграций нет. PostgreSQL: схему приводит
-  `alembic upgrade head`, новые таблицы и колонки оформляются миграцией
-  (`alembic revision --autogenerate -m "…"`). При изменении схемы существующей
-  базы SQLite колонку добавляют вручную, например:
-  `ALTER TABLE users ADD COLUMN password_plain VARCHAR(128);`
+- Схему базы приводит `alembic upgrade head` (портал делает это при старте);
+  новые таблицы и колонки оформляются миграцией:
+  `alembic revision --autogenerate -m "…"`. Колонку в работающей базе
+  добавляют только миграцией, вручную `ALTER TABLE` не нужен.
 - Пароли, заданные до появления просмотра, в открытом виде не сохранены (в списке видно «—»): администратору нужно выдать такой сотрудник новый пароль, после чего он появится в колонке «Пароль».
 - `styles.css` в корне — утверждённый дизайн-код; рабочие шаблоны используют только его классы (файл-копия — `app/static/css/styles.css`).

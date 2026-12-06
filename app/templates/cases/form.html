@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_warn %}
+
+{# Форма создания и правки наследственного дела.
+   mode = 'create' | 'edit'; form_data — введённые значения (в правке —
+   текущие значения дела); errors — сообщения проверки.
+   Обязательные поля помечены звёздочкой и атрибутом required. #}
+
+{% block content %}
+{% set is_edit = mode == 'edit' %}
+{% set action = ('/cases/' ~ case_id ~ '/edit') if is_edit else '/cases/' %}
+{% set cancel_url = ('/cases/' ~ case_id) if is_edit else '/cases/' %}
+
+<section class="panel">
+  <div class="panel__head">
+    <h1 class="panel__title">
+      {% if is_edit %}Редактирование наследственного дела{% else %}Новое наследственное дело{% endif %}
+    </h1>
+    <span class="panel__hint">Поля со звёздочкой обязательны</span>
+  </div>
+
+  {% for error in errors %}
+  {{ status_warn(error) }}
+  {% endfor %}
+
+  <form class="calc__form" method="post" action="{{ action }}" novalidate>
+    <div class="cards">
+      <div class="field">
+        <label for="case-number">Номер дела *</label>
+        <input id="case-number" name="case_number" type="text" maxlength="50" required
+               value="{{ form_data.case_number }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="case-start-date">Дата начала производства</label>
+        <input id="case-start-date" name="case_start_date" type="date"
+               value="{{ form_data.case_start_date }}">
+      </div>
+      <div class="field">
+        <label>Статус дела</label>
+        {# Снятый чекбокс браузер не отправляет, поэтому рядом идёт скрытое
+           поле opened_present: по нему видно, что статус пришёл из формы #}
+        <label class="checklist__item" for="case-opened">
+          <input id="case-opened" name="opened_flag" type="checkbox" value="1"
+                 {% if form_data.opened_flag %}checked{% endif %}>
+          <span>Дело открыто</span>
+        </label>
+        <input name="opened_present" type="hidden" value="1">
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="field">
+        <label for="deceased-last-name">Фамилия наследодателя *</label>
+        <input id="deceased-last-name" name="deceased_last_name" type="text" maxlength="100"
+               required value="{{ form_data.deceased_last_name }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="deceased-first-name">Имя наследодателя *</label>
+        <input id="deceased-first-name" name="deceased_first_name" type="text" maxlength="100"
+               required value="{{ form_data.deceased_first_name }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="deceased-middle-name">Отчество наследодателя</label>
+        <input id="deceased-middle-name" name="deceased_middle_name" type="text" maxlength="100"
+               value="{{ form_data.deceased_middle_name }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="deceased-birth-date">Дата рождения</label>
+        <input id="deceased-birth-date" name="deceased_birth_date" type="date"
+               value="{{ form_data.deceased_birth_date }}">
+      </div>
+      <div class="field">
+        <label for="deceased-birth-place">Место рождения</label>
+        <input id="deceased-birth-place" name="deceased_birth_place" type="text"
+               value="{{ form_data.deceased_birth_place }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="deceased-death-date">Дата смерти</label>
+        <input id="deceased-death-date" name="deceased_death_date" type="date"
+               value="{{ form_data.deceased_death_date }}">
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="field">
+        <label for="death-act-number">Номер акта о смерти</label>
+        <input id="death-act-number" name="death_act_number" type="text" maxlength="50"
+               value="{{ form_data.death_act_number }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="death-act-date">Дата акта о смерти</label>
+        <input id="death-act-date" name="death_act_date" type="date"
+               value="{{ form_data.death_act_date }}">
+      </div>
+      <div class="field">
+        <label for="death-act-authority">Орган, выдавший акт</label>
+        <input id="death-act-authority" name="death_act_authority" type="text"
+               value="{{ form_data.death_act_authority }}" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="deceased-last-address">Последний адрес наследодателя</label>
+        <input id="deceased-last-address" name="deceased_last_address" type="text"
+               value="{{ form_data.deceased_last_address }}" autocomplete="off">
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="case-note">Примечание</label>
+      <textarea id="case-note" name="note" rows="3">{{ form_data.note }}</textarea>
+    </div>
+
+    <div class="calc__row">
+      <button class="btn btn--primary" type="submit">Сохранить</button>
+      <a class="btn btn--ghost" href="{{ cancel_url }}">Отмена</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

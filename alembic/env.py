@@ -21,12 +21,29 @@ from app.modules.settings import models as settings_models  # noqa: F401
 from app.modules.tasks import models as tasks_models  # noqa: F401
 from app.modules.templates_db import models as templates_db_models  # noqa: F401
 
+# Модель раздела «Наследственные дела»: таблица в схеме notary_probate
+from app.models import case as case_models  # noqa: F401
+
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+
+def include_name(name: str | None, type_: str, parent_names: dict) -> bool:
+    """Оставляет в сверке схем только схемы портала.
+
+    Без ``include_schemas=True`` таблица ``notary_probate.cases`` не попадает
+    в сравнение, и ``alembic check`` вечно предлагает её создать. С флагом
+    инспектор PostgreSQL перечисляет и служебные схемы (``pg_catalog``,
+    ``information_schema``) — этот фильтр их отбрасывает.
+    """
+    if type_ == "schema":
+        return name in (None, case_models.CASES_SCHEMA)
+    return True
+
 
 # «%» в пароле DSN — служебный символ ConfigParser, поэтому экранируется
 config.set_main_option(
@@ -42,6 +59,8 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_schemas=True,
+        include_name=include_name,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -53,6 +72,8 @@ def do_run_migrations(connection: Connection) -> None:
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
+        include_schemas=True,
+        include_name=include_name,
     )
     with context.begin_transaction():
         context.run_migrations()

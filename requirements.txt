@@ -1,7 +1,6 @@
 fastapi==0.115.6
 uvicorn[standard]==0.32.1
 SQLAlchemy==2.0.36
-aiosqlite==0.20.0
 alembic==1.14.0
 Jinja2==3.1.4
 pydantic==2.10.4
@@ -17,5 +16,10 @@ google-api-python-client==2.201.0
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
 
-# PostgreSQL: асинхронный драйвер для серверной БД (desktop остаётся на aiosqlite)
+# PostgreSQL: асинхронный драйвер БД портала
 asyncpg==0.30.0
+
+# Тесты: pytest и асинхронные HTTP-тесты API/HTML через httpx.AsyncClient
+pytest==8.3.4
+pytest-asyncio==0.25.0
+httpx==0.28.1

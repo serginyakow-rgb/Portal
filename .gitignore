@@ -8,12 +8,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# База данных SQLite
-*.db
-# Файлы режима WAL: журнал и общая память, лежат рядом с базой
-*.db-wal
-*.db-shm
-
 # Логи запуска
 *.log
 *.err

@@ -45,7 +45,7 @@ from app.modules.templates_db.models import Section, Tag, TemplateBlock, block_t
 TITLE_USERS = "Пользователи"
 TITLE_INHERITANCE = "Региональные тарифы"
 TITLE_CARD_TEMPLATES = "Шаблоны карточек («Задачи»)"
-TITLE_TEMPLATES_DB = "База данных (разделы, теги, заготовки)"
+TITLE_TEMPLATES_DB = "База знаний (разделы, теги, заготовки)"
 TITLE_TASKS = "Задачи"
 TITLE_CONTACTS = "Контакты"
 TITLE_GOOGLE_CALENDAR = "Google Календарь"

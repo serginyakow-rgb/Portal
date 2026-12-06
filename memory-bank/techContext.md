@@ -20,7 +20,7 @@
 | fastapi | 0.115.6 |
 | uvicorn[standard] | 0.32.1 |
 | SQLAlchemy | 2.0.36 |
-| aiosqlite | 0.20.0 |
+| asyncpg | 0.30.0 |
 | alembic | 1.14.0 |
 | Jinja2 | 3.1.4 |
 | pydantic | 2.10.4 |
@@ -42,32 +42,48 @@
 | Переменная | Назначение | По умолчанию |
 | --- | --- | --- |
 | `SECRET_KEY` | подпись JWT | `dev-secret-change-me` |
-| `DATABASE_URL` | подключение | `sqlite+aiosqlite:///./portal.db` |
+| `DATABASE_URL` | подключение к PostgreSQL | `postgresql+asyncpg://portal@127.0.0.1:5432/portal` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | жизнь токена | `480` |
 
 ## База данных
 
-SQLite `portal.db` в корне (в `.gitignore`). Схему создаёт
-`Base.metadata.create_all` в `lifespan` приложения — Alembic-миграций нет.
-При изменении существующей схемы колонку добавляют вручную, например:
-`ALTER TABLE users ADD COLUMN password_plain VARCHAR(128);` (описано в README).
-Устаревшие примечания README о ручных ALTER могут не соответствовать текущему
-коду — сверяться с `app/modules/*/models.py`.
+Один движок на весь портал — `app/core/database.py`, строка подключения
+берётся из `DATABASE_URL` (`.env`):
 
-База работает в режиме WAL: `_enable_sqlite_wal()` в `app/main.py` выполняет
-`PRAGMA journal_mode=WAL` при старте (внутри транзакции журнал не
-переключается, поэтому запрос идёт в режиме AUTOCOMMIT; сбой только пишется
-предупреждением в лог). Таймаут ожидания блокировки — 15 с
-(`connect_args={"timeout": 15}` в `app/core/database.py`), это нужно из-за
-постоянных чтений синхронизации параллельно записям. Рядом с базой появляются
-`portal.db-wal` и `portal.db-shm` (в `.gitignore`); резервную копию снимают при
-остановленном сервере.
+| Сборка | `DATABASE_URL` | Схема |
+| --- | --- | --- |
+| сервер конторы | `postgresql+asyncpg://portal:…@127.0.0.1:5432/portal` | Alembic `upgrade head` в `lifespan` |
+| desktop (`Portal.exe`) | та же строка в `.env` рядом с exe | Alembic `upgrade head` в `lifespan` |
+
+Серверная база — переносная сборка PostgreSQL 17.5 в
+`%LOCALAPPDATA%\PortalPostgreSQL` (`pgsql` — программа, `data` — кластер,
+`pg.log` — журнал, `credentials.txt` — пароли ролей `postgres` и `portal`).
+Служба не регистрируется: `run.bat`/`start.bat` поднимают сервер шагом «3b»
+через `scripts\start_pg.bat`, останавливает `scripts\stop_pg.bat`. Кластер
+создан с `-E UTF8 --locale=C`, поэтому порядок строк детерминированный;
+сервер слушает только `127.0.0.1:5432`. Схема `notary_probate` (реестр
+наследственных дел) создаётся миграцией `0002_probate_cases`.
+
+Сверка моделей со схемой — `python -m alembic check` (в `alembic/env.py`
+включены `include_schemas=True` и фильтр `include_name`, иначе таблица
+`notary_probate.cases` не видна инспектору и миграция считается «новой» на
+каждом прогоне).
+
+Файловых баз в проекте нет: SQLite, `aiosqlite`, WAL и `PRAGMA` удалены,
+`Base.metadata.create_all` не вызывается — схему создаёт только Alembic.
 
 ## Как проверять изменения
 
-Автотестов в проекте нет (нет `tests/`, pytest не в зависимостях). Рабочий
-приём — одноразовые скрипты во временной папке
-(`C:\Users\azaza\AppData\Local\Temp\`), которые не попадают в репозиторий:
+Автотесты есть: `tests/` (pytest + pytest-asyncio, `pytest.ini` с
+`asyncio_mode = auto`). Прогон идёт на отдельной базе PostgreSQL `<portal>_test`
+(переопределяется `TEST_DATABASE_URL`): `conftest.py` сам создаёт её
+(`CREATE DATABASE`), применяет миграции один раз за прогон и чистит таблицы
+(`TRUNCATE … RESTART IDENTITY CASCADE`) перед каждым тестом, а фабрику сессий
+middleware подменяет на тестовую. `pytest` — 19 тестов:
+`python -m pytest -q`. Роли `portal` нужен атрибут `CREATEDB` (или заранее
+созданная база в `TEST_DATABASE_URL`). Остальные проверки — одноразовые скрипты
+во временной папке
+(`C:\Users\<имя>\AppData\Local\Temp\`), которые не попадают в репозиторий:
 
 - **Синтаксис JS**: `node --check app/static/js/<файл>.js`.
 - **Синтаксис Python**: `python -m compileall -q app` — проверяет весь пакет
@@ -77,9 +93,10 @@ SQLite `portal.db` в корне (в `.gitignore`). Схему создаёт
   не открываются напрямую.
 - **Раздел «Резервное копирование»**: временный `uvicorn` на `:8011`,
   запущенный из временного каталога: в нём `app/static` и `app/templates` —
-  junction-ссылки на проект (`cmd /c mklink /J`), `config/` пустой, база —
-  копия `portal.db`, `BACKUP_DIR` — временная папка. Настоящие `portal.db`,
-  `config/google_calendar/` и `backups/` при такой проверке не затрагиваются.
+  junction-ссылки на проект (`cmd /c mklink /J`), `config/` пустой,
+  `DATABASE_URL` указывает на временную базу PostgreSQL, `BACKUP_DIR` —
+  временная папка. Рабочая база `portal`, `config/google_calendar/` и
+  `backups/` при такой проверке не затрагиваются.
   Раздел Google отдельно проверяется скриптом с подменой
   `gcal.CONFIG_DIR`/`CREDENTIALS_PATH`/`TOKEN_PATH`/`ACCOUNT_PATH` на
   временные файлы.
@@ -92,8 +109,9 @@ SQLite `portal.db` в корне (в `.gitignore`). Схему создаёт
 - **Страница целиком**: Python-скрипт без сторонних библиотек
   (`urllib.request`) с cookie `portal_token`, полученным из
   `app.core.security.create_access_token`, проверяющий код ответа, наличие
-  `id` элементов, подписей и подключённых скриптов. БД читается через
-  `sqlite3` (`portal.db`, `users.is_active = 1`) для получения `id` и `role`.
+  `id` элементов, подписей и подключённых скриптов. Пользователи читаются
+  из PostgreSQL (`users.is_active = true`) через `asyncpg`/`psql`
+  для получения `id` и `role`.
 - **Проверка формулы в исходнике**: сравнение строк файла
   (`source.includes(...)`) — дешёвый способ убедиться, что старые константы
   удалены.
@@ -134,9 +152,10 @@ SQLite `portal.db` в корне (в `.gitignore`). Схему создаёт
 `%TEMP%\portal_sync_check.db` и сервере `127.0.0.1:8010`: версия страницы равна
 версии `/tasks/state`, фрагмент без `<html>` и с `X-Section-Version`, создание
 карточки и каждый перенос меняют версию, смена цвета метки сотрудника меняет
-версию, оба адреса без сессии отдают `303`, `PRAGMA journal_mode` = `wal`.
-Скрипт сам поднимает uvicorn с `DATABASE_URL` на временную базу, входит двумя
-сотрудниками через `POST /auth/login` и гасит сервер; `portal.db` не трогает.
+версию, оба адреса без сессии отдают `303`.
+Скрипт сам поднимает uvicorn с `DATABASE_URL` на временную базу PostgreSQL,
+входит двумя сотрудниками через `POST /auth/login` и гасит сервер; рабочую
+базу `portal` не трогает.
 После прогона скрипт удалён — при повторе собирается по тому же образцу.
 
 Первый аргумент Node-тестов — путь к проверяемому скрипту; без него
@@ -186,9 +205,26 @@ SQLite `portal.db` в корне (в `.gitignore`). Схему создаёт
 Первый прогон показал дефект (input уезжал в третью строку сетки, знак
 оказывался над полем) — исправлен `grid-area: 2 / 1` у input.
 
-## Состояние окружения на 25.10.2026
+## Состояние окружения на 06.12.2026
 
-- Портал сейчас **не запущен**: 25.10.2026 `GET http://127.0.0.1:8000/auth/login`
+- Портал работает на `127.0.0.1:8000` с **PostgreSQL** (переносная сборка 17.5
+  в `%LOCALAPPDATA%\PortalPostgreSQL`, порт 5432): `.env` содержит
+  `DATABASE_URL=postgresql+asyncpg://portal:…@127.0.0.1:5432/portal`.
+  Запуск — `run.bat` (шаг «3b» сам поднимает сервер базы) или вручную
+  `python -m uvicorn app.main:app --host 0.0.0.0 --port 8000`.
+- Проверено 06.12.2026: `pytest` — 19 тестов зелёные;
+  `python -m alembic current` → `0002_probate_cases (head)`;
+  `python -m alembic check` → «No new upgrade operations detected»;
+  `python scripts/check_pages.py` — все 9 адресов 200; данные перенесены
+  (разделы 9, теги 66, заготовки 74, связи 152, сотрудники 4, задачи 40,
+  контакты 21, дел 0).
+- venv — Python 3.12.0; для `node --check` и DOM-тестов доступен
+  Node.js v24.21.0. Браузер для проверок вёрстки —
+  `C:\Program Files\Google\Chrome\Application\chrome.exe`.
+
+## Состояние окружения на 25.10.2026 (историческое)
+
+- Портал тогда **не был запущен**: `GET http://127.0.0.1:8000/auth/login`
   ответа не даёт (соединение отклонено). Запуск при необходимости —
   `python -m uvicorn app.main:app --host 0.0.0.0 --port 8000` из корня проекта;
   вход <http://127.0.0.1:8000/auth/login>, из локальной сети — по адресу
@@ -196,8 +232,8 @@ SQLite `portal.db` в корне (в `.gitignore`). Схему создаёт
   в `%TEMP%` (`portal_uvicorn.log` / `portal_uvicorn.err`), а не в файлы
   репозитория.
 - Проверки правок доски «Задачи» (25.10.2026) шли на отдельном временном
-  сервере `127.0.0.1:8011` с копией базы `%TEMP%\portal_check.db`: рабочий
-  порт 8000 не занимали, настоящий `portal.db` не трогали. После прогона
+  сервере `127.0.0.1:8011` с временной базой PostgreSQL: рабочий
+  порт 8000 не занимали, рабочую базу `portal` не трогали. После прогона
   (28/28) временный процесс остановлен.
 - Активен `venv` (Python 3.12.0); для `node --check` и DOM-тестов доступен
   Node.js v24.21.0. Браузер для проверок вёрстки —

@@ -1,5 +1,31 @@
 # Активный контекст
 
+_06.12.2026: SQLite удалена из проекта — PostgreSQL (asyncpg + Alembic)
+единственная база во всём портале. В `app/core/database.py` убраны ветки
+диалекта, `PRAGMA synchronous` и `connect_args={"timeout": …}`; `app/db/session.py`
+удалён (маршруты берут `get_db` из `app.core.database`); в `app/main.py` нет
+`_enable_sqlite_wal`, `_ensure_indexes` и `create_all` — схему создаёт только
+`alembic upgrade head` в `lifespan`. Тесты идут на базе `<portal>_test`
+(создаётся `CREATE DATABASE`, таблицы чистятся
+`TRUNCATE … RESTART IDENTITY CASCADE`), `pytest` — 19 passed. Настольная
+сборка кладёт рядом с `Portal.exe` `alembic.ini` и `alembic/`, в
+`run.bat`/`start.bat` шаг с SQLite убран (всегда `scripts\start_pg.bat` +
+`create_admin.py --if-empty`). `scripts/migrate_sqlite_to_pg.py` удалён,
+`portal.db` заархивирован в `backups/portal-sqlite-archive.db`.
+См. «Текущая задача» ниже._
+
+_06.12.2026: портал переведён на PostgreSQL, данные перенесены — сервер
+базы это переносная сборка EDB 17.5 в `%LOCALAPPDATA%\PortalPostgreSQL`
+(служба не регистрируется, права администратора не нужны), `.env` смотрит на
+`postgresql+asyncpg://portal:…@127.0.0.1:5432/portal`. Схему создал Alembic
+(`0001_initial`, `0002_probate_cases`), данные перенёс
+`scripts/migrate_sqlite_to_pg.py`: разделы 9, теги 66, заготовки 74, связи
+152, сотрудники 4, задачи 40, контакты 21, дел 0; `alembic check` — чисто.
+Добавлены `scripts/start_pg.bat` и `scripts/stop_pg.bat`, шаг «3b» в
+`run.bat`/`start.bat`; в `alembic/env.py` — `include_schemas=True` и фильтр
+`include_name` (без них `alembic check` считал `notary_probate.cases` новой).
+См. «Текущая задача» ниже._
+
 _06.12.2026: карточки «Калькуляторов» открываются щелчком по всей площади —
 кнопка «Открыть» убрана (`a.card` вместо `article.card`), в `styles.css`
 добавлено `a.card { color: inherit; text-decoration: none; }`, версия статики
@@ -164,6 +190,63 @@ _Актуализировано 28.10.2026 после правки меню «З
 строки 24–26, `CLOSE_DIVISOR` — 29, `federalBase` — 151, `federalTariff` — 161,
 вызов — 221; старых `CLOSE_COEFFICIENT`/`OTHER_COEFFICIENT` и функции
 `coefficient` в файле нет; файл 293 CRLF, одиночных LF и BOM нет._
+
+## Текущая задача (завершена, 06.12.2026): перевод портала на PostgreSQL с переносом данных
+
+- Просьба пользователя: уйти от SQLite — перевести раздел «База знаний»
+  (разделы, теги, заготовки) на PostgreSQL вместе с уже заведёнными карточками;
+  вариант установки выбран пользователем — переносная сборка PostgreSQL 17
+  без прав администратора.
+- Сервер базы: архив EDB `postgresql-17.5-1-windows-x64-binaries.zip`
+  (306,9 МБ) распакован в `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`; `initdb
+  -D data -U postgres -A scram-sha-256 --pwfile=… -E UTF8 --locale=C` создал
+  кластер; в `data\postgresql.conf` добавлены `listen_addresses='127.0.0.1'`,
+  `port=5432`, `max_connections=60`, `timezone='UTC'`; запуск —
+  `pg_ctl -D data -l pg.log start`. Роль `portal` (LOGIN, CREATEDB) и база
+  `portal` (OWNER portal, UTF8, `LC_COLLATE`/`LC_CTYPE` `C`) созданы `psql`;
+  пароли ролей `postgres` и `portal` записаны в
+  `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt` (вне репозитория),
+  временный `--pwfile` удалён.
+- `.env`: `DATABASE_URL=postgresql+asyncpg://portal:…@127.0.0.1:5432/portal`
+  (пароль из `credentials.txt`); `.env.example` дополнен комментарием про
+  переносную сборку.
+- Схема: `python -m alembic upgrade head` → `0001_initial` →
+  `0002_probate_cases`; `python -m alembic current` → `0002_probate_cases
+  (head)`.
+- Данные: `python scripts/migrate_sqlite_to_pg.py --dry-run` (сверка чисел),
+  затем боевой прогон — users 4, inheritance_tariffs 8, card_templates 6,
+  sections 9, tags 66, template_blocks 74, block_tags 152, tasks 40,
+  contacts 21, `notary_probate.cases` 0; `sync_sequences` поднял
+  последовательности (`template_blocks_id_seq` = 74). Перед переносом портал
+  остановлен (uvicorn на 8000), копия файла снята в
+  `%LOCALAPPDATA%\PortalPostgreSQL\backup\portal-<дата>.db` (WAL-файла не было).
+- Найденный дефект: `python -m alembic check` сообщал «Detected added table
+  'notary_probate.cases'», потому что `alembic/env.py` не включал схемы
+  в сравнение. Добавлены `include_schemas=True` и фильтр `include_name`
+  (пропускает всё, кроме `public` и `notary_probate`, — иначе в diff попадают
+  `pg_catalog` и `information_schema`); после правки — «No new upgrade
+  operations detected».
+- Автозапуск базы: новые `scripts/start_pg.bat` (нет сборки — сообщает и
+  выходит; порт 5432 занят — молча выходит; иначе `pg_ctl start`) и
+  `scripts/stop_pg.bat` (`pg_ctl stop -m fast`). В `run.bat` шаг «3b» ищет
+  в `.env` `postgresql+asyncpg`, поднимает базу и уходит сразу к запуску
+  сервера; в `start.bat` тот же шаг «3b» плюс переход `:db_pg` — при
+  PostgreSQL шаг «4» не ищет `portal.db` и не запускает `create_admin.py`.
+- Проверки (06.12.2026): `pytest` — 19 тестов зелёные (тесты по-прежнему на
+  SQLite в памяти); `scripts/check_pages.py --repeat 2` — все 9 адресов 200
+  от имени администратора (`/templates-db/` 151 КБ); smoke-скрипт создал
+  заготовку через `service.create_block` (id 75, один тег) и удалил её —
+  счётчик вернулся к 74; `GET /templates-db/` 200 (112 340 байт, в разметке
+  есть заготовка «Продавец не банкрот»), `GET /cases/` 200 (реестр пуст);
+  `scripts\start_pg.bat` при запущенном сервере печатает «уже слушает порт
+  5432» и завершается с кодом 0.
+- Документация: `README.md` (новый раздел «PostgreSQL: переносная сборка без
+  прав администратора» с командами установки), `PROJECT_MAP.md` (дерево
+  каталогов, §10 — `alembic check` вместо `revision --autogenerate`, §11 —
+  переносная сборка, `include_schemas`), `.env.example`,
+  `memory-bank/techContext.md` (разделы «База данных» и «Как проверять
+  изменения»), `memory-bank/progress.md` (хроника, запись 73),
+  `progress.md` (реестр дел: пункт про прогон 0002 закрыт).
 
 ## Текущая задача (завершена, 06.12.2026): карточки «Калькуляторов» открываются щелчком по всей площади
 
@@ -2140,6 +2223,13 @@ round(региональный)`, тогда как `clinerules/02-calculators.m
 
 ## Состояние репозитория
 
+- **06.12.2026, перевод на PostgreSQL не закоммичен**: в рабочем дереве лежат
+  правки прошлых задач (`app/api/`, `app/web/`, `app/models/`, `tests/`,
+  `alembic/versions/0002_probate_cases.py`, раздел «Наследственные дела»,
+  переименование в «База знаний») и этой задачи — `alembic/env.py`
+  (`include_schemas`), `run.bat`, `start.bat`, `scripts/start_pg.bat`,
+  `scripts/stop_pg.bat`, `README.md`, `PROJECT_MAP.md`, `.env.example`,
+  `memory-bank/*`. `.env` с паролем PostgreSQL и `portal.db` не отслеживаются.
 - **04.11.2026, шаги по скорости — закоммичено и отправлено**: три коммита
   в `origin/main` — `59b4010` («База данных: текст заготовки не дублируется
   в разметке», 6 файлов, +29/−10), `4a4c19f` («Скорость: сжатие ответов,
@@ -2202,6 +2292,16 @@ round(региональный)`, тогда как `clinerules/02-calculators.m
 
 ## Возможные следующие шаги
 
+- **PostgreSQL**: проверить на новом сервере раздел «Настройки» → «Резервное
+  копирование» (создание копии и восстановление «заменить всё» — после
+  восстановления последовательности поднимает `sync_sequences`), а также
+  перенос базы на другой компьютер: остановить портал, `scripts\stop_pg.bat`,
+  скопировать папку `%LOCALAPPDATA%\PortalPostgreSQL\data`, запустить
+  `scripts\start_pg.bat`.
+- **Desktop-сборка осталась на SQLite**: `desktop/launcher.py` создаёт `.env`
+  со строкой `sqlite+aiosqlite:///./portal.db`. Если её тоже переводить на
+  PostgreSQL, потребуется либо встроенный сервер в составе сборки, либо
+  отдельная установка на компьютер нотариуса — решение за пользователем.
 - Ответы на открытые вопросы: минимум 300 ₽ при пустой цене, формула «Итого»
   в дарении, корневой `styles.css`.
 - Выровнять версии статики: поднять `tasks.js` до `?v=7` в `tasks/form.html`

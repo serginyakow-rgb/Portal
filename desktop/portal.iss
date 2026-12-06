@@ -2,8 +2,8 @@
 ; Собирается скриптом desktop/build.py, готовый файл — desktop/output/Portal-Setup-*.exe.
 ;
 ; Установка идёт в профиль пользователя ({localappdata}\Programs\NotaryPortal),
-; права администратора не нужны. База portal.db, папка backups/, .env и журнал
-; лежат рядом с Portal.exe и переживают переустановку: установщик их не трогает.
+; права администратора не нужны. Папка backups/, .env и журнал лежат рядом
+; с Portal.exe и переживают переустановку: установщик их не трогает.
 
 #define AppName "Портал нотариальной конторы"
 #define AppShortName "Portal"
@@ -26,7 +26,7 @@ DisableDirPage=auto
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 ; Установка в профиль пользователя: папка программы остаётся доступной для записи
-; (портал хранит базу, резервные копии и настройки рядом с exe)
+; (портал хранит резервные копии, настройки и журнал рядом с exe)
 PrivilegesRequired=lowest
 OutputDir=output
 OutputBaseFilename=Portal-Setup-{#AppVersion}
@@ -51,7 +51,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "autostart"; Description: "Запускать портал при входе в Windows (значок в трее)"; GroupDescription: "Автозапуск:"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "removedata"; Description: "При удалении программы удалить базу, настройки и резервные копии"; GroupDescription: "Удаление:"; Flags: unchecked
+Name: "removedata"; Description: "При удалении программы удалить настройки, журнал и резервные копии"; GroupDescription: "Удаление:"; Flags: unchecked
 
 [Files]
 Source: "dist\Portal\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -59,7 +59,7 @@ Source: "dist\Portal\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Comment: "Портал нотариальной конторы"
 Name: "{group}\{#AppName} — создать администратора"; Filename: "{app}\{#AppExeName}"; Parameters: "--create-admin"; WorkingDir: "{app}"; Comment: "Создать вход нотариуса в портал"
-Name: "{group}\Папка портала (база и копии)"; Filename: "{app}"
+Name: "{group}\Папка портала (настройки и копии)"; Filename: "{app}"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
@@ -74,8 +74,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\{#AppExeName}"; Parameters: "--no-browser"; Description: "Запустить портал сейчас (значок в трее)"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Данные удаляются только по явно отмеченному пункту: по умолчанию база,
-; настройки и резервные копии остаются (их можно забрать вручную)
+; Данные удаляются только по явно отмеченному пункту: по умолчанию настройки,
+; журнал и резервные копии остаются (их можно забрать вручную)
 Type: filesandordirs; Name: "{app}"; Tasks: removedata
 
 [Code]

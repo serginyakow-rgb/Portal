@@ -62,14 +62,17 @@ if not exist ".env" (
   echo [3/4] айл настроек .env найден
 )
 
-rem --- 4. ервый администратор (только пока нет базы) ---
-if not exist "portal.db" (
-  echo [4/4] азы данных нет - создайте администратора (вход по имени сотрудника)
-  "%PY%" scripts\create_admin.py
-  if errorlevel 1 goto :fail
-) else (
-  echo [4/4] аза данных найдена: portal.db
-)
+rem --- 3b. локальный PostgreSQL ---
+rem  Скрипт держит сервер базы в %LOCALAPPDATA%\PortalPostgreSQL и сам
+rem  проверяет, запущен ли он.
+call "%~dp0scripts\start_pg.bat"
+
+rem --- 4. ервый администратор (нужен только пустой базе) ---
+rem  --if-empty: на работающем портале скрипт сразу выходит без вопросов
+"%PY%" scripts\create_admin.py --if-empty
+if errorlevel 1 goto :fail
+
+:run_server
 
 rem --- апуск сервера ---
 echo.

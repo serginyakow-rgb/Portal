@@ -3,14 +3,15 @@
 ## Что уже работает
 
 - **Каркас**: FastAPI + серверный рендеринг, единый `render()` с общим
-  контекстом, статика без кеша, `Base.metadata.create_all` при старте.
+  контекстом, статика без кеша, схему базы ведёт Alembic при старте
+  (`alembic upgrade head` в `lifespan`).
   `run.bat` запускает uvicorn без перенаправления вывода; старые
   `uvicorn.log`/`uvicorn.err` в корне — от ручных запусков (второй
   отслеживается git).
 - **Вход и пользователи**: вход по ФИО и паролю (bcrypt), JWT в httpOnly-cookie,
   401 → `/auth/login`; админ-раздел «Пользователи» со списком, добавлением,
   правкой имени/пароля, удалением (кроме себя); «Мой профиль» со сменой пароля.
-- **База заготовок** (`templates_db`): разделы (создание, правка, удаление
+- **База знаний** (`templates_db`): разделы (создание, правка, удаление
   с защитой от непустого раздела), заготовки (создание, копирование, правка
   и удаление в окне по щелчку на карточке), теги, поиск по
   разделу/тегу/тексту; на карточке списка осталась только кнопка копирования.
@@ -23,12 +24,25 @@
   копирование закрывает окно, а ряд кнопок стоит на нижнем краю поля «Текст
   карточки»), догрузка следующих 30 карточек.
 - **Скорость**: ответы сжимаются gzip (`GZipMiddleware`, `minimum_size=1024`,
-  `compresslevel=6` в `app/main.py`), SQLite работает в WAL и с
-  `PRAGMA synchronous=NORMAL` на каждом соединении (`app/core/database.py`),
-  у `tasks` есть индексы доски `ix_tasks_board` и `ix_tasks_due`, а доска
-  не грузит автора карточки (`noload(Task.author)` в `list_board`). Индексы,
-  добавленные в модели позже, досоздаёт `_ensure_indexes()` при старте —
-  `create_all` уже существующую таблицу не трогает.
+  `compresslevel=6` в `app/main.py`), пул соединений PostgreSQL настроен
+  (`pool_size` 10, `max_overflow` 20, `pool_pre_ping`), у `tasks` есть индексы
+  доски `ix_tasks_board` и `ix_tasks_due`, а доска не грузит автора карточки
+  (`noload(Task.author)` в `list_board`). Индексы объявлены в `__table_args__`
+  моделей и создаются миграциями Alembic.
+- **PostgreSQL для серверной сборки** (06.12.2026): портал целиком переведён
+  на PostgreSQL 17.5 — тот же движок из `DATABASE_URL`, одна база на все
+  разделы. Схему ведёт Alembic (`0001_initial`, `0002_probate_cases`).
+  Сервер — переносная сборка EDB в
+  `%LOCALAPPDATA%\PortalPostgreSQL` (служба не регистрируется, права
+  администратора не нужны): `run.bat`/`start.bat` поднимают её через
+  `scripts\start_pg.bat`, останавливает `scripts\stop_pg.bat`.
+- **Только PostgreSQL** (06.12.2026): SQLite удалена полностью — из кода
+  (`aiosqlite`, WAL, `PRAGMA`, ветки диалекта в `app/core/database.py`),
+  из скриптов (`create_admin.py --if-empty` вместо `create_all`,
+  `scripts/migrate_sqlite_to_pg.py` удалён), из тестов (`portal_test`
+  в PostgreSQL, `TRUNCATE … RESTART IDENTITY CASCADE` перед каждым тестом),
+  из настольной сборки (`portal.spec`/`portal.iss`/`build.py` кладут
+  `alembic.ini` и `alembic/` рядом с `Portal.exe`) и из `.bat`-запускателей.
 - **«Задачи»**: канбан-доска из четырёх столбцов с перетаскиванием — между
   столбцами и на кнопку «Корзина» (брошенная карточка уходит в корзину без
   подтверждения, вернуть её можно со страницы корзины),
@@ -116,10 +130,14 @@
   и три поля вывода; в браузерах могут оставаться ключи `localStorage`
   `calculators.raschet-i-sdacha.amount13…15` от первой версии страницы
   (безвредный мусор, новая версия их не читает).
-- **Alembic-миграции не настроены**: схемы создаются автоматически, при
-  изменении существующей БД колонки добавляются вручную. Индексы — исключение:
-  добавленный в модель индекс досоздаётся при старте (`_ensure_indexes`),
-  потому что `create_all` индексы уже существующей таблицы не создаёт.
+- **Alembic ведёт схему только PostgreSQL**: на серверной базе миграции
+  `alembic/versions/` применяются при старте портала (`upgrade head` в
+  отдельном потоке), поэтому новые таблицы и колонки оформляются миграцией
+  (`alembic revision --autogenerate -m "…"`), а сверка с моделями —
+  `python -m alembic check`. SQLite-сборка (desktop) по-прежнему живёт на
+  `create_all`; добавленный в модель индекс досоздаётся при старте
+  (`_ensure_indexes`), потому что `create_all` индексы уже существующей
+  таблицы не создаёт.
 - **Устаревшие примечания README** (структура проекта, раздел «Панель»,
   ручные `ALTER TABLE`) — README отстаёт от кода.
 - **Разделы из исходного каркаса** («Лица», «Карточки», «Канбан», «Календарь»)
@@ -1888,6 +1906,87 @@
    останутся.
    Документация: `README.md`, `PROJECT_MAP.md` (§10), `activeContext.md`,
    этот файл.
+
+71. Закрыт доступ к «Наследственным делам» и восстановлено меню раздела
+   (06.12.2026): просьба пользователя — раздел открывался без входа, а на его
+   странице из меню пропадали «Задачи» (метка), «Мой профиль», «Настройки»
+   и «Выйти». Причина: маршруты `app/web/routes.py` и `app/api/v1/cases.py`
+   не объявляли `CurrentUser`, а собственный `_page_context()` передавал
+   в шаблон `user=None` и `tasks_badge=None` в обход общего `render()`
+   (`app/core/templating.py`), поэтому `base.html` прятал пункты по
+   `{% if user %}` и по роли. Что сделано: во все 7 HTML-маршрутов и
+   5 эндпоинтов JSON-API добавлен `CurrentUser` (без сессии — 401,
+   обработчик `app/main.py` уводит на `/auth/login`); `_page_context()` и
+   `_render_page()` удалены — страницы рендерит общий `render()` с `user`
+   и `active_menu=MENU_PROBATE_CASES`, поэтому меню полное, а пункт раздела
+   подсвечен. Тесты: `tests/conftest.py` создаёт все таблицы тестовой базы,
+   подменяет `get_db` в двух точках (`app.db.session` и `app.core.database`)
+   и фабрику сессий middleware, клиент `client` входит как нотариус
+   (`POST /auth/login`), добавлен `anon_client`; новые тесты — доступ без
+   сессии (303 на `/auth/login`) и полнота меню на `/cases/`; `pytest` —
+   19 тестов. Документация: `README.md`, `memory-bank/productContext.md`,
+   `progress.md`.
+
+72. Раздел «База данных» переименован в «База знаний» (06.12.2026): просьба
+   пользователя — только название пункта меню и заголовок страницы, маршруты
+   (`/templates-db/...`), таблицы и `active_menu` (`templates_db`) не менялись.
+   Что изменено: `app/templates/base.html` (пункт меню), `templates_db/index.html`
+   (`<h1 class="panel__title">`), подпись раздела в резервной копии
+   `TITLE_TEMPLATES_DB` (`app/modules/backup/sections.py`) — «База знаний
+   (разделы, теги, заготовки)»; комментарии и docstring'и, где раздел назывался
+   по имени: `app/core/templating.py`, `app/main.py`, `app/modules/backup/registry.py`,
+   `app/modules/templates_db/{__init__,models,routes,schemas,service}.py`,
+   `app/static/js/templates_db.js`, `app/static/css/styles.css`,
+   `app/templates/{settings,tasks}/index.html`, `templates_db/_cards.html`.
+   Термин «база заготовок»/«заготовки» внутри модуля оставлен как название
+   сущностей (разделы, теги, заготовки); техническая «база данных» (SQLite,
+   `portal.db`, `title` кнопки резервного копирования) не тронута.
+   Документация: `PROJECT_MAP.md` (§4.3, §5.4, §8.4, дерево каталогов,
+   §2 и §5 «Задачи»), `README.md` (состав резервной копии),
+   `memory-bank/productContext.md` (меню и таблица разделов),
+   `clinerules/02-calculators.md`. Тест: в `tests/test_cases.py`
+   (`test_menu_is_complete_on_cases_page`) добавлена проверка пункта
+   «База знаний»; `pytest` — 19 тестов, `styles.css` менялся только
+   в комментариях, поэтому версия статики `?v=22` прежняя.
+
+73. Портал переведён на PostgreSQL, данные перенесены (06.12.2026): просьба
+   пользователя — уйти от SQLite, начиная с «Базы знаний», вариант установки —
+   переносная сборка PostgreSQL 17 без прав администратора. Что сделано:
+   скачан архив EDB `postgresql-17.5-1-windows-x64-binaries.zip` (306,9 МБ)
+   в `%LOCALAPPDATA%\PortalPostgreSQL`, распакован в `pgsql\`; `initdb`
+   (`-E UTF8 --locale=C -A scram-sha-256`, пароль суперпользователя из
+   временного `--pwfile`) создал кластер `data\`; в `postgresql.conf` добавлены
+   `listen_addresses='127.0.0.1'`, `port=5432`, `max_connections=60`,
+   `timezone='UTC'`; сервер запущен `pg_ctl -D data -l pg.log start`.
+   Роль `portal` (LOGIN, CREATEDB) и база `portal` (OWNER portal, UTF8,
+   LC_COLLATE/LC_CTYPE `C`) созданы через `psql`; пароли обеих ролей лежат
+   в `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt` (вне репозитория).
+   `.env`: `DATABASE_URL=postgresql+asyncpg://portal:…@127.0.0.1:5432/portal`.
+   Схема: `python -m alembic upgrade head` → `0001_initial`, затем
+   `0002_probate_cases` (`alembic current` — `0002_probate_cases (head)`).
+   Данные: `python scripts/migrate_sqlite_to_pg.py --dry-run`, затем боевой
+   запуск — users 4, inheritance_tariffs 8, card_templates 6, sections 9,
+   tags 66, template_blocks 74, block_tags 152, tasks 40, contacts 21,
+   `notary_probate.cases` 0; `sync_sequences` поднял последовательности
+   (`template_blocks_id_seq` = 74). Перед переносом портал остановлен, копия
+   файла снята в `%LOCALAPPDATA%\PortalPostgreSQL\backup\portal-<дата>.db`
+   (WAL отсутствовал — данные консистентны). По ходу выяснилось: `alembic
+   check` считал `notary_probate.cases` «новой» таблицей — в `alembic/env.py`
+   добавлены `include_schemas=True` и фильтр `include_name` (пропускает
+   служебные схемы `pg_catalog`/`information_schema`), после чего проверка
+   даёт «No new upgrade operations detected». Автозапуск: новые
+   `scripts\start_pg.bat` (порт 5432 занят — молча выходит) и
+   `scripts\stop_pg.bat`; в `run.bat` и `start.bat` шаг «3b» находит в `.env`
+   строку `postgresql+asyncpg` и поднимает сервер, а шаг «4» при PostgreSQL
+   больше не ищет `portal.db`. Проверки: `pytest` — 19 тестов зелёные;
+   `scripts/check_pages.py` — все 9 адресов 200 (вход от администратора);
+   smoke-скрипт создал заготовку (id 75, тег один) и удалил её — счётчик
+   вернулся к 74; `GET /templates-db/` 200 (112 340 байт, заготовка «Продавец
+   не банкрот» в разметке), `GET /cases/` 200. Документация: `README.md`
+   (раздел «PostgreSQL: переносная сборка»), `PROJECT_MAP.md` (дерево,
+   §10 проверки, §11), `.env.example`, `memory-bank/techContext.md`,
+   `memory-bank/progress.md`, `progress.md` (реестр дел — пункт «прогнать 0002
+   на реальном PostgreSQL» закрыт).
 
 ## Как продолжать работу
 

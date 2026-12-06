@@ -10,8 +10,9 @@
    ``desktop/requirements-desktop.txt`` (PyInstaller, pystray, Pillow);
 2. собирает ``desktop/portal.ico`` из ``logo.jpg``;
 3. упаковывает ``desktop/launcher.py`` в ``desktop/dist/Portal/Portal.exe``;
-4. кладёт рядом с exe шаблоны, статику и ``scripts/create_admin.py``
-   (приложение подключает их относительными путями);
+4. кладёт рядом с exe шаблоны, статику, ``alembic.ini`` с папкой миграций
+   ``alembic/`` и ``scripts/create_admin.py`` (приложение подключает их
+   относительными путями, а Alembic ищет миграции от рабочей папки);
 5. собирает установщик Inno Setup в ``desktop/output/Portal-Setup-<версия>.exe``.
 
 Ключи:
@@ -53,6 +54,10 @@ INNO_SEARCH_PATHS = (
 COMPANION_ITEMS = (
     ("app/templates", "app/templates"),
     ("app/static", "app/static"),
+    # Схему базы создают миграции: alembic.ini и alembic/ читаются с диска
+    # (script_location = alembic — путь от рабочей папки программы)
+    ("alembic.ini", "alembic.ini"),
+    ("alembic", "alembic"),
     ("scripts/create_admin.py", "scripts/create_admin.py"),
 )
 

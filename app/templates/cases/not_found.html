@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{# Дело не найдено: удалено другим сотрудником или id в адресе неверный. #}
+
+{% block content %}
+<section class="panel">
+  <div class="panel__head">
+    <h1 class="panel__title">Дело не найдено</h1>
+    <span class="panel__hint">404</span>
+  </div>
+  <p class="panel__hint">
+    Возможно, дело было удалено или ссылка устарела. Вернитесь к списку наследственных дел.
+  </p>
+  <div class="calc__row">
+    <a class="btn btn--primary" href="/cases/">К списку дел</a>
+  </div>
+</section>
+{% endblock %}

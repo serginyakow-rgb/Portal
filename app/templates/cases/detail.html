@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+
+{# Карточка наследственного дела: заголовок панели с номером, кнопки действий
+   и карточка .card со строками реквизитов. Удаление — POST-форма с confirm(). #}
+
+{% block content %}
+<section class="panel">
+  <div class="panel__head">
+    <h1 class="panel__title">Дело № {{ case.case_number }}</h1>
+    <div class="calc__row">
+      <a class="btn btn--primary" href="/cases/{{ case.id }}/edit">Редактировать</a>
+      <form method="post" action="/cases/{{ case.id }}/delete"
+            onsubmit="return confirm('Удалить дело № {{ case.case_number }}? Действие необратимо.');">
+        <button class="btn btn--ghost" type="submit">Удалить</button>
+      </form>
+      <a class="btn btn--ghost" href="/cases/">Назад</a>
+    </div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="card__no mono">Дело № {{ case.case_number }}</div>
+      <div class="card__title">
+        {{ case.deceased_last_name }} {{ case.deceased_first_name }}{% if case.deceased_middle_name %} {{ case.deceased_middle_name }}{% endif %}
+      </div>
+      <div class="card__meta">
+        {% if case.opened_flag %}
+        <span class="status status--warn">Открыто</span>
+        {% else %}
+        <span class="status status--done">Закрыто</span>
+        {% endif %}
+      </div>
+
+      <div class="card__meta">
+        Дата начала производства:
+        <span class="mono">{{ case.case_start_date.strftime('%d.%m.%Y') if case.case_start_date else '—' }}</span>
+      </div>
+      <div class="card__meta">
+        Дата рождения:
+        <span class="mono">{{ case.deceased_birth_date.strftime('%d.%m.%Y') if case.deceased_birth_date else '—' }}</span>
+      </div>
+      <div class="card__meta">
+        Место рождения: {{ case.deceased_birth_place or '—' }}
+      </div>
+      <div class="card__meta">
+        Дата смерти:
+        <span class="mono">{{ case.deceased_death_date.strftime('%d.%m.%Y') if case.deceased_death_date else '—' }}</span>
+      </div>
+      <div class="card__meta">
+        Акт о смерти: № {{ case.death_act_number or '—' }},
+        дата <span class="mono">{{ case.death_act_date.strftime('%d.%m.%Y') if case.death_act_date else '—' }}</span>
+      </div>
+      <div class="card__meta">
+        Орган, выдавший акт: {{ case.death_act_authority or '—' }}
+      </div>
+      <div class="card__meta">
+        Последний адрес наследодателя: {{ case.deceased_last_address or '—' }}
+      </div>
+      <div class="card__meta">
+        Примечание: {{ case.note or '—' }}
+      </div>
+
+      <div class="card__foot">
+        <span>Запись создана: <span class="mono">{{ case.created_at.strftime('%d.%m.%Y %H:%M') }}</span></span>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

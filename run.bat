@@ -77,7 +77,9 @@ echo ортал:    http://127.0.0.1:%PORT%/auth/login
 echo становка: Ctrl+C в этом окне
 echo.
 if not defined PORTAL_NO_BROWSER start "" /min cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:%PORT%/auth/login"
-"%PY%" -m uvicorn app.main:app --host %HOST% --port %PORT%
+rem --no-access-log: отключает журнал запросов uvicorn (одна строка на каждый
+rem опрос /tasks/state каждые 5 секунд). Ошибки приложения печатаются по-прежнему
+"%PY%" -m uvicorn app.main:app --host %HOST% --port %PORT% --no-access-log
 echo.
 echo Сервер остановлен.
 goto :end

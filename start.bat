@@ -120,7 +120,9 @@ rem Браузер открывается только когда сервер �
 start "" /min powershell -NoProfile -WindowStyle Hidden -Command "$u='http://127.0.0.1:%PORT%/auth/login'; for($i=0;$i -lt 120;$i++){ try { $c=New-Object Net.Sockets.TcpClient('127.0.0.1',%PORT%); $c.Close(); Start-Process $u; break } catch { Start-Sleep -Milliseconds 500 } }"
 
 :serve
-"%PY%" -m uvicorn app.main:app --host %HOST% --port %PORT%
+rem --no-access-log: журнал запросов uvicorn выключен — каждый экран опрашивает
+rem /tasks/state раз в 5 секунд, и строки запросов вытесняли сообщения приложения
+"%PY%" -m uvicorn app.main:app --host %HOST% --port %PORT% --no-access-log
 if errorlevel 1 goto :serve_failed
 echo.
 echo Сервер остановлен.

@@ -1,0 +1,152 @@
+{% from "_macros.html" import status_done, status_warn %}
+{# Раздел «Наследственные дела» в настройках: путь к файлу базы Access (.mdb)
+   на компьютере портала и резервная копия этого файла.
+   Адрес действий задаёт страница настроек:
+   inheritance_url = /settings/inheritance-cases #}
+{% set inheritance_url = inheritance_url|default('/settings/inheritance-cases') %}
+{% set source_url = inheritance_url ~ '/source' %}
+
+<section class="panel">
+  {# Сообщения о результате действий нотариуса: путь, копия, удаление, ошибка #}
+  {% if inheritance_source_saved %}
+  {{ status_done("Путь к файлу базы сохранён и проверен: таблица Inheritance найдена.") }}
+  {% endif %}
+
+  {% if inheritance_source_deleted %}
+  {{ status_done("Путь к файлу забыт: импорт снова берёт резервную копию.") }}
+  {% endif %}
+
+  {% if inheritance_uploaded %}
+  {{ status_done("Файл данных для экспорта сохранён: прежняя копия заменена.") }}
+  {% endif %}
+
+  {% if inheritance_deleted %}
+  {{ status_done("Файл данных для экспорта удалён с компьютера портала.") }}
+  {% endif %}
+
+  {% if error %}
+  {{ status_warn(error) }}
+  {% endif %}
+
+  <div class="panel__head">
+    <h2 class="panel__title">Наследственные дела</h2>
+    <span class="panel__hint">Данные дел для импорта в реестр портала</span>
+  </div>
+
+  {# Итог по источникам: файл по пути важнее резервной копии #}
+  {% if inheritance_status and inheritance_status.source_available %}
+  {% set source_size = (", " ~ inheritance_status.source_size_text) if inheritance_status.source_size_text else "" %}
+  {% set source_date = (", изменён " ~ inheritance_status.source_modified_at) if inheritance_status.source_modified_at else "" %}
+  {{ status_done("Данные для экспорта: " ~ inheritance_status.source_path ~ source_size ~ source_date) }}
+  {% elif inheritance_status and inheritance_status.source_path %}
+  {{ status_warn("Данные для экспорта: файл по пути недоступен, импорт возьмёт резервную копию.") }}
+  {% elif inheritance_status and inheritance_status.uploaded %}
+  {% set copy_size = (", " ~ inheritance_status.size_text) if inheritance_status.size_text else "" %}
+  {% set copy_date = (", " ~ inheritance_status.uploaded_at) if inheritance_status.uploaded_at else "" %}
+  {{ status_done("Данные для экспорта: резервная копия " ~ inheritance_status.file_name ~ copy_size ~ copy_date) }}
+  {% else %}
+  {{ status_warn("Данные для экспорта не загружены: укажите путь к базе Access (.mdb) или выберите файл.") }}
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel__head">
+    <h2 class="panel__title">Файл на компьютере портала</h2>
+    <span class="panel__hint">Импорт читает файл заново при каждом запуске</span>
+  </div>
+
+  {% if inheritance_status and inheritance_status.source_path %}
+    {% if inheritance_status.source_available %}
+      {% set path_size = (", " ~ inheritance_status.source_size_text) if inheritance_status.source_size_text else "" %}
+      {% set path_date = (", изменён " ~ inheritance_status.source_modified_at) if inheritance_status.source_modified_at else "" %}
+      {% set path_rows = (", строк в таблице при проверке: " ~ inheritance_status.source_rows) if inheritance_status.source_rows is not none else "" %}
+      {{ status_done("Файл доступен: " ~ inheritance_status.source_path ~ path_size ~ path_date ~ path_rows) }}
+    {% else %}
+      {{ status_warn(inheritance_status.source_error or ("Файл недоступен: " ~ inheritance_status.source_path)) }}
+    {% endif %}
+
+    {% if inheritance_status.source_in_use %}
+    {{ status_warn("База открыта в Access: закройте её перед импортом, иначе часть данных может быть не видна.") }}
+    {% endif %}
+  {% else %}
+  {{ status_warn("Путь к файлу не задан: импорт берёт резервную копию из раздела ниже.") }}
+  {% endif %}
+
+  <form class="calc__form" method="post" action="{{ source_url }}">
+    <div class="field">
+      <label for="inheritance_source_path">Полный путь к файлу базы Access</label>
+      <input id="inheritance_source_path" name="source_path" type="text"
+             value="{{ inheritance_status.source_path if inheritance_status and inheritance_status.source_path else '' }}"
+             placeholder="C:\Notary\Inheritance2024.mdb"
+             spellcheck="false" autocomplete="off">
+    </div>
+
+    <div class="calc__row">
+      <button class="btn btn--primary" type="submit">Проверить и сохранить</button>
+      <span class="panel__hint">
+        Путь проверяется на компьютере, где запущен портал (там же, где Portal.exe).
+        Файл можно обновлять в его папке — повторно загружать через браузер не нужно.
+      </span>
+    </div>
+  </form>
+
+  {% if inheritance_status and inheritance_status.source_path %}
+  {% if inheritance_status.source_available %}
+  <form class="calc__form" method="post" action="{{ source_url }}/copy">
+    <div class="calc__row">
+      <button class="btn btn--ghost" type="submit">Обновить копию из файла</button>
+      <span class="panel__hint">Сервер сам скопирует файл: браузер не нужен</span>
+    </div>
+  </form>
+  {% endif %}
+
+  <form class="calc__form" method="post" action="{{ source_url }}/delete">
+    <div class="calc__row">
+      <button class="btn btn--ghost" type="submit">Забыть файл</button>
+      <span class="panel__hint">Импорт снова будет брать резервную копию</span>
+    </div>
+  </form>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel__head">
+    <h2 class="panel__title">Данные для экспорта</h2>
+    <span class="panel__hint">
+      {% if inheritance_status and inheritance_status.uploaded %}Файл загружен{% else %}Файл не загружен{% endif %}
+    </span>
+  </div>
+
+  {% if inheritance_status and inheritance_status.copy_stale %}
+  {{ status_warn("Резервная копия отстала от файла по пути: обновите её кнопкой «Обновить копию из файла».") }}
+  {% endif %}
+
+  {# Резервная копия: нужна, когда файл по пути недоступен. Выбор файла:
+     enctype обязателен, иначе файл не дойдёт до сервера.
+     Кнопку «Выберите файл» рисует сам браузер для поля type="file" #}
+  <form class="calc__form" method="post" action="{{ inheritance_url }}/export"
+        enctype="multipart/form-data">
+    <div class="field">
+      <label for="inheritance_export">Данные для экспорта</label>
+      <input id="inheritance_export" name="export" type="file"
+             accept=".mdb,application/msaccess" required>
+    </div>
+
+    <div class="calc__row">
+      <button class="btn btn--primary" type="submit">Загрузить файл</button>
+      <span class="panel__hint">
+        База Access 97–2003 с расширением .mdb, до 64 МБ. Копия выручает,
+        если файл по пути недоступен или портал открыт с другого компьютера
+      </span>
+    </div>
+  </form>
+
+  {% if inheritance_status and inheritance_status.uploaded %}
+  <form class="calc__form" method="post" action="{{ inheritance_url }}/export/delete">
+    <div class="calc__row">
+      <button class="btn btn--ghost" type="submit">Удалить файл</button>
+      <span class="panel__hint">Резервная копия удаляется с компьютера портала</span>
+    </div>
+  </form>
+  {% endif %}
+</section>

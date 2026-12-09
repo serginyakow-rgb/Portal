@@ -8,10 +8,10 @@
      ?v=1 сбрасывает кэш значка в браузере #}
   <link rel="icon" type="image/png" href="{{ url_for('static', path='img/favicon.png') }}?v=1">
   {# ?v= — версия статики: новый URL заставляет браузер забрать свежие стили #}
-  <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=22">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=25">
 </head>
 <body>
-  {% from "_macros.html" import icon_settings, icon_tasks, icon_due_alert %}
+  {% from "_macros.html" import icon_settings, icon_tasks, icon_due_alert, icon_calculator, icon_probate_cases %}
   <div class="app">
     <header class="header">
       <div class="header__brand">
@@ -55,28 +55,14 @@
 
           <form method="get" action="/cases/">
             <button class="menu__item {% if active_menu == 'probate_cases' %}is-active{% endif %}" type="submit">
-              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 4h6l2 2h8v12H4z"/>
-                <path d="M4 8h16"/>
-              </svg>
+              {{ icon_probate_cases(20) }}
               <span class="menu__text">Наследственные дела</span>
             </button>
           </form>
 
           <form method="get" action="/calculators/">
             <button class="menu__item {% if active_menu == 'calculators' %}is-active{% endif %}" type="submit">
-              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect width="16" height="20" x="4" y="2" rx="2"/>
-                <line x1="8" x2="16" y1="6" y2="6"/>
-                <line x1="16" x2="16" y1="14" y2="18"/>
-                <path d="M16 10h.01"/>
-                <path d="M12 10h.01"/>
-                <path d="M8 10h.01"/>
-                <path d="M12 14h.01"/>
-                <path d="M8 14h.01"/>
-                <path d="M12 18h.01"/>
-                <path d="M8 18h.01"/>
-              </svg>
+              {{ icon_calculator(20) }}
               <span class="menu__text">Калькуляторы</span>
             </button>
           </form>

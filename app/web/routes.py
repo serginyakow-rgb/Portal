@@ -12,12 +12,15 @@ POST, поэтому правка и удаление — POST-маршруты 
 прячет пункты «Мой профиль», «Настройки» и «Выйти».
 """
 import math
+from datetime import datetime
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.errors import (
     AppError,
@@ -30,7 +33,15 @@ from app.core.templating import render
 from app.models.case import Case
 from app.modules.auth.dependencies import CurrentUser
 from app.modules.auth.models import User
-from app.schemas.case import CaseCreate, CaseListParams, CaseUpdate
+from app.modules.inheritance_export import reader as inheritance_reader
+from app.modules.inheritance_export import service as inheritance_export
+from app.schemas.case import (
+    CASE_SORT_FIELDS,
+    CASE_STATUSES,
+    CaseCreate,
+    CaseListParams,
+    CaseUpdate,
+)
 from app.services import case_service
 
 router = APIRouter(tags=["probate-cases-web"])
@@ -41,11 +52,21 @@ MENU_PROBATE_CASES = "probate_cases"
 # Столько дел показывается на странице списка
 PAGE_SIZE = 20
 
+# Границы года в панели фильтров — те же, что у CaseListParams (ge=1900, le=2100)
+FILTER_MIN_YEAR = 1900
+FILTER_MAX_YEAR = 2100
+
+# Адрес экспорта дел из файла базы Access, выбранного в настройках
+EXPORT_URL = "/cases/export"
+# Раздел настроек, где выбирается файл данных для экспорта
+SETTINGS_EXPORT_URL = "/settings/inheritance-cases"
+
 # Поля формы дела: одинаковый набор у создания и правки. Порядок совпадает
 # с порядком полей в шаблоне cases/form.html
 FORM_FIELDS: tuple[str, ...] = (
     "case_number",
     "case_start_date",
+    "case_end_date",
     "deceased_last_name",
     "deceased_first_name",
     "deceased_middle_name",
@@ -56,6 +77,10 @@ FORM_FIELDS: tuple[str, ...] = (
     "death_act_date",
     "death_act_authority",
     "deceased_last_address",
+    "document_name",
+    "document_number",
+    "document_issued_by",
+    "document_issue_date",
     "note",
 )
 
@@ -63,6 +88,7 @@ FORM_FIELDS: tuple[str, ...] = (
 FIELD_LABELS: dict[str, str] = {
     "case_number": "Номер дела",
     "case_start_date": "Дата начала",
+    "case_end_date": "Дата окончания",
     "deceased_last_name": "Фамилия",
     "deceased_first_name": "Имя",
     "deceased_middle_name": "Отчество",
@@ -73,8 +99,13 @@ FIELD_LABELS: dict[str, str] = {
     "death_act_date": "Дата акта о смерти",
     "death_act_authority": "Орган, выдавший акт",
     "deceased_last_address": "Последний адрес",
+    "document_name": "Документ",
+    "document_number": "Номер документа",
+    "document_issued_by": "Кем выдан",
+    "document_issue_date": "Дата выдачи",
     "note": "Примечание",
     "opened_flag": "Статус дела",
+    "is_transferred": "Передача дела",
 }
 
 # Сессия БД на время запроса
@@ -101,10 +132,41 @@ def _date_value(value: Any) -> str:
     return value.isoformat() if value else ""
 
 
+def _filter_year(value: str) -> int | None:
+    """Год из поля панели фильтров: пустое значение и мусор — «условие не задано».
+
+    Поле года браузер отправляет всегда — в том числе пустым, когда сотрудник
+    вводит текст в соседнее поле. Поэтому маршрут страницы принимает его
+    строкой: иначе FastAPI ответил бы 422 JSON на ``opened_year=``.
+    """
+    cleaned = value.strip()
+    if not cleaned.isdigit():
+        return None
+    year = int(cleaned)
+    return year if FILTER_MIN_YEAR <= year <= FILTER_MAX_YEAR else None
+
+
+def _export_year(value: str) -> int | None:
+    """Год экспорта из поля формы: пустое значение и мусор — None.
+
+    Границы те же, что у панели фильтров: год открытия дела в базе Access.
+    """
+    return _filter_year(value)
+
+
+def _page_number(value: str) -> int:
+    """Номер страницы из адреса: пустое и некорректное значение — первая."""
+    cleaned = value.strip()
+    if not cleaned.isdigit():
+        return 1
+    return max(1, int(cleaned))
+
+
 def _empty_form() -> dict[str, Any]:
-    """Пустая форма создания: все поля пусты, дело по умолчанию открыто."""
+    """Пустая форма создания: все поля пусты, дело открыто и не передано."""
     form_data: dict[str, Any] = {field: "" for field in FORM_FIELDS}
     form_data["opened_flag"] = True
+    form_data["is_transferred"] = False
     return form_data
 
 
@@ -113,6 +175,7 @@ def _form_from_case(case: Case) -> dict[str, Any]:
     return {
         "case_number": case.case_number,
         "case_start_date": _date_value(case.case_start_date),
+        "case_end_date": _date_value(case.case_end_date),
         "deceased_last_name": case.deceased_last_name,
         "deceased_first_name": case.deceased_first_name,
         "deceased_middle_name": case.deceased_middle_name or "",
@@ -123,8 +186,13 @@ def _form_from_case(case: Case) -> dict[str, Any]:
         "death_act_date": _date_value(case.death_act_date),
         "death_act_authority": case.death_act_authority or "",
         "deceased_last_address": case.deceased_last_address or "",
+        "document_name": case.document_name or "",
+        "document_number": case.document_number or "",
+        "document_issued_by": case.document_issued_by or "",
+        "document_issue_date": _date_value(case.document_issue_date),
         "note": case.note or "",
         "opened_flag": case.opened_flag,
+        "is_transferred": case.is_transferred,
     }
 
 
@@ -173,19 +241,71 @@ async def cases_list(
     request: Request,
     db: DbSession,
     user: CurrentUser,
-    page: Annotated[int, Query(ge=1)] = 1,
-    search: str = "",
-    opened: bool = False,
+    page: str = "",
+    deceased: str = "",
+    number: str = "",
+    opened_year: str = "",
+    closed_year: str = "",
+    status_value: Annotated[str, Query(alias="status")] = "",
+    hide_transferred: bool = False,
+    sort: str = "number",
+    order: str = "desc",
 ) -> HTMLResponse:
-    """Список дел: поиск, фильтр «Только открытые» и пагинация."""
+    """Реестр дел: панель фильтров, сортировка по клику на заголовок, пагинация.
+
+    Годы и номер страницы принимаются строкой: форма с ``data-autosubmit``
+    отправляет все поля сразу, и пустые ``opened_year``/``closed_year``/``page``
+    означают «условие не задано», а не ошибку проверки (см. _filter_year).
+    Неизвестные значения ``status``/``sort``/``order`` (правленый адрес)
+    заменяются умолчаниями: страница остаётся рабочей. Параметр назван
+    ``status_value``, потому что имя ``status`` занято модулем FastAPI.
+    """
+    page_number = _page_number(page)
+    sort_by = sort if sort in CASE_SORT_FIELDS else "number"
+    sort_dir = order if order in ("asc", "desc") else "desc"
     params = CaseListParams(
         limit=PAGE_SIZE,
-        offset=(page - 1) * PAGE_SIZE,
-        opened_flag=True if opened else None,
-        search=search,
+        offset=(page_number - 1) * PAGE_SIZE,
+        deceased=deceased,
+        case_number=number,
+        opened_year=_filter_year(opened_year),
+        closed_year=_filter_year(closed_year),
+        status=status_value if status_value in CASE_STATUSES else None,
+        hide_transferred=hide_transferred,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
     )
     items, total = await case_service.list_cases(db, params)
     pages = max(1, math.ceil(total / PAGE_SIZE))
+
+    # Общие параметры списка: их несут и пагинация, и заголовки сортировки.
+    # Пустые значения в адрес не попадают — ссылки остаются короткими
+    def list_query(**overrides: Any) -> str:
+        """Строка запроса списка (без page) с заменой перечисленных параметров."""
+        values: dict[str, Any] = {
+            "deceased": params.deceased or "",
+            "number": params.case_number or "",
+            "opened_year": params.opened_year or "",
+            "closed_year": params.closed_year or "",
+            "status": params.status or "",
+            "hide_transferred": "1" if params.hide_transferred else "",
+            "sort": params.sort_by,
+            "order": params.sort_dir,
+        }
+        values.update(overrides)
+        return urlencode(
+            {key: value for key, value in values.items() if value not in ("", None)}
+        )
+
+    def sort_link(field: str) -> str:
+        """Адрес сортировки по столбцу: повторный клик меняет направление."""
+        if params.sort_by == field:
+            next_order = "asc" if params.sort_dir == "desc" else "desc"
+        else:
+            # Номер по умолчанию — по убыванию (свежие дела сверху), ФИО — по возрастанию
+            next_order = "asc" if field == "fio" else "desc"
+        return f"/cases/?{list_query(sort=field, order=next_order)}"
+
     return render(
         request,
         "cases/list.html",
@@ -193,10 +313,20 @@ async def cases_list(
         active_menu=MENU_PROBATE_CASES,
         items=items,
         total=total,
-        page=page,
+        page=page_number,
         pages=pages,
-        search=params.search or "",
-        opened_only=opened,
+        list_query=list_query(),
+        sort_links={"fio": sort_link("fio"), "number": sort_link("number")},
+        filters={
+            "deceased": params.deceased or "",
+            "number": params.case_number or "",
+            "opened_year": params.opened_year,
+            "closed_year": params.closed_year,
+            "status": params.status,
+            "hide_transferred": params.hide_transferred,
+            "sort": params.sort_by,
+            "order": params.sort_dir,
+        },
     )
 
 
@@ -213,6 +343,7 @@ async def cases_create(
     user: CurrentUser,
     case_number: Annotated[str, Form()] = "",
     case_start_date: Annotated[str, Form()] = "",
+    case_end_date: Annotated[str, Form()] = "",
     deceased_last_name: Annotated[str, Form()] = "",
     deceased_first_name: Annotated[str, Form()] = "",
     deceased_middle_name: Annotated[str, Form()] = "",
@@ -223,9 +354,14 @@ async def cases_create(
     death_act_date: Annotated[str, Form()] = "",
     death_act_authority: Annotated[str, Form()] = "",
     deceased_last_address: Annotated[str, Form()] = "",
+    document_name: Annotated[str, Form()] = "",
+    document_number: Annotated[str, Form()] = "",
+    document_issued_by: Annotated[str, Form()] = "",
+    document_issue_date: Annotated[str, Form()] = "",
     note: Annotated[str, Form()] = "",
     opened_flag: Annotated[str, Form()] = "",
     opened_present: Annotated[str, Form()] = "",
+    is_transferred: Annotated[str, Form()] = "",
 ) -> Response:
     """Создаёт дело из формы; ошибки проверки показываются на той же странице.
 
@@ -234,11 +370,13 @@ async def cases_create(
 
     Чекбокс «Дело открыто» браузер не отправляет, когда он снят, поэтому
     рядом лежит скрытое поле opened_present: по нему видно, что статус
-    пришёл из формы, а не остался по умолчанию.
+    пришёл из формы, а не остался по умолчанию. У «Дело передано» скрытого
+    поля нет: снятый чекбокс и есть значение False.
     """
     form_data: dict[str, Any] = {
         "case_number": case_number,
         "case_start_date": case_start_date,
+        "case_end_date": case_end_date,
         "deceased_last_name": deceased_last_name,
         "deceased_first_name": deceased_first_name,
         "deceased_middle_name": deceased_middle_name,
@@ -249,8 +387,13 @@ async def cases_create(
         "death_act_date": death_act_date,
         "death_act_authority": death_act_authority,
         "deceased_last_address": deceased_last_address,
+        "document_name": document_name,
+        "document_number": document_number,
+        "document_issued_by": document_issued_by,
+        "document_issue_date": document_issue_date,
         "note": note,
         "opened_flag": True if not opened_present else bool(opened_flag),
+        "is_transferred": bool(is_transferred),
     }
     try:
         case = await case_service.create_case(db, CaseCreate(**form_data))
@@ -274,11 +417,146 @@ async def cases_create(
     return RedirectResponse(f"/cases/{case.id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
-@router.get("/cases/{case_id}", response_class=HTMLResponse)
+def _render_export(
+    request: Request,
+    user: User,
+    *,
+    year: str,
+    file_status: inheritance_export.InheritanceExportStatus,
+    read_result: inheritance_reader.ReadResult | None = None,
+    result: case_service.ImportResult | None = None,
+    source: inheritance_export.SourceFile | None = None,
+    error: str | None = None,
+) -> HTMLResponse:
+    """Страница «Экспорт»: год, состояние источников и итог переноса.
+
+    ``year`` — значение поля года (строка: после ошибки в нём остаётся
+    введённое нотариусом), ``read_result`` и ``result`` — итоги разбора
+    файла и записи в реестр, ``source`` — из какого файла читали дела,
+    ``error`` — причина отказа.
+    """
+    return render(
+        request,
+        "cases/export.html",
+        user=user,
+        active_menu=MENU_PROBATE_CASES,
+        export_url=EXPORT_URL,
+        settings_url=SETTINGS_EXPORT_URL,
+        year=year,
+        file_status=file_status,
+        read_result=read_result,
+        result=result,
+        source=source,
+        error=error,
+    )
+
+
+@router.get(EXPORT_URL, response_class=HTMLResponse)
+async def cases_export_page(
+    request: Request, user: CurrentUser, year: str = ""
+) -> HTMLResponse:
+    """Экспорт наследственных дел: выбор года переноса из базы Access.
+
+    Дела берутся из файла по пути, сохранённому в разделе «Настройки» →
+    «Наследственные дела»; если файл недоступен — из резервной копии.
+    Сама страница только спрашивает год.
+    """
+    file_status = await run_in_threadpool(inheritance_export.get_status)
+    return _render_export(
+        request,
+        user,
+        year=year.strip() or str(datetime.now().year),
+        file_status=file_status,
+    )
+
+
+@router.post(EXPORT_URL, response_class=HTMLResponse)
+async def cases_export_run(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    year: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Копирует в реестр дела выбранного года из базы Access.
+
+    Источник — файл по сохранённому в настройках пути; если он недоступен,
+    берётся резервная копия. Уже скопированные дела (совпали номер и ФИО
+    наследодателя) пропускаются: повторный экспорт того же года новых строк
+    не добавляет. Разбор файла блокирующий, поэтому идёт в пуле потоков —
+    портал продолжает отвечать.
+    """
+    file_status = await run_in_threadpool(inheritance_export.get_status)
+    year_value = _export_year(year)
+    if year_value is None:
+        return _render_export(
+            request,
+            user,
+            year=year,
+            file_status=file_status,
+            error="Укажите год экспорта: от 1900 до 2100",
+        )
+
+    source = await run_in_threadpool(inheritance_export.resolve_source)
+    if source is None:
+        return _render_export(
+            request,
+            user,
+            year=str(year_value),
+            file_status=file_status,
+            error=(
+                "Файл данных для экспорта не загружен: укажите путь к базе Access "
+                "(.mdb) в разделе «Настройки» → «Наследственные дела» "
+                "или загрузите резервную копию"
+            ),
+        )
+
+    try:
+        read_result = await run_in_threadpool(
+            inheritance_reader.read_cases, source.path, year_value
+        )
+    except inheritance_reader.MdbReadError as exc:
+        return _render_export(
+            request,
+            user,
+            year=str(year_value),
+            file_status=file_status,
+            source=source,
+            error=str(exc),
+        )
+
+    try:
+        result = await case_service.import_cases(db, read_result.cases)
+    except CaseNumberDuplicate as exc:
+        return _render_export(
+            request,
+            user,
+            year=str(year_value),
+            file_status=file_status,
+            read_result=read_result,
+            source=source,
+            error=f"{exc.detail}: повторите экспорт — уже добавленные дела пропустятся",
+        )
+    return _render_export(
+        request,
+        user,
+        year=str(year_value),
+        file_status=file_status,
+        read_result=read_result,
+        result=result,
+        source=source,
+    )
+
+
+@router.get("/cases/{case_id:int}", response_class=HTMLResponse)
 async def cases_detail(
     request: Request, db: DbSession, user: CurrentUser, case_id: int
 ) -> HTMLResponse:
-    """Карточка дела; неизвестный id — страница 404."""
+    """Карточка дела; неизвестный id — страница 404.
+
+    ``:int`` в пути — не украшение: без конвертера любой сегмент (скажем,
+    ``/cases/abc``) доходил бы до валидации и давал 422 «case_id», а не 404.
+    Числовой конвертер отбрасывает такие адреса до проверки параметров.
+    """
     try:
         case = await case_service.get_case(db, case_id)
     except CaseNotFound:
@@ -292,7 +570,7 @@ async def cases_detail(
     )
 
 
-@router.get("/cases/{case_id}/edit", response_class=HTMLResponse)
+@router.get("/cases/{case_id:int}/edit", response_class=HTMLResponse)
 async def cases_edit(
     request: Request, db: DbSession, user: CurrentUser, case_id: int
 ) -> HTMLResponse:
@@ -306,7 +584,7 @@ async def cases_edit(
     )
 
 
-@router.post("/cases/{case_id}/edit", response_class=HTMLResponse)
+@router.post("/cases/{case_id:int}/edit", response_class=HTMLResponse)
 async def cases_update(
     request: Request,
     db: DbSession,
@@ -314,6 +592,7 @@ async def cases_update(
     case_id: int,
     case_number: Annotated[str, Form()] = "",
     case_start_date: Annotated[str, Form()] = "",
+    case_end_date: Annotated[str, Form()] = "",
     deceased_last_name: Annotated[str, Form()] = "",
     deceased_first_name: Annotated[str, Form()] = "",
     deceased_middle_name: Annotated[str, Form()] = "",
@@ -324,14 +603,20 @@ async def cases_update(
     death_act_date: Annotated[str, Form()] = "",
     death_act_authority: Annotated[str, Form()] = "",
     deceased_last_address: Annotated[str, Form()] = "",
+    document_name: Annotated[str, Form()] = "",
+    document_number: Annotated[str, Form()] = "",
+    document_issued_by: Annotated[str, Form()] = "",
+    document_issue_date: Annotated[str, Form()] = "",
     note: Annotated[str, Form()] = "",
     opened_flag: Annotated[str, Form()] = "",
     opened_present: Annotated[str, Form()] = "",
+    is_transferred: Annotated[str, Form()] = "",
 ) -> Response:
     """Сохраняет правку формы; успех — 303 на карточку дела."""
     form_data: dict[str, Any] = {
         "case_number": case_number,
         "case_start_date": case_start_date,
+        "case_end_date": case_end_date,
         "deceased_last_name": deceased_last_name,
         "deceased_first_name": deceased_first_name,
         "deceased_middle_name": deceased_middle_name,
@@ -342,8 +627,13 @@ async def cases_update(
         "death_act_date": death_act_date,
         "death_act_authority": death_act_authority,
         "deceased_last_address": deceased_last_address,
+        "document_name": document_name,
+        "document_number": document_number,
+        "document_issued_by": document_issued_by,
+        "document_issue_date": document_issue_date,
         "note": note,
         "opened_flag": True if not opened_present else bool(opened_flag),
+        "is_transferred": bool(is_transferred),
     }
     try:
         case = await case_service.update_case(db, case_id, CaseUpdate(**form_data))
@@ -380,7 +670,7 @@ async def cases_update(
     return RedirectResponse(f"/cases/{case.id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
-@router.post("/cases/{case_id}/delete", response_class=HTMLResponse)
+@router.post("/cases/{case_id:int}/delete", response_class=HTMLResponse)
 async def cases_delete(
     db: DbSession, user: CurrentUser, case_id: int
 ) -> RedirectResponse:

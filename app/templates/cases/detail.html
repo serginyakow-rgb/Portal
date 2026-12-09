@@ -29,11 +29,18 @@
         {% else %}
         <span class="status status--done">Закрыто</span>
         {% endif %}
+        {% if case.is_transferred %}
+        <span class="status status--muted">Передано</span>
+        {% endif %}
       </div>
 
       <div class="card__meta">
         Дата начала производства:
         <span class="mono">{{ case.case_start_date.strftime('%d.%m.%Y') if case.case_start_date else '—' }}</span>
+      </div>
+      <div class="card__meta">
+        Дата окончания производства:
+        <span class="mono">{{ case.case_end_date.strftime('%d.%m.%Y') if case.case_end_date else '—' }}</span>
       </div>
       <div class="card__meta">
         Дата рождения:
@@ -55,6 +62,19 @@
       </div>
       <div class="card__meta">
         Последний адрес наследодателя: {{ case.deceased_last_address or '—' }}
+      </div>
+      <div class="card__meta">
+        Документ: {{ case.document_name or '—' }}
+      </div>
+      <div class="card__meta">
+        Номер документа: {{ case.document_number or '—' }}
+      </div>
+      <div class="card__meta">
+        Кем выдан: {{ case.document_issued_by or '—' }}
+      </div>
+      <div class="card__meta">
+        Дата выдачи:
+        <span class="mono">{{ case.document_issue_date.strftime('%d.%m.%Y') if case.document_issue_date else '—' }}</span>
       </div>
       <div class="card__meta">
         Примечание: {{ case.note or '—' }}

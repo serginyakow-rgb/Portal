@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon_users, icon_archive, icon_percent, icon_calendar, icon_copy %}
+{% from "_macros.html" import icon_users, icon_archive, icon_calculator, icon_calendar, icon_tasks, icon_probate_cases %}
 
 {% block content %}
 {# Меню настроек — как разделы заготовок на странице «База знаний»:
@@ -32,14 +32,21 @@
 
       <form method="get" action="/settings/inheritance-tariff">
         <button class="menu__item {% if settings_section == 'inheritance_tariff' %}is-active{% endif %}" type="submit" title="Региональный тариф по наследственным делам">
-          {{ icon_percent(20) }}
+          {{ icon_calculator(20) }}
           <span class="menu__text">Региональный тариф для наследства</span>
+        </button>
+      </form>
+
+      <form method="get" action="/settings/inheritance-cases">
+        <button class="menu__item {% if settings_section == 'inheritance_cases' %}is-active{% endif %}" type="submit" title="Данные для экспорта наследственных дел">
+          {{ icon_probate_cases(20) }}
+          <span class="menu__text">Наследственные дела</span>
         </button>
       </form>
 
       <form method="get" action="/settings/card-templates">
         <button class="menu__item {% if settings_section == 'card_templates' %}is-active{% endif %}" type="submit" title="Шаблоны карточек для раздела «Задачи»">
-          {{ icon_copy(20) }}
+          {{ icon_tasks(20) }}
           <span class="menu__text">Шаблоны карточек для раздела «Задачи»</span>
         </button>
       </form>
@@ -60,6 +67,8 @@
     {% include "_backup_panel.html" %}
     {% elif settings_section == 'inheritance_tariff' %}
     {% include "_inheritance_tariff_panel.html" %}
+    {% elif settings_section == 'inheritance_cases' %}
+    {% include "_inheritance_cases_panel.html" %}
     {% elif settings_section == 'card_templates' %}
     {% include "_card_templates_panel.html" %}
     {% elif settings_section == 'google_calendar' %}

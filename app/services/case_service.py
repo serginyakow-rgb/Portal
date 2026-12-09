@@ -6,6 +6,9 @@
 Про Jinja2 и HTTP сервис не знает: он возвращает ORM-объекты, а маршруты
 (JSON- и HTML-) сами решают, как их показать.
 """
+from collections.abc import Sequence
+from dataclasses import dataclass
+
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +16,26 @@ from app.core.errors import CaseNotFound, CaseNumberDuplicate, CaseValidationErr
 from app.models.case import Case
 from app.repositories import case_repository as repository
 from app.schemas.case import CaseCreate, CaseListParams, CaseUpdate
+
+
+@dataclass(frozen=True)
+class ImportResult:
+    """Итог экспорта из базы Access: сколько дел добавлено и пропущено."""
+
+    # Добавлено новых дел
+    added: int = 0
+    # Пропущено: дело с тем же номером и ФИО уже есть в реестре
+    skipped_copied: int = 0
+    # Пропущено: номер занят делом с другим наследодателем
+    skipped_conflict: int = 0
+
+
+def _fio_key(
+    last_name: str | None, first_name: str | None, middle_name: str | None
+) -> str:
+    """Ключ сравнения ФИО наследодателя: регистр и лишние пробелы не важны."""
+    fio = f"{last_name or ''} {first_name or ''} {middle_name or ''}"
+    return " ".join(fio.casefold().split())
 
 
 def _clean_case_number(value: object) -> str:
@@ -42,16 +65,20 @@ async def _ensure_number_is_free(
 async def list_cases(
     db: AsyncSession, params: CaseListParams
 ) -> tuple[list[Case], int]:
-    """Порция дел и общее число под теми же условиями (для «Стр. X из Y»)."""
-    total = await repository.count_cases(
-        db, opened_flag=params.opened_flag, search=params.search
-    )
+    """Порция дел и общее число под теми же условиями (для «Стр. X из Y»).
+
+    Условия и порядок берутся из params целиком: панель фильтров страницы
+    и параметры JSON-API собираются в один CaseListParams.
+    """
+    filters = params.filters()
+    total = await repository.count_cases(db, **filters)
     items = await repository.list_cases(
         db,
         limit=params.limit,
         offset=params.offset,
-        opened_flag=params.opened_flag,
-        search=params.search,
+        sort_by=params.sort_by,
+        sort_dir=params.sort_dir,
+        **filters,
     )
     return items, total
 
@@ -78,6 +105,55 @@ async def create_case(db: AsyncSession, data: CaseCreate) -> Case:
         await db.rollback()
         raise CaseNumberDuplicate() from exc
     return case
+
+
+async def import_cases(db: AsyncSession, cases: Sequence[CaseCreate]) -> ImportResult:
+    """Переносит дела из базы Access, пропуская уже скопированные.
+
+    Дело считается скопированным, если в реестре уже есть дело с тем же
+    номером и тем же ФИО наследодателя: повторный экспорт того же года
+    ничего не дублирует. Если номер занят делом с другим наследодателем,
+    строка пропускается и попадает в отчёт — номер в реестре уникален.
+
+    Все вставки идут одной транзакцией: обрыв не оставит половину года.
+    """
+    numbers = [case.case_number for case in cases]
+    existing = {
+        number: _fio_key(last_name, first_name, middle_name)
+        for number, last_name, first_name, middle_name in (
+            await repository.list_case_identities(db, numbers)
+        )
+    }
+    added = skipped_copied = skipped_conflict = 0
+    try:
+        for case in cases:
+            values = case.model_dump()
+            key = _fio_key(
+                values["deceased_last_name"],
+                values["deceased_first_name"],
+                values["deceased_middle_name"],
+            )
+            known = existing.get(values["case_number"])
+            if known is not None:
+                if known == key:
+                    skipped_copied += 1
+                else:
+                    skipped_conflict += 1
+                continue
+            await repository.add_case(db, values)
+            existing[values["case_number"]] = key
+            added += 1
+        if added:
+            await db.commit()
+    except IntegrityError as exc:
+        # Номер заняли между выборкой и вставкой — правило то же, что в create_case
+        await db.rollback()
+        raise CaseNumberDuplicate() from exc
+    return ImportResult(
+        added=added,
+        skipped_copied=skipped_copied,
+        skipped_conflict=skipped_conflict,
+    )
 
 
 async def update_case(db: AsyncSession, case_id: int, data: CaseUpdate) -> Case:

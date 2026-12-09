@@ -13,8 +13,10 @@ POST /auth/login и сохраняет cookie portal_token. Клиент без 
 anon_client: им проверяется, что без входа раздел недоступен.
 """
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -36,6 +38,7 @@ from app.models.case import CASES_SCHEMA
 from app.modules.auth.models import User
 from app.modules.auth.schemas import UserCreate
 from app.modules.auth.service import create_user, reset_users_cache
+from app.modules.inheritance_export import service as inheritance_export
 
 # Логин тестового сотрудника. Роль admin — чтобы в меню был пункт «Настройки»:
 # так проверяется, что раздел не «теряет» пункты меню, зависящие от роли
@@ -103,6 +106,19 @@ async def _truncate_tables(conn) -> None:
         for table in Base.metadata.sorted_tables
     )
     await conn.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
+
+
+@pytest.fixture
+def export_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Временная папка файлов наследственных дел вместо рабочей папки портала.
+
+    В ней лежат настройка пути к базе (``settings.json``) и резервная копия
+    (``cases.mdb``); рабочая папка ``config/inheritance_cases`` при прогоне
+    не затрагивается.
+    """
+    directory = tmp_path / "inheritance_cases"
+    monkeypatch.setattr(inheritance_export, "EXPORT_DIR", directory)
+    yield directory
 
 
 @pytest_asyncio.fixture

@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_done, status_warn %}
+
+{# Экспорт наследственных дел: год переноса и итог.
+   Данные берутся из файла базы Access, путь к которому нотариус указал в
+   настройках (/settings/inheritance-cases); если файл недоступен — из
+   резервной копии. Форма спрашивает год открытия дела: дела других лет
+   в реестр не попадают. #}
+
+{% block content %}
+<section class="panel">
+  <div class="panel__head">
+    <h1 class="panel__title">Экспорт наследственных дел</h1>
+    <span class="panel__hint">Данные из базы Access, указанной в настройках</span>
+  </div>
+
+  {% if file_status and file_status.source_available %}
+  {% set size_note = (", " ~ file_status.source_size_text) if file_status.source_size_text else "" %}
+  {% set date_note = (", изменён " ~ file_status.source_modified_at) if file_status.source_modified_at else "" %}
+  {{ status_done("Файл данных: " ~ file_status.source_path ~ size_note ~ date_note) }}
+  {% elif file_status and file_status.source_path %}
+  {{ status_warn("Файл по пути недоступен: " ~ file_status.source_path ~ ". Импорт берёт резервную копию.") }}
+  {% if file_status.uploaded %}
+  {% set copy_size = (", " ~ file_status.size_text) if file_status.size_text else "" %}
+  {% set copy_date = (", " ~ file_status.uploaded_at) if file_status.uploaded_at else "" %}
+  {{ status_warn("Резервная копия: " ~ file_status.file_name ~ copy_size ~ copy_date) }}
+  {% endif %}
+  {% elif file_status and file_status.uploaded %}
+  {% set size_note = (", " ~ file_status.size_text) if file_status.size_text else "" %}
+  {% set date_note = (", " ~ file_status.uploaded_at) if file_status.uploaded_at else "" %}
+  {{ status_done("Файл данных: " ~ file_status.file_name ~ size_note ~ date_note) }}
+  {% else %}
+  {{ status_warn("Файл данных для экспорта не загружен: укажите путь к базе Access (.mdb) или загрузите копию в настройках.") }}
+  {% endif %}
+
+  {% if source %}
+  <p class="panel__hint">
+    Прочитан файл: {{ source.path }}{% if source.modified_at %}, изменён {{ source.modified_at }}{% endif %}{% if not source.from_path %} (резервная копия){% endif %}
+  </p>
+  {% endif %}
+
+  {% if error %}
+  {{ status_warn(error) }}
+  {% endif %}
+
+  <form class="calc__form cases-export" method="post" action="{{ export_url }}">
+    <div class="field">
+      <label for="export-year">За какой год *</label>
+      <input id="export-year" name="year" type="number" inputmode="numeric"
+             min="1900" max="2100" step="1" value="{{ year }}" required>
+    </div>
+
+    <div class="calc__row cases-export__actions">
+      <button class="btn btn--primary" type="submit">Выполнить экспорт</button>
+      <a class="btn btn--ghost" href="/cases/">К списку дел</a>
+      <span class="panel__hint">
+        Копируются дела, открытые в выбранном году. Уже скопированные дела
+        (совпали номер и ФИО наследодателя) повторно не переносятся.
+      </span>
+    </div>
+  </form>
+</section>
+
+{% if result %}
+<section class="panel">
+  <div class="panel__head">
+    <h2 class="panel__title">Итог экспорта за {{ read_result.year }} год</h2>
+    <span class="panel__hint">Таблица «Inheritance» базы Access</span>
+  </div>
+
+  {% if read_result.year_rows %}
+  {{ status_done("Добавлено дел: " ~ result.added ~ " · уже были скопированы: " ~ result.skipped_copied) }}
+  {% else %}
+  {{ status_warn("За " ~ read_result.year ~ " год дел в файле не найдено.") }}
+  {% endif %}
+
+  {% if result.skipped_conflict %}
+  {{ status_warn("Пропущено дел с занятым номером (в реестре другой наследодатель): " ~ result.skipped_conflict) }}
+  {% endif %}
+
+  {% if read_result.deleted_rows %}
+  {{ status_warn("Пропущено дел, помеченных в базе удалёнными: " ~ read_result.deleted_rows) }}
+  {% endif %}
+
+  {% if read_result.invalid_rows %}
+  {{ status_warn("Пропущено строк с неполными данными: " ~ read_result.invalid_rows) }}
+  {% for message in read_result.errors[:5] %}
+  <p class="panel__hint">{{ message }}</p>
+  {% endfor %}
+  {% if read_result.errors|length > 5 %}
+  <p class="panel__hint">Показаны первые пять строк: остальные пропущены по той же причине.</p>
+  {% endif %}
+  {% endif %}
+
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Показатель</th>
+          <th>Значение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Всего строк в таблице дел</td>
+          <td>{{ read_result.total_rows }}</td>
+        </tr>
+        <tr>
+          <td>Открыто в {{ read_result.year }} году</td>
+          <td>{{ read_result.year_rows }}</td>
+        </tr>
+        <tr>
+          <td>Добавлено в реестр</td>
+          <td>{{ result.added }}</td>
+        </tr>
+        <tr>
+          <td>Уже были скопированы</td>
+          <td>{{ result.skipped_copied }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

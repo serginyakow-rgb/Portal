@@ -6,7 +6,7 @@ app/services/case_service.py.
 """
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, Integer, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.case import Case
@@ -34,10 +34,78 @@ def _like_pattern(search: str) -> str:
     return f"%{escaped}%"
 
 
+def number_tail_expression() -> ColumnElement[str]:
+    """Часть номера дела после первого «-»: у 44438252-240/2026 — «240/2026».
+
+    Префикс до дефиса — служебный идентификатор записи, порядок в реестре
+    задаёт собственно номер дела. Регулярное выражение даёт всё после
+    первого дефиса (номера вида 44438252-240/2026), а номер без дефиса
+    сравнивается целиком: COALESCE подставляет его вместо NULL.
+    """
+    tail = func.substring(Case.case_number, r"-([\s\S]*)$")
+    return func.coalesce(tail, Case.case_number)
+
+
+def _number_sort_columns() -> tuple[Any, ...]:
+    """Ключ сортировки по номеру: номер и год из части после «-».
+
+    Сравнение числовое, а не строковое: 9/2025 идёт раньше 10/2026, хотя
+    строка «10» меньше «9». Часть после «/» — год: при одинаковом номере
+    дела разных лет порядок задаёт он. Текст самой части — последний ключ:
+    так номера без цифр («б/н») всё равно упорядочены.
+    """
+    tail = number_tail_expression()
+    return (
+        cast(func.substring(tail, r"^(\d+)"), Integer),
+        cast(func.substring(tail, r"/(\d+)"), Integer),
+        tail,
+    )
+
+
+# Столбцы сортировки списка: key — значение параметра sort страницы
+SORT_COLUMNS: dict[str, tuple[Any, ...]] = {
+    "number": _number_sort_columns(),
+    "fio": (
+        Case.deceased_last_name,
+        Case.deceased_first_name,
+        Case.deceased_middle_name,
+    ),
+    "opened": (Case.case_start_date,),
+}
+
+
+def _order_by(sort_by: str, sort_dir: str) -> list[Any]:
+    """Порядок строк: выбранный столбец, NULL в конце, id — для устойчивости.
+
+    NULL в конце нужен годам и датам: дела без даты начала или окончания
+    не должны занимать первые строки при сортировке по убыванию.
+    """
+    columns = SORT_COLUMNS.get(sort_by, SORT_COLUMNS["number"])
+    ordered = [
+        column.desc().nulls_last() if sort_dir == "desc" else column.asc().nulls_last()
+        for column in columns
+    ]
+    return [*ordered, Case.id.asc()]
+
+
 def _conditions(
-    *, opened_flag: bool | None, search: str | None
+    *,
+    opened_flag: bool | None = None,
+    search: str | None = None,
+    deceased: str | None = None,
+    case_number: str | None = None,
+    opened_year: int | None = None,
+    closed_year: int | None = None,
+    status: str | None = None,
+    hide_transferred: bool = False,
 ) -> list[ColumnElement[bool]]:
-    """Условия фильтра и поиска — общие для выборки строк и подсчёта total."""
+    """Условия фильтра и поиска — общие для выборки строк и подсчёта total.
+
+    Параметры приходят словарём CaseListParams.filters(): ``opened_flag``
+    и ``search`` — прежние условия API, остальные — поля панели фильтров
+    страницы списка. Год начала и год окончания сравниваются с EXTRACT
+    (year FROM …): отдельного года в таблице нет, а по дате индекс работает.
+    """
     conditions: list[ColumnElement[bool]] = []
     if opened_flag is not None:
         conditions.append(Case.opened_flag.is_(opened_flag))
@@ -49,6 +117,24 @@ def _conditions(
                 fio_expression().ilike(pattern, escape="\\"),
             )
         )
+    if deceased:
+        conditions.append(fio_expression().ilike(_like_pattern(deceased), escape="\\"))
+    if case_number:
+        conditions.append(
+            Case.case_number.ilike(_like_pattern(case_number), escape="\\")
+        )
+    if opened_year is not None:
+        conditions.append(func.extract("year", Case.case_start_date) == opened_year)
+    if closed_year is not None:
+        conditions.append(func.extract("year", Case.case_end_date) == closed_year)
+    if status == "opened":
+        conditions.append(Case.opened_flag.is_(True))
+    elif status == "closed":
+        conditions.append(Case.opened_flag.is_(False))
+    elif status == "transferred":
+        conditions.append(Case.is_transferred.is_(True))
+    if hide_transferred:
+        conditions.append(Case.is_transferred.is_(False))
     return conditions
 
 
@@ -68,35 +154,53 @@ async def list_cases(
     *,
     limit: int,
     offset: int,
-    opened_flag: bool | None = None,
-    search: str | None = None,
+    sort_by: str = "number",
+    sort_dir: str = "asc",
+    **filters: Any,
 ) -> list[Case]:
-    """Порция дел по порядку номеров: сортировка по case_number ASC."""
+    """Порция дел: условия — из filters(), порядок — sort_by/sort_dir.
+
+    ``filters`` — словарь CaseListParams.filters(); без условий остаётся
+    полный реестр. Сортировка по умолчанию прежняя: номер по возрастанию.
+    """
     stmt = select(Case)
-    conditions = _conditions(opened_flag=opened_flag, search=search)
+    conditions = _conditions(**filters)
     if conditions:
         stmt = stmt.where(*conditions)
-    # id вторым ключом: порядок остаётся устойчивым при повторных запросах
-    stmt = (
-        stmt.order_by(Case.case_number.asc(), Case.id.asc())
-        .limit(limit)
-        .offset(offset)
-    )
+    stmt = stmt.order_by(*_order_by(sort_by, sort_dir)).limit(limit).offset(offset)
     return list((await db.scalars(stmt)).all())
 
 
-async def count_cases(
-    db: AsyncSession,
-    *,
-    opened_flag: bool | None = None,
-    search: str | None = None,
-) -> int:
+async def count_cases(db: AsyncSession, **filters: Any) -> int:
     """Общее число дел под теми же условиями, что и у list_cases."""
     stmt = select(func.count()).select_from(Case)
-    conditions = _conditions(opened_flag=opened_flag, search=search)
+    conditions = _conditions(**filters)
     if conditions:
         stmt = stmt.where(*conditions)
     return int((await db.scalar(stmt)) or 0)
+
+
+async def list_case_identities(
+    db: AsyncSession, case_numbers: list[str]
+) -> list[tuple[str, str, str, str | None]]:
+    """Номер и ФИО наследодателя существующих дел с указанными номерами.
+
+    Нужно экспорту из базы Access: по этой выборке видно, какие дела уже
+    скопированы в портал и какие номера заняты другими делами. Сравнение
+    и нормализацию ФИО делает сервис — здесь только чтение.
+    """
+    if not case_numbers:
+        return []
+    stmt = select(
+        Case.case_number,
+        Case.deceased_last_name,
+        Case.deceased_first_name,
+        Case.deceased_middle_name,
+    ).where(Case.case_number.in_(case_numbers))
+    return [
+        (row[0], row[1], row[2], row[3])
+        for row in (await db.execute(stmt)).all()
+    ]
 
 
 async def add_case(db: AsyncSession, values: dict[str, Any]) -> Case:

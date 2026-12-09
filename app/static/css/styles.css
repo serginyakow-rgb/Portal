@@ -499,6 +499,85 @@ a.card { color: inherit; text-decoration: none; }
 .status--done { color: var(--success); }
 .status--warn { color: var(--warning); }
 .status--progress { color: var(--navy); }
+/* «Передано» — состояние-пометка, а не оценка работы: нейтральный серый,
+   в отличие от «Открыто» и «Закрыто» */
+.status--muted { color: var(--muted); }
+
+/* ==========================================================================
+   Реестр наследственных дел
+   ========================================================================== */
+/* Панель фильтров — одна строка полей (.calc__form уже даёт grid и padding).
+   Колонки: наследодатель и номер делят свободное место, годы — узкие
+   (90px хватает на «2026»), статус — фиксированный, чекбокс — по содержимому.
+   Вторая строка — действия: кнопки «Сбросить фильтр» и «Найти» слева,
+   переход по страницам справа (над столбцом «Открыто» таблицы). */
+.registry-filters {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) 90px 90px 180px max-content;
+  align-items: end;
+  column-gap: 14px;
+  row-gap: 10px;
+}
+/* Строка действий: свободное место между кнопками и пагинацией. На узком окне
+   пагинация переносится под кнопки целиком, а не разрывается по кнопкам.
+   Зазор и выравнивание по вертикали даёт .calc__row (12px, center) */
+.registry-filters__actions {
+  grid-column: 1 / -1;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.registry-filters__buttons { display: flex; align-items: center; gap: 12px; }
+/* Переход по страницам реестра: всегда у правого края строки действий —
+   автоотступ не даёт блоку уехать к кнопкам, когда страниц несколько.
+   Кнопки «Назад»/«Вперёд» — обычные .btn: высота совпадает с «Найти» */
+.registry-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+/* Кнопка «Добавить дело» — у правого края шапки панели */
+.panel--registry > .panel__head { gap: 12px; }
+.panel--registry > .panel__head .btn { margin-left: auto; padding: 8px 16px; }
+/* Группа кнопок шапки реестра: «Добавить дело» и «Импорт» стоят рядом
+   у правого края. Автоотступ получает группа, а не каждая кнопка: иначе
+   свободное место делилось бы между ними и кнопки расходились бы */
+.registry-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.registry-actions .btn { margin-left: 0; }
+/* Форма экспорта дел (/cases/export): поле года узкое — как годы в панели
+   фильтров (90px на «2026»), кнопки и подсказка идут строкой ниже */
+.cases-export { grid-template-columns: 90px; }
+.cases-export__actions { grid-column: 1 / -1; flex-wrap: wrap; }
+/* Заголовок сортируемого столбца: кнопка-ссылка наследует вид .table th
+   (11.5px, 700, разрядка, капс) и не получает ни подчёркивания, ни рамки */
+.table__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.table__sort svg { width: 14px; height: 14px; flex: none; opacity: .45; }
+.table__sort:hover { color: var(--gold); }
+.table__sort:hover svg { opacity: 1; }
+/* Активный столбец: стрелка полностью видна, цвет заголовка — как у номера */
+.table th.is-sorted .table__sort { color: var(--navy); }
+.table th.is-sorted .table__sort svg { opacity: 1; }
+/* ФИО — ссылка на карточку дела; номер в той же таблице остаётся .mono */
+.table__link { color: var(--navy); font-weight: 600; text-decoration: none; }
+.table__link:hover { text-decoration: underline; }
+/* Реестр: ФИО отдаём четверть ширины, даты и номер — по содержимому,
+   иначе «28.12.2026» переносится на две строки */
+.table--registry th:first-child { width: 24%; }
+.table--registry th:nth-child(2),
+.table--registry th:nth-child(3),
+.table--registry th:nth-child(5) { white-space: nowrap; }
 
 /* ==========================================================================
    Таблицы

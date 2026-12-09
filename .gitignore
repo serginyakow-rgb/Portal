@@ -22,8 +22,15 @@ client_secret_*.json
 # Ключ OAuth-клиента и токен Google Календаря: только на компьютере портала
 config/google_calendar/
 
+# Файл базы Access (.mdb) с данными наследственных дел для экспорта
+config/inheritance_cases/
+
 # Локальная диагностика вёрстки (layout probe)
 app/static/_probe.html
+
+# Файловая база прежних версий (SQLite): после перехода на PostgreSQL не нужна,
+# хранится только как архив на компьютере портала
+portal.db
 
 # Настольная сборка: установщик и промежуточные файлы PyInstaller
 desktop/dist/

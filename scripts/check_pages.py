@@ -44,6 +44,9 @@ PAGES: tuple[str, ...] = (
     "/tasks/contacts",
     "/templates-db/",
     "/calculators/",
+    "/cases/",
+    "/cases/export",
+    "/settings/inheritance-cases",
     "/auth/profile",
 )
 

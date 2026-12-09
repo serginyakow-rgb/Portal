@@ -27,6 +27,8 @@ from app.modules.auth.service import (
     update_user,
 )
 from app.modules.google_calendar import service as google_calendar
+from app.modules.inheritance_export import reader as inheritance_reader
+from app.modules.inheritance_export import service as inheritance_export
 from app.modules.settings.models import CardTemplate, InheritanceTariff
 from app.modules.settings.schemas import (
     MAX_TEMPLATE_CHECKS,
@@ -57,11 +59,17 @@ MENU_SETTINGS = "settings"
 # Выбранный раздел в меню самой страницы настроек
 SETTINGS_USERS = "users"
 SETTINGS_INHERITANCE_TARIFF = "inheritance_tariff"
+SETTINGS_INHERITANCE_CASES = "inheritance_cases"
 SETTINGS_GOOGLE_CALENDAR = "google_calendar"
 SETTINGS_CARD_TEMPLATES = "card_templates"
 
 # Адреса действий раздела «Связь с Google Календарём»
 GOOGLE_CALENDAR_URL = "/settings/google-calendar"
+# Адреса действий раздела «Наследственные дела» (путь к базе и резервная копия)
+INHERITANCE_CASES_URL = "/settings/inheritance-cases"
+INHERITANCE_CASES_SOURCE_URL = f"{INHERITANCE_CASES_URL}/source"
+INHERITANCE_CASES_COPY_URL = f"{INHERITANCE_CASES_SOURCE_URL}/copy"
+INHERITANCE_CASES_FORGET_URL = f"{INHERITANCE_CASES_SOURCE_URL}/delete"
 
 
 def _render_settings(
@@ -81,6 +89,11 @@ def _render_settings(
     created: bool = False,
     updated: bool = False,
     deleted: bool = False,
+    inheritance_status: inheritance_export.InheritanceExportStatus | None = None,
+    inheritance_uploaded: bool = False,
+    inheritance_deleted: bool = False,
+    inheritance_source_saved: bool = False,
+    inheritance_source_deleted: bool = False,
     google_status: google_calendar.GoogleCalendarStatus | None = None,
     google_connect: dict[str, Any] | None = None,
     google_event: dict[str, str] | None = None,
@@ -114,6 +127,12 @@ def _render_settings(
         users_url="/settings/users",
         create_url="/settings/users",
         default_marker_color=DEFAULT_MARKER_COLOR,
+        inheritance_status=inheritance_status,
+        inheritance_url=INHERITANCE_CASES_URL,
+        inheritance_uploaded=inheritance_uploaded,
+        inheritance_deleted=inheritance_deleted,
+        inheritance_source_saved=inheritance_source_saved,
+        inheritance_source_deleted=inheritance_source_deleted,
         google_status=google_status,
         google_url=GOOGLE_CALENDAR_URL,
         google_connect=google_connect,
@@ -569,6 +588,191 @@ async def settings_inheritance_tariff_delete(
     await delete_inheritance_tariff(db, target)
     return RedirectResponse(
         "/settings/inheritance-tariff?deleted=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+async def _render_inheritance_cases_section(
+    request: Request,
+    user: User,
+    *,
+    error: str | None = None,
+    uploaded: bool = False,
+    deleted: bool = False,
+    source_saved: bool = False,
+    source_deleted: bool = False,
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    """Рендерит раздел «Наследственные дела»: путь к базе и резервная копия.
+
+    Сведения о файлах читаются с диска, поэтому запрос идёт в пуле потоков:
+    страница настроек не должна ждать диск.
+    """
+    status_info = await run_in_threadpool(inheritance_export.get_status)
+    return _render_settings(
+        request,
+        user,
+        settings_section=SETTINGS_INHERITANCE_CASES,
+        error=error,
+        inheritance_status=status_info,
+        inheritance_uploaded=uploaded,
+        inheritance_deleted=deleted,
+        inheritance_source_saved=source_saved,
+        inheritance_source_deleted=source_deleted,
+        status_code=status_code,
+    )
+
+
+@router.get("/settings/inheritance-cases", response_class=HTMLResponse, response_model=None)
+async def settings_inheritance_cases_page(
+    request: Request,
+    user: AdminUser,
+    uploaded: bool = False,
+    deleted: bool = False,
+    source_saved: bool = False,
+    source_deleted: bool = False,
+) -> HTMLResponse:
+    """Раздел «Наследственные дела»: путь к базе Access и резервная копия."""
+    return await _render_inheritance_cases_section(
+        request,
+        user,
+        uploaded=uploaded,
+        deleted=deleted,
+        source_saved=source_saved,
+        source_deleted=source_deleted,
+    )
+
+
+@router.post(
+    "/settings/inheritance-cases/source",
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_inheritance_cases_source(
+    request: Request,
+    user: AdminUser,
+    source_path: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    """Проверяет путь к файлу базы Access и сохраняет его в настройках.
+
+    Кроме полноты пути и сигнатуры файла читается таблица Inheritance: иначе
+    нотариус узнал бы о неверном пути только при импорте. Разбор блокирующий,
+    поэтому идёт в пуле потоков — портал продолжает отвечать.
+    """
+    path, error = await run_in_threadpool(
+        inheritance_export.validate_source_path, source_path
+    )
+    if error or path is None:
+        return await _render_inheritance_cases_section(
+            request,
+            user,
+            error=error,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        rows = await run_in_threadpool(inheritance_reader.probe_cases, path)
+    except inheritance_reader.MdbReadError as exc:
+        return await _render_inheritance_cases_section(
+            request,
+            user,
+            error=str(exc),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    save_error = await run_in_threadpool(
+        inheritance_export.remember_source_path, path, rows=rows
+    )
+    if save_error:
+        return await _render_inheritance_cases_section(
+            request,
+            user,
+            error=save_error,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(
+        f"{INHERITANCE_CASES_URL}?source_saved=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(INHERITANCE_CASES_COPY_URL, response_class=HTMLResponse, response_model=None)
+async def settings_inheritance_cases_copy_source(
+    request: Request,
+    user: AdminUser,
+) -> HTMLResponse | RedirectResponse:
+    """Обновляет резервную копию из файла по сохранённому пути.
+
+    Кнопка нужна для страховки: импорт читает файл по пути, а копия выручает,
+    когда файл недоступен. Копирование идёт в пуле потоков: файл крупный.
+    """
+    error = await run_in_threadpool(inheritance_export.copy_from_source)
+    if error:
+        return await _render_inheritance_cases_section(
+            request,
+            user,
+            error=error,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(
+        f"{INHERITANCE_CASES_URL}?uploaded=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(INHERITANCE_CASES_FORGET_URL, response_model=None)
+async def settings_inheritance_cases_forget_source(user: AdminUser) -> RedirectResponse:
+    """Забывает путь к файлу базы: импорт снова берёт резервную копию."""
+    await run_in_threadpool(inheritance_export.delete_source_path)
+    return RedirectResponse(
+        f"{INHERITANCE_CASES_URL}?source_deleted=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(
+    "/settings/inheritance-cases/export",
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_inheritance_cases_upload(
+    request: Request,
+    user: AdminUser,
+    export: Annotated[UploadFile | None, File()] = None,
+) -> HTMLResponse | RedirectResponse:
+    """Сохраняет выбранный файл .mdb как данные для экспорта наследственных дел."""
+    if export is None:
+        return await _render_inheritance_cases_section(
+            request,
+            user,
+            error="Файл не выбран",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Читаем на байт больше предела: так видно, что файл превышает допустимый размер
+    raw = await export.read(inheritance_export.MAX_EXPORT_SIZE + 1)
+    error = await run_in_threadpool(
+        inheritance_export.save_export, raw, export.filename or ""
+    )
+    if error:
+        return await _render_inheritance_cases_section(
+            request,
+            user,
+            error=error,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(
+        f"{INHERITANCE_CASES_URL}?uploaded=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post("/settings/inheritance-cases/export/delete", response_model=None)
+async def settings_inheritance_cases_delete(user: AdminUser) -> RedirectResponse:
+    """Удаляет сохранённый файл данных для экспорта."""
+    await run_in_threadpool(inheritance_export.delete_export)
+    return RedirectResponse(
+        f"{INHERITANCE_CASES_URL}?deleted=1",
         status_code=status.HTTP_303_SEE_OTHER,
     )
 

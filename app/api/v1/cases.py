@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.modules.auth.dependencies import CurrentUser
 from app.schemas.case import (
+    CASE_SORT_FIELDS,
+    CASE_STATUSES,
     DEFAULT_LIMIT,
     MAX_LIMIT,
     CaseCreate,
@@ -43,10 +45,35 @@ async def list_cases(
     offset: Annotated[int, Query(ge=0)] = 0,
     opened_flag: Annotated[bool | None, Query()] = None,
     search: Annotated[str | None, Query()] = None,
+    deceased: Annotated[str | None, Query()] = None,
+    number: Annotated[str | None, Query()] = None,
+    opened_year: Annotated[int | None, Query(ge=1900, le=2100)] = None,
+    closed_year: Annotated[int | None, Query(ge=1900, le=2100)] = None,
+    status_filter: Annotated[str | None, Query(alias="status")] = None,
+    hide_transferred: Annotated[bool, Query()] = False,
+    sort: Annotated[str, Query()] = "number",
+    order: Annotated[str, Query()] = "asc",
 ) -> CaseListResponse:
-    """Порция дел с общим числом: сортировка по номеру, фильтр и поиск."""
+    """Порция дел с общим числом: фильтры панели, поиск и сортировка.
+
+    Умолчания API прежние — по номеру по возрастанию: страница списка
+    передаёт свои значения явно (номер по убыванию). Неизвестные значения
+    ``status``/``sort``/``order`` заменяются умолчаниями, а не дают 422:
+    так правленый адрес страницы не ломает список.
+    """
     params = CaseListParams(
-        limit=limit, offset=offset, opened_flag=opened_flag, search=search
+        limit=limit,
+        offset=offset,
+        opened_flag=opened_flag,
+        search=search,
+        deceased=deceased,
+        case_number=number,
+        opened_year=opened_year,
+        closed_year=closed_year,
+        status=status_filter if status_filter in CASE_STATUSES else None,
+        hide_transferred=hide_transferred,
+        sort_by=sort if sort in CASE_SORT_FIELDS else "number",
+        sort_dir=order if order in ("asc", "desc") else "asc",
     )
     items, total = await case_service.list_cases(db, params)
     return CaseListResponse(

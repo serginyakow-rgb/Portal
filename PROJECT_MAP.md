@@ -128,6 +128,7 @@ Portal/
 │   │   ├── backup/              резервное копирование: реестр разделов и файл JSON
 │   │   ├── calculators/         каталог и страницы калькуляторов
 │   │   ├── google_calendar/     OAuth-клиент, токен, события Google Календаря
+│   │   ├── inheritance_export/  путь к базе Access (.mdb) и резервная копия, чтение дел по году
 │   │   ├── settings/            справочники и разделы настроек
 │   │   ├── tasks/               раздел «Задачи»: карточки канбан-доски, корзина
 │   │   │                        и справочник контактов (таблица contacts)
@@ -137,11 +138,15 @@ Portal/
 │   │   ├── _macros.html         иконки и строки статуса
 │   │   ├── _users_panel.html    раздел «Пользователи» внутри настроек
 │   │   ├── _inheritance_tariff_panel.html   региональный тариф наследства
+│   │   ├── _inheritance_cases_panel.html    наследственные дела: путь к базе и копия
 │   │   ├── _google_calendar_panel.html      связь с Google Календарём
 │   │   ├── _backup_panel.html              резервное копирование
 │   │   ├── auth/                login.html, profile.html
 │   │   ├── dashboard/           index.html
 │   │   ├── calculators/         index + 9 страниц + _block_template.html
+│   │   ├── cases/               list.html — реестр дел с кнопкой «Импорт»,
+│   │   │                        export.html — экспорт дел за год из файла .mdb,
+│   │   │                        detail.html / form.html / not_found.html
 │   │   ├── settings/            index.html — меню разделов настроек
 │   │   ├── tasks/               index.html — доска с окнами создания и правки,
 │   │   │                        trash.html — корзина, form.html — карточка,
@@ -161,15 +166,22 @@ Portal/
 ├── alembic/                     миграции PostgreSQL: env.py, script.py.mako, versions/
 ├── scripts/create_admin.py      создание администратора
 ├── scripts/check_pages.py       проверка страниц: код, размер, время (только GET)
+├── scripts/seed_cases.py        демонстрационные дела для проверки реестра
+├── scripts/drop_mojibake_cases.py  поиск/удаление дел с испорченной кодировкой
+├── scripts/clear_cases.py       очистка реестра перед повторным экспортом
 ├── scripts/start_pg.bat         поднять переносной PostgreSQL (зовут run.bat/start.bat)
 ├── scripts/stop_pg.bat          штатно остановить переносной PostgreSQL
+├── tests/                       pytest: conftest (база <portal>_test), test_cases,
+│                                test_settings, test_inheritance_export (экспорт из .mdb)
 ├── styles.css                   утверждённый дизайн-код (корневая копия)
 ├── alembic.ini                  конфиг Alembic (DSN берётся из настроек портала)
 ├── requirements.txt             зафиксированные зависимости
 ├── run.bat                      запуск: venv, зависимости, .env, админ, сервер
-├── README.md                    вход, роли, запуск, переменные окружения
+├── clear_bd.bat                 очистка реестра наследственных дел (clear_cases.py)
+├── README.md                    вход, роли, запуск, экспорт наследственных дел
 ├── SetupCal.md                  инструкция подключения Google Календаря
 ├── config/google_calendar/      ключ OAuth-клиента и токен (не в git)
+├── config/inheritance_cases/    файл .mdb с данными наследственных дел (не в git)
 ├── backups/                     резервные копии портала portal-backup-*.json (не в git)
 ├── .env.example                 шаблон настроек
 ├── uvicorn.log                  лог запуска (игнорируется)
@@ -305,15 +317,21 @@ Portal/
 | `models.py` | `InheritanceTariff` (таблица `inheritance_tariffs`: `asset_type`, `rate`); `CardTemplate` (таблица `card_templates`: `title`, `checks` JSON) |
 | `schemas.py` | `InheritanceTariffInput`: вид имущества до 200 символов, тариф — целое больше нуля; `CardTemplateInput`: название до 200 символов и до 10 пунктов проверки (`MAX_TEMPLATE_CHECKS`) |
 | `service.py` | список, чтение, создание, правка и удаление строк справочника; `list_card_templates()`, `get_card_template()`, `create_card_template()`, `update_card_template()`, `delete_card_template()` — шаблоны карточек раздела «Задачи» |
-| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, шаблоны карточек, Google Календарь |
+| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, наследственные дела (файл экспорта), шаблоны карточек, Google Календарь |
 
 Особенности:
 
 - доступ ко всем маршрутам закрыт `require_role("admin")` (`AdminUser`);
 - страница `settings/index.html` — общее меню разделов слева (`?section`), справа
   подключается партиал `_users_panel.html`, `_backup_panel.html`,
-  `_inheritance_tariff_panel.html`, `_card_templates_panel.html` или
-  `_google_calendar_panel.html`;
+  `_inheritance_tariff_panel.html`, `_inheritance_cases_panel.html`,
+  `_card_templates_panel.html` или `_google_calendar_panel.html`;
+- значки пунктов меню настроек повторяют главное меню: «Региональный тариф
+  для наследства» — `icon_calculator` (как «Калькуляторы»), «Наследственные
+  дела» — `icon_probate_cases` (как одноимённый раздел), «Шаблоны карточек
+  для раздела «Задачи»» — `icon_tasks` (как «Задачи»); эти же макросы
+  использует `base.html`, поэтому значки главного меню и настроек
+  не расходятся;
 - `_render_settings()`, `_render_tariffs_section()` и
   `_render_card_templates_section()` собирают контекст страницы,
   ошибки валидации возвращаются с кодом `400` без редиректа;
@@ -355,6 +373,15 @@ Portal/
   допустим, пробелы в описаниях схлопываются, пустые описания выбрасываются;
 - успешные действия завершаются `303` с флагом `?created=1`, `?updated=1`,
   `?deleted=1`, `?uploaded=1`, `?disconnected=1`;
+- раздел «Наследственные дела» (`/settings/inheritance-cases`) хранит источник
+  дел: полный путь к файлу базы Access (`.mdb`) на компьютере портала — поле
+  «Полный путь к файлу базы Access» и кнопка «Проверить и сохранить» — и
+  резервную копию файла (поле `type="file"`, `accept=".mdb"`, форма
+  `multipart/form-data`). Путь проверяет и хранит модуль `inheritance_export`
+  (§4.7): расширение, размер, сигнатура и чтение таблицы `Inheritance`;
+  кнопка «Обновить копию из файла» копирует базу на сервере без браузера,
+  «Забыть файл» убирает путь, «Удалить файл» — копию. Из этого файла реестр дел
+  переносит дела за выбранный год — см. §5.8;
 - раздел «Резервное копирование» живёт в отдельном модуле — см. §4.6.
 
 ### 4.5. `app/modules/google_calendar` — связь с Google Календарём
@@ -466,6 +493,76 @@ Portal/
 - имя файла проверяется (`portal-backup-*.json`, без `../` и абсолютных
   путей), предел загрузки — 20 МБ, в журнал попадают только имена и счётчики.
 
+### 4.7. `app/modules/inheritance_export` — данные для импорта дел из базы Access
+
+| Файл | Назначение |
+| --- | --- |
+| `service.py` | путь к файлу базы Access на компьютере портала, его проверка и хранение; резервная копия файла; выбор источника для импорта |
+| `reader.py` | чтение таблицы `Inheritance` и отбор дел выбранного года; проверка файла для настроек (`probe_cases`) |
+| `mdb_memo.py` | дочитывание Memo-полей, которые теряет `access-parser` (см. §5.8) |
+| `__init__.py` | модуль используется как `from app.modules.inheritance_export import service` |
+
+Ключевые константы `service.py`:
+
+| Константа | Значение | Смысл |
+| --- | --- | --- |
+| `EXPORT_DIR` | `config/inheritance_cases` | каталог настроек и копии (в `.gitignore`) |
+| `EXPORT_FILE_NAME` | `cases.mdb` | фиксированное имя копии: разбор не зависит от имени файла нотариуса |
+| `META_FILE_NAME` | `cases.json` | сведения о копии: имя файла, дата, размер и время источника |
+| `SETTINGS_FILE_NAME` | `settings.json` | путь к файлу базы на компьютере портала и сведения о его проверке |
+| `MAX_EXPORT_SIZE` | 64 МБ | предел размера файла базы |
+| `EXPORT_SUFFIX` | `.mdb` | допустимое расширение (база Access 97–2003) |
+| `ACCESS_SIGNATURE` | `Standard Jet DB` | сигнатура базы Access после четырёх служебных байт |
+
+Ключевые константы `reader.py`:
+
+| Константа | Значение | Смысл |
+| --- | --- | --- |
+| `CASES_TABLE` | `Inheritance` | таблица наследственных дел в базе Access |
+| `REQUIRED_COLUMNS` | `Fio`, `CaseNumber`, `CaseDate`, `CaseCloseDate`, `Deleted` | без них таблицу не разобрать |
+| `COLUMN_TESTATOR` | `Testator` | XML с реквизитами наследодателя |
+| `COLUMN_ADD_TESTATOR_INFO` | `AddTestatorInfo` | XML с документом наследодателя (вид, номер, кем и когда выдан) |
+| `DOCUMENT_TYPES` | код → название | справочник видов документов, удостоверяющих личность (коды ФНС: `21` — паспорт РФ, `22` — загранпаспорт и т. д.) |
+| `UNKNOWN_DOCUMENT_TEMPLATE` | `Документ, код {code}` | незнакомый код вида документа не теряется: так он попадает в карточку |
+| `MAX_ERRORS` | 20 | сколько пояснений к пропущенным строкам показывает отчёт |
+| `EMPTY_DATE_YEAR` | 1900 | пустая дата Access (`1899-12-30`) — «дата не задана» |
+
+Публичные функции: `get_status()` → `InheritanceExportStatus` (`uploaded`,
+`file_name`, `size_text`, `uploaded_at` — копия; `source_path`,
+`source_available`, `source_size_text`, `source_modified_at`, `source_rows`,
+`source_in_use`, `source_error`, `copy_stale` — файл по пути),
+`get_source_path()`, `validate_source_path(raw) -> (путь, ошибка)`,
+`remember_source_path(path, rows=None)`, `delete_source_path()`,
+`resolve_source()` → `SourceFile` (`path`, `file_name`, `size_text`,
+`modified_at`, `from_path`) или `None`, `copy_from_source()` (ошибка или `None`),
+`save_export(raw, file_name)` (текст ошибки или `None`), `delete_export()`,
+`probe_cases(path)` → число строк таблицы `Inheritance`, `read_cases(path, year)`
+→ `ReadResult` (`year`, `cases`, `total_rows`, `year_rows`, `deleted_rows`,
+`invalid_rows`, `errors`), `build_cases(table, year)` (то же на обычном словаре —
+для тестов). Ошибка чтения — `MdbReadError` с русским текстом для нотариуса.
+
+Как работает:
+
+1. Страница `/settings/inheritance-cases` показывает путь к базе, его состояние
+   (доступен, размер, дата изменения, число строк при проверке, открыта ли база
+   в Access) и состояние резервной копии; без источника — предупреждение
+   «Данные для экспорта не загружены».
+2. `validate_source_path()` проверяет полноту пути, расширение, размер и
+   сигнатуру `Standard Jet DB`, затем маршрут читает таблицу `Inheritance`
+   (`reader.probe_cases`) и только после этого `remember_source_path()` пишет
+   `settings.json`. Так нотариус сразу видит, что путь ведёт к базе дел.
+3. `resolve_source()` отдаёт странице `/cases/export` файл: сначала базу по
+   сохранённому пути (актуальные данные), а если она недоступна — резервную
+   копию. Копия пишется во временный файл и подменяет прежнюю атомарно
+   (`os.replace`) — и при загрузке через браузер (`save_export`), и при
+   копировании с диска (`copy_from_source`).
+4. `reader.read_cases()` разбирает таблицу `Inheritance` библиотекой
+   `access-parser` (чистый Python, драйвер ODBC не нужен) — подробности
+   и правила отбора в §5.8.
+5. «Копия отстала» (`copy_stale`) сравнивает размер и время изменения файла,
+   сохранённые при копировании; для копии, загруженной через браузер, эти
+   сведения неизвестны — ответ `None` («неизвестно», а не «устарела»).
+
 ## 5. Маршруты
 
 Обозначения доступа: **все** — без авторизации, **авторизован** — любой активный
@@ -549,6 +646,12 @@ Middleware `tasks_menu_badge` работает на каждый `GET` стра�
 | POST | `/settings/inheritance-tariff` | admin | `settings_inheritance_tariff_create` | добавление строки, `303` на `?created=1` |
 | POST | `/settings/inheritance-tariff/{tariff_id}/update` | admin | `settings_inheritance_tariff_update` | правка строки, `303` на `?updated=1` |
 | POST | `/settings/inheritance-tariff/{tariff_id}/delete` | admin | `settings_inheritance_tariff_delete` | удаление строки, `303` на `?deleted=1` |
+| GET | `/settings/inheritance-cases` | admin | `settings_inheritance_cases_page` | `settings/index.html` + `_inheritance_cases_panel.html`; флаги `?uploaded=`, `?deleted=`, `?source_saved=`, `?source_deleted=` |
+| POST | `/settings/inheritance-cases/source` | admin | `settings_inheritance_cases_source` | проверка пути к базе Access (формат, сигнатура, таблица `Inheritance`), `303` на `?source_saved=1` или `400` с текстом ошибки |
+| POST | `/settings/inheritance-cases/source/copy` | admin | `settings_inheritance_cases_copy_source` | копирование базы по сохранённому пути без браузера, `303` на `?uploaded=1` или `400` |
+| POST | `/settings/inheritance-cases/source/delete` | admin | `settings_inheritance_cases_forget_source` | «Забыть файл»: путь убирается, копия остаётся, `303` на `?source_deleted=1` |
+| POST | `/settings/inheritance-cases/export` | admin | `settings_inheritance_cases_upload` | приём резервной копии `.mdb` (multipart), `303` на `?uploaded=1` или `400` с текстом ошибки |
+| POST | `/settings/inheritance-cases/export/delete` | admin | `settings_inheritance_cases_delete` | удаление резервной копии и сведений о ней, `303` на `?deleted=1` |
 | GET | `/settings/card-templates` | admin | `settings_card_templates_page` | `settings/index.html` + `_card_templates_panel.html`; список из `card_templates`, `?edit=<id>` — окно «Редактирование шаблона» открыто и заполнено (устаревший `id` — `404` и сообщение), `?created=1`/`?updated=1`/`?deleted=1` — баннеры |
 | POST | `/settings/card-templates` | admin | `settings_card_templates_create` | сохранение шаблона из окна «Добавить шаблон», `303` на `?created=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
 | POST | `/settings/card-templates/{template_id}/update` | admin | `settings_card_templates_update` | сохранение правки из окна «Редактирование шаблона», `303` на `?updated=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
@@ -960,6 +1063,115 @@ Escape и клик по подложке.
 | POST | `/settings/backup/open-folder` | `settings_backup_open_folder` | открывает `BACKUP_DIR` в проводнике компьютера портала (`os.startfile`), `303` на `?opened=1`; не Windows или сбой — `303` на `?open_failed=1` |
 | POST | `/settings/backup/restore` | `settings_backup_restore` | поле `file` (multipart) или `name` (файл из папки), режим `mode=replace`: автобэкап → проверка → замена, `303` на `?restored=<имя>&saved=<автобэкап>` (+`&warn=<n>`); ошибка — `400` с текстом, БД не меняется |
 
+### 5.8. Наследственные дела (`app/web/routes.py`)
+
+Раздел реестра дел живёт в общем файле маршрутов (не отдельный модуль),
+доступ — любой вошедший сотрудник (`CurrentUser`), контекст собирает общий
+`render()` с `active_menu=MENU_PROBATE_CASES`. Адреса заданы константами:
+`EXPORT_URL = "/cases/export"` и `SETTINGS_EXPORT_URL = "/settings/inheritance-cases"`
+(вторая — ссылка на раздел настроек из страницы экспорта).
+
+| Метод | Путь | Обработчик | Результат |
+| --- | --- | --- | --- |
+| GET | `/cases/` | `cases_list` | `cases/list.html`: фильтры (`deceased`, `number`, `opened_year`, `closed_year`, `status`, `hide_transferred`), сортировка по столбцам (`sort`, `order`), пагинация (`page`; блок «Назад — Стр. N из M — Вперёд» стоит в строке кнопок над таблицей, у правого края — над столбцом «Открыто»); годы принимаются строкой и проходят `_filter_year` |
+| GET | `/cases/new` | `cases_new` | форма создания (`cases/form.html`) |
+| POST | `/cases/` | `cases_create` | `303` на карточку дела; ошибка проверки — `400` с введёнными значениями |
+| GET | `/cases/export` | `cases_export_page` | `cases/export.html`: поле «Год», состояние файла из настроек, пустой итог; год по умолчанию — текущий |
+| POST | `/cases/export` | `cases_export_run` | перенос дел за год из файла `.mdb`, итог на той же странице |
+| GET | `/cases/{case_id:int}` | `cases_detail` | `cases/detail.html` или `cases/not_found.html` (`404`); числовой конвертер: `/cases/abc` — `404`, а не `422` |
+| GET | `/cases/{case_id:int}/edit` | `cases_edit` | форма правки |
+| POST | `/cases/{case_id:int}/edit` | `cases_update` | `303` на карточку; дубликат номера и ошибка проверки — форма с текстом |
+| POST | `/cases/{case_id:int}/delete` | `cases_delete` | удаление, `303` на список (повторное удаление тоже без ошибки) |
+
+Набор реквизитов у формы создания, формы правки и карточки один и тот же:
+`FORM_FIELDS` (порядок совпадает с порядком полей в `cases/form.html`) и
+`FIELD_LABELS` (подписи для сообщений проверки) в `app/web/routes.py`,
+`_form_from_case()` переносит значения дела в форму. С 09.12.2026 в наборе
+есть блок «Документ» — `document_name` (наименование, до 200 символов),
+`document_number` (номер, до 50), `document_issued_by` (кем выдан, текст) и
+`document_issue_date` (дата выдачи); миграция — `0004_case_documents`. Все
+четыре поля необязательные: экспорт заполняет их из XML-поля `AddTestatorInfo`
+(см. ниже), а вручную они заполняются в форме; пустая строка или пустая дата
+из формы превращаются схемой в `NULL` (так же, как `PATCH` с `null`
+в JSON-API). Карточка показывает `—`, если значение не заполнено.
+
+Кнопка «Импорт» стоит в шапке реестра рядом с «Добавить дело»
+(`.registry-actions` в `cases/list.html`) и ведёт на `/cases/export`.
+`cases_export_run` работает так:
+
+1. год проверяет `_export_year()` (пусто, не число или вне 1900–2100 —
+   страница с ошибкой «Укажите год экспорта»);
+2. `inheritance_export.resolve_source()` выбирает файл для чтения: сначала база
+   по сохранённому в настройках пути (основной источник — файл нотариальной
+   программы обновляется сам, повторно загружать его через браузер не нужно),
+   а если файл по пути недоступен — резервная копия. Источника нет — подсказка
+   указать путь к базе Access или загрузить копию в настройках;
+3. `inheritance_reader.read_cases(path, year)` разбирает `.mdb` (вызов идёт
+   через `run_in_threadpool`: библиотека блокирующая, портал продолжает
+   отвечать другим экранам); `MdbReadError` — страница с русским текстом
+   ошибки;
+4. `case_service.import_cases(db, cases)` пишет дела одной транзакцией:
+   пара «номер + ФИО» уже в реестре — пропуск (`skipped_copied`), номер занят
+   другим наследодателем — `skipped_conflict`; `CaseNumberDuplicate`
+   откатывает пачку и просит повторить экспорт;
+5. итог — счётчики добавленных и пропущенных, число строк файла за год,
+   удалённые и испорченные строки с пояснениями (до `MAX_ERRORS`), а также
+   строка «Прочитан файл: …» — путь и дата изменения либо пометка «резервная
+   копия».
+
+Кодировка файла: Access хранит текст в windows-1251, а `access-parser` читает
+не-UTF-8 байты как latin-1, поэтому `reader._text()` прогоняет каждую строку
+через `_readable_text()` (latin-1 → cp1251). Без этого ФИО, место рождения,
+орган, выдавший акт, и последний адрес переносились как «×îïîâäà» вместо
+«Чоповда». Если такие дела уже попали в реестр, их находит и удаляет
+`scripts/drop_mojibake_cases.py --delete` (перед удалением — резервная копия
+`backups/cases-mojibake-*.json`), после чего год переносится заново.
+Документ наследодателя лежит в отдельном XML-поле `AddTestatorInfo` (так его
+называет REPORT.md — анализ базы `Inheritance2024.mdb`):
+
+```xml
+<AddTestatorInfo><DocType>21</DocType><DocNumber>8004 267556</DocNumber>
+<DocDist>Илишевским РОВД Республики Башкортостан</DocDist>
+<DocDate>18.04.2003</DocDate><DocCode>022-047</DocCode></AddTestatorInfo>
+```
+
+`reader._testator_document()` переносит четыре реквизита: `DocType` — код вида
+документа, который заменяется названием по справочнику `DOCUMENT_TYPES`
+(`21` → «Паспорт гражданина Российской Федерации», `22` → «Заграничный паспорт
+гражданина Российской Федерации»); незнакомый код остаётся как «Документ,
+код 99», чтобы сведения не терялись. `DocNumber` → `document_number`,
+`DocDist` (орган, выдавший документ) → `document_issued_by`, `DocDate`
+(«18.04.2003») → `document_issue_date`. `DocCode` (код подразделения) в карточке
+дела не хранится. Коды `0` и `00` значат «документ не заполнен»: у большинства
+дел из Access в поле только `<DocType>00</DocType>`, и все четыре поля остаются
+пустыми. Битый XML или отсутствие колонки `AddTestatorInfo` перенос не
+останавливают — дело сохраняется без документа. Значения XML-тегов проходят
+тот же `_text()`, поэтому «Èëèøåâñêèì ÐÎÂÄ» из базы превращается
+в «Илишевским РОВД Республики Башкортостан».
+
+Memo-поля читаются с исправлением `mdb_memo`: `access-parser` 0.0.6 берёт конец
+последней переменной колонки записи из однобайтового поля длины и теряет
+перенос через jump-таблицу, поэтому у записей длиннее 255 байт документ
+наследодателя приходил пустым. На базе нотариуса это 210 дел из 23 024: за
+2026 год документ был у 167 дел вместо 239. `enable_memo_fix()` оборачивает
+`AccessTable._parse_dynamic_length_data` и дозаполняет последнюю колонку —
+её конец считается от начала метаданных записи; `reader._parse_table()`
+включает исправление перед разбором файла. Заодно `_text()` декодирует Memo,
+пришедшее байтами (раньше из пустых байтов получалась строка «b''»), а если
+в поле склеены два XML-документа (страницы Memo соседних записей), берётся
+первый — `_first_document()`.
+
+
+
+Перенести всё заново (после смены файла базы или ошибочного переноса) можно
+через `scripts/clear_cases.py --delete`: он сохраняет все дела в
+`backups/cases-all-*.json` и очищает реестр; дальше — кнопка «Импорт».
+
+Тот же запуск в один щелчок — `clear_bd.bat` в корне проекта: спрашивает
+подтверждение (`Y`; `clear_bd.bat /yes` — без вопроса), поднимает PostgreSQL
+и вызывает `clear_cases.py --delete`. Удаляются только дела; сотрудники,
+задачи, контакты, тарифы, шаблоны карточек и база знаний остаются.
+
 ## 6. Связка «шаблон → JavaScript»
 
 `base.html` подключает `app.js` на всех страницах. Остальные скрипты
@@ -978,6 +1190,8 @@ Escape и клик по подложке.
 | `calculators/vydelenie_doley_msk.html` | `money-input.js`, `calc-core.js`, `vydelenie-doley-msk.js` |
 | `calculators/gosposhlina.html` | `money-input.js`; расчёт на сервере |
 | `calculators/_block_template.html` | `money-input.js`, `calc-core.js`, `js/<slug>.js` — эталон, роутом не используется |
+| `cases/list.html` | своих нет: `app.js` из `base.html` перезагружает панель фильтров по `data-autosubmit` |
+| `cases/export.html` | нет: форма года и итог переноса приходят с сервера |
 | `templates_db/index.html` | `templates_db.js` |
 | `templates_db/_cards.html` | нет: партиал карточек для `index.html` и для догрузки, скрипт подключает страница |
 | `templates_db/section_form.html` | `templates_db.js` |
@@ -1012,7 +1226,7 @@ Escape и клик по подложке.
 | `app.js` | зарезервирован под общую логику портала |
 
 Версия статики задаётся параметром `?v=`: `base.html` подключает
-`css/styles.css?v=22`, доска `tasks/index.html` — `js/sync.js?v=2` и
+`css/styles.css?v=25`, доска `tasks/index.html` — `js/sync.js?v=2` и
 `js/tasks.js?v=20` (он же `?v=20` в формах `tasks`), все четыре шаблона
 `templates_db` — `js/templates_db.js?v=17`, раздел «Резервное копирование» —
 `js/backup.js?v=1`, раздел «Шаблоны карточек» — `js/card-templates.js?v=3`.
@@ -1145,6 +1359,14 @@ erDiagram
   индексом `ix_tasks_due_position`. Сортировку по выражению «без срока —
   в конце» (`ORDER BY due_date IS NULL, …`) индекс не покрывает. Все индексы
   объявлены в `__table_args__` модели и создаются миграцией Alembic.
+- `notary_probate.cases` — реестр наследственных дел: отдельная схема, связей
+  с таблицами портала нет, поэтому на ER-диаграмме её нет. Реквизиты: номер
+  (уникальный индекс), даты начала и окончания производства, ФИО и даты
+  наследодателя (рождение, смерть, место рождения), акт о смерти (номер,
+  дата, орган), документ наследодателя (`document_name`, `document_number`,
+  `document_issued_by`, `document_issue_date` — все четыре необязательные,
+  миграция `0004_case_documents`), последний адрес, примечание, флаги
+  `opened_flag` и `is_transferred`, `created_at`.
 - Схему ведут миграции Alembic: `lifespan` выполняет `alembic upgrade head`
   в отдельном потоке, поэтому новая таблица или колонка появляется миграцией,
   а не `create_all`.
@@ -1583,16 +1805,18 @@ desktop/build.py               сборка одной командой (pip -> 
 
 ### Проверки
 
-Автотестов и `tests/` в проекте нет. Рабочие приёмы:
+Автотесты — `pytest` в `tests/` (приложение целиком на базе `<portal>_test`).
+Рабочие приёмы рядом:
 
 | Что проверяется | Команда / способ |
 | --- | --- |
+| Автотесты | `python -m pytest -q` (все), `python -m pytest tests/test_inheritance_export.py -q` (экспорт дел) |
 | Синтаксис JS | `node --check app/static/js/<файл>.js` |
 | Синтаксис Python | `python -m py_compile <файл>` |
 | Компиляция всего пакета | `python -m compileall -q app` |
 | Компиляция шаблонов | Jinja2 `Environment.get_template()` по всем `app/templates/**/*.html` |
 | Пробелы в diff | `git diff --check` |
-| Схема PostgreSQL | `python -m alembic upgrade head`, затем `python -m alembic current` → `0002_probate_cases (head)`; `python -m alembic check` → «No new upgrade operations detected» (сверка моделей со схемой, включая таблицы схемы `notary_probate`) |
+| Схема PostgreSQL | `python -m alembic upgrade head`, затем `python -m alembic current` → `0004_case_documents (head)`; `python -m alembic check` → «No new upgrade operations detected» (сверка моделей со схемой, включая таблицы схемы `notary_probate`) |
 | Перенос данных в PostgreSQL | восстановление из резервной копии портала: `POST /settings/backup/restore` или файл `backups/portal-backup-*.json` |
 | HTTP и наличие элементов | `python scripts/check_pages.py` — коды, размер ответа, медиана времени; вход от первого активного admin, только GET. Разовые проверки — одноразовый Python-скрипт с cookie `portal_token` |
 | Клиентский расчёт | Node + DOM-заглушка, загрузка реального JS |
@@ -1604,8 +1828,10 @@ desktop/build.py               сборка одной командой (pip -> 
 
 ## 11. Технический долг и особенности
 
-- **Нет автотестов**: проверки выполняются скриптом `scripts/check_pages.py`
-  (коды и время страниц) и одноразовыми скриптами.
+- **Автотестов мало**: `tests/` покрывает наследственные дела (`test_cases.py`,
+  `test_inheritance_export.py`) и настройки (`test_settings.py`), остальные
+  разделы проверяются скриптом `scripts/check_pages.py` (коды и время страниц)
+  и одноразовыми скриптами.
 - **Справочники кэшируются в памяти процесса**: `list_users`, `list_contacts`,
   `list_card_templates` держат копию 5 секунд (`*_CACHE_TTL`), каждая запись
   через сервис её сбрасывает. Кэш живёт в одном процессе: при нескольких

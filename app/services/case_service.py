@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import CaseNotFound, CaseNumberDuplicate, CaseValidationError
 from app.models.case import Case
 from app.repositories import case_repository as repository
-from app.schemas.case import CaseCreate, CaseListParams, CaseUpdate
+from app.schemas.case import MAX_CASE_FOLDER, CaseCreate, CaseListParams, CaseUpdate
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,8 @@ class ImportResult:
     skipped_copied: int = 0
     # Пропущено: номер занят делом с другим наследодателем
     skipped_conflict: int = 0
+    # Уже скопированные дела, у которых обновилась папка наследственного дела
+    updated: int = 0
 
 
 def _fio_key(
@@ -115,16 +117,20 @@ async def import_cases(db: AsyncSession, cases: Sequence[CaseCreate]) -> ImportR
     ничего не дублирует. Если номер занят делом с другим наследодателем,
     строка пропускается и попадает в отчёт — номер в реестре уникален.
 
-    Все вставки идут одной транзакцией: обрыв не оставит половину года.
+    У уже скопированного дела обновляется папка наследственного дела
+    (``draft_state``): в базе нотариуса состояние заявки на регистрацию
+    меняется, и повторный экспорт доводит его до портала. Пустое значение
+    из файла уже записанную папку не стирает.
+
+    Все вставки и обновления идут одной транзакцией: обрыв не оставит
+    половину года.
     """
     numbers = [case.case_number for case in cases]
     existing = {
-        number: _fio_key(last_name, first_name, middle_name)
-        for number, last_name, first_name, middle_name in (
-            await repository.list_case_identities(db, numbers)
-        )
+        case.case_number: case
+        for case in await repository.list_cases_by_numbers(db, numbers)
     }
-    added = skipped_copied = skipped_conflict = 0
+    added = skipped_copied = skipped_conflict = updated = 0
     try:
         for case in cases:
             values = case.model_dump()
@@ -135,15 +141,24 @@ async def import_cases(db: AsyncSession, cases: Sequence[CaseCreate]) -> ImportR
             )
             known = existing.get(values["case_number"])
             if known is not None:
-                if known == key:
-                    skipped_copied += 1
-                else:
+                known_key = _fio_key(
+                    known.deceased_last_name,
+                    known.deceased_first_name,
+                    known.deceased_middle_name,
+                )
+                if known_key != key:
                     skipped_conflict += 1
+                    continue
+                skipped_copied += 1
+                draft_state = values["draft_state"]
+                if draft_state and known.draft_state != draft_state:
+                    known.draft_state = draft_state
+                    updated += 1
                 continue
-            await repository.add_case(db, values)
-            existing[values["case_number"]] = key
+            added_case = await repository.add_case(db, values)
+            existing[values["case_number"]] = added_case
             added += 1
-        if added:
+        if added or updated:
             await db.commit()
     except IntegrityError as exc:
         # Номер заняли между выборкой и вставкой — правило то же, что в create_case
@@ -153,7 +168,27 @@ async def import_cases(db: AsyncSession, cases: Sequence[CaseCreate]) -> ImportR
         added=added,
         skipped_copied=skipped_copied,
         skipped_conflict=skipped_conflict,
+        updated=updated,
     )
+
+
+async def set_case_folder(db: AsyncSession, case_id: int, folder: str) -> Case:
+    """Запоминает полный путь к папке наследственного дела.
+
+    Путь строит карточка дела (``app/core/case_folder.py``): здесь только
+    запись значения, проверка длины колонки и COMMIT. Пустая строка очищает
+    поле — как у остальных необязательных реквизитов.
+    """
+    case = await get_case(db, case_id)
+    text = (folder or "").strip()
+    if len(text) > MAX_CASE_FOLDER:
+        raise CaseValidationError(
+            f"Путь к папке дела длиннее {MAX_CASE_FOLDER} символов",
+            errors=[f"Путь к папке дела длиннее {MAX_CASE_FOLDER} символов"],
+        )
+    case.case_folder = text or None
+    await db.commit()
+    return case
 
 
 async def update_case(db: AsyncSession, case_id: int, data: CaseUpdate) -> Case:

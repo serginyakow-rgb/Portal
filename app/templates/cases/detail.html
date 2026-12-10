@@ -1,89 +1,263 @@
 {% extends "base.html" %}
+{% from "_macros.html" import status_done, status_warn %}
 
-{# Карточка наследственного дела: заголовок панели с номером, кнопки действий
-   и карточка .card со строками реквизитов. Удаление — POST-форма с confirm(). #}
+{% block title %}Дело № {{ case.case_number }} — Нотариальная контора{% endblock %}
+
+{# Карточка наследственного дела: заголовок «Дело № … ФИО наследодателя»,
+   вкладки «Подробно» / «Запросы» и группы реквизитов в рамках — как в
+   настольной форме. Значения показаны полями только для чтения (disabled),
+   правка — по кнопке «Редактировать», удаление — окно подтверждения
+   (js/cases.js), а не window.confirm(). #}
 
 {% block content %}
-<section class="panel">
+{% set fio = case.deceased_last_name ~ ' ' ~ case.deceased_first_name
+   ~ (' ' ~ case.deceased_middle_name if case.deceased_middle_name else '') %}
+{% set is_requests = tab == 'requests' %}
+
+<section class="panel panel--case">
   <div class="panel__head">
-    <h1 class="panel__title">Дело № {{ case.case_number }}</h1>
+    <h1 class="panel__title">Дело № {{ case.case_number }} {{ fio }}</h1>
     <div class="calc__row">
       <a class="btn btn--primary" href="/cases/{{ case.id }}/edit">Редактировать</a>
       <form method="post" action="/cases/{{ case.id }}/delete"
-            onsubmit="return confirm('Удалить дело № {{ case.case_number }}? Действие необратимо.');">
-        <button class="btn btn--ghost" type="submit">Удалить</button>
+            data-confirm="Удалить дело № {{ case.case_number }}? Действие необратимо.">
+        <button class="btn btn--ghost btn--danger" type="submit">Удалить</button>
       </form>
       <a class="btn btn--ghost" href="/cases/">Назад</a>
     </div>
   </div>
 
-  <div class="cards">
-    <div class="card">
-      <div class="card__no mono">Дело № {{ case.case_number }}</div>
-      <div class="card__title">
-        {{ case.deceased_last_name }} {{ case.deceased_first_name }}{% if case.deceased_middle_name %} {{ case.deceased_middle_name }}{% endif %}
-      </div>
-      <div class="card__meta">
-        {% if case.opened_flag %}
-        <span class="status status--warn">Открыто</span>
+  {# Вкладки — ссылки: состояние живёт в адресе (?tab=requests) и не зависит
+     от скриптов; активная помечена aria-current для чтения с экрана #}
+  <nav class="case-tabs" aria-label="Разделы карточки дела">
+    <a class="case-tabs__item{% if not is_requests %} is-active{% endif %}"
+       href="/cases/{{ case.id }}"
+       {% if not is_requests %}aria-current="page"{% endif %}>Подробно</a>
+    <a class="case-tabs__item{% if is_requests %} is-active{% endif %}"
+       href="/cases/{{ case.id }}?tab=requests"
+       {% if is_requests %}aria-current="page"{% endif %}>Запросы</a>
+  </nav>
+
+  {% if is_requests %}
+  {# Папка наследственного дела: подпись, поле и кнопка — одной строкой.
+     Кнопка «Создать» заводит папку в каталоге из настроек («Наследственные
+     дела» → «Выбор папки») и записывает полный путь; когда путь записан,
+     кнопка меняется на «Открыть» и показывает папку в проводнике. Диск и
+     проводник — компьютера портала: браузер это сделать не может. #}
+  {% if folder_created %}
+  {{ status_done("Папка наследственного дела создана: " ~ (case.case_folder or "")) }}
+  {% endif %}
+
+  {% if folder_opened %}
+  {{ status_done("Папка наследственного дела открыта в проводнике компьютера портала.") }}
+  {% endif %}
+
+  {% if folder_error %}
+  {{ status_warn(folder_error) }}
+  {% endif %}
+
+  {% if xml_created %}
+  {{ status_done("Файл для запросов в Росреестр создан: " ~ xml_created) }}
+  {% endif %}
+
+  {% if xml_error %}
+  {{ status_warn(xml_error) }}
+  {% endif %}
+
+  <div class="case-card">
+    <div class="case-card__body">
+      <form class="case-field case-field--12 case-field--folder"
+            method="post" action="/cases/{{ case.id }}/folder">
+        <label class="case-field__label" for="case-folder-path">Папка наследственного дела</label>
+        <input id="case-folder-path" type="text" readonly
+               value="{{ case.case_folder or '' }}"
+               placeholder="Папка ещё не создана"
+               spellcheck="false" autocomplete="off">
+        {# Одна форма на оба действия: адрес отличается параметром formaction #}
+        {% if case.case_folder %}
+        <button class="btn btn--primary" type="submit"
+                formaction="/cases/{{ case.id }}/folder/open">Открыть</button>
         {% else %}
-        <span class="status status--done">Закрыто</span>
+        <button class="btn btn--primary" type="submit">Создать</button>
         {% endif %}
-        {% if case.is_transferred %}
-        <span class="status status--muted">Передано</span>
-        {% endif %}
-      </div>
+      </form>
+    </div>
+    {% if not case.case_folder %}
+      {% if folder_name_error %}
+      <p class="case-folder__hint">{{ folder_name_error }}</p>
+      {% elif folder_base is undefined %}
+      {# Шаблоны Jinja перечитываются с диска без перезапуска портала, а код
+         маршрутов — нет: пока процесс работает со старым cases_detail, каталог
+         из настроек в шаблон не приходит. Молчим, чтобы не утверждать «папка
+         не выбрана», когда она выбрана; после перезапуска подсказка вернётся #}
+      {% elif folder_name and folder_base %}
+      <p class="case-folder__hint">
+        Будет создана папка «{{ folder_name }}» в папке «{{ folder_base }}».
+      </p>
+      {% elif not folder_base %}
+      <p class="case-folder__hint">
+        Папка для наследственных дел не выбрана: укажите её в разделе
+        «Настройки → Наследственные дела» → «Выбор папки».
+      </p>
+      {% endif %}
+    {% endif %}
 
-      <div class="card__meta">
-        Дата начала производства:
-        <span class="mono">{{ case.case_start_date.strftime('%d.%m.%Y') if case.case_start_date else '—' }}</span>
-      </div>
-      <div class="card__meta">
-        Дата окончания производства:
-        <span class="mono">{{ case.case_end_date.strftime('%d.%m.%Y') if case.case_end_date else '—' }}</span>
-      </div>
-      <div class="card__meta">
-        Дата рождения:
-        <span class="mono">{{ case.deceased_birth_date.strftime('%d.%m.%Y') if case.deceased_birth_date else '—' }}</span>
-      </div>
-      <div class="card__meta">
-        Место рождения: {{ case.deceased_birth_place or '—' }}
-      </div>
-      <div class="card__meta">
-        Дата смерти:
-        <span class="mono">{{ case.deceased_death_date.strftime('%d.%m.%Y') if case.deceased_death_date else '—' }}</span>
-      </div>
-      <div class="card__meta">
-        Акт о смерти: № {{ case.death_act_number or '—' }},
-        дата <span class="mono">{{ case.death_act_date.strftime('%d.%m.%Y') if case.death_act_date else '—' }}</span>
-      </div>
-      <div class="card__meta">
-        Орган, выдавший акт: {{ case.death_act_authority or '—' }}
-      </div>
-      <div class="card__meta">
-        Последний адрес наследодателя: {{ case.deceased_last_address or '—' }}
-      </div>
-      <div class="card__meta">
-        Документ: {{ case.document_name or '—' }}
-      </div>
-      <div class="card__meta">
-        Номер документа: {{ case.document_number or '—' }}
-      </div>
-      <div class="card__meta">
-        Кем выдан: {{ case.document_issued_by or '—' }}
-      </div>
-      <div class="card__meta">
-        Дата выдачи:
-        <span class="mono">{{ case.document_issue_date.strftime('%d.%m.%Y') if case.document_issue_date else '—' }}</span>
-      </div>
-      <div class="card__meta">
-        Примечание: {{ case.note or '—' }}
-      </div>
+    {# Данные наследодателя в XML для Росреестра: кнопка «Создать» пишет в
+       папку дела файл «Фамилия Имя Отчество.xml» по образцу `образец.xml`
+       из корня проекта. Пока папки нет, кнопка неактивна — писать некуда #}
+    <div class="case-xml">
+      <span class="case-xml__text">Данные наследодателя в XML формате для запросов в Росреестр</span>
+      <form method="post" action="/cases/{{ case.id }}/rosreestr-xml">
+        <button class="btn btn--primary" type="submit"
+                {% if not case.case_folder %}disabled
+                title="Сначала создайте папку наследственного дела"{% endif %}>Создать</button>
+      </form>
+    </div>
+  </div>
 
-      <div class="card__foot">
-        <span>Запись создана: <span class="mono">{{ case.created_at.strftime('%d.%m.%Y %H:%M') }}</span></span>
+  <p class="case-empty">Запросы по делу пока не ведутся.</p>
+  {% else %}
+
+  <div class="case-card">
+    <div class="case-card__title">Наследодатель</div>
+    <div class="case-card__body">
+      <div class="case-field case-field--8">
+        <span class="case-field__label">ФИО наследодателя</span>
+        <input type="text" value="{{ fio }}" disabled>
+      </div>
+      <div class="case-field case-field--4 case-field--date">
+        <span class="case-field__label">Дата рождения</span>
+        <input type="text" disabled
+               value="{{ case.deceased_birth_date.strftime('%d.%m.%Y') if case.deceased_birth_date else '' }}">
+      </div>
+      <div class="case-field case-field--12">
+        <span class="case-field__label">Место рождения</span>
+        <input type="text" value="{{ case.deceased_birth_place or '' }}" disabled>
+      </div>
+      <div class="case-field case-field--12">
+        <span class="case-field__label">Адрес наследодателя</span>
+        <input type="text" value="{{ case.deceased_last_address or '' }}" disabled>
+      </div>
+      {# Дата смерти, запись акта и её дата — одной строкой: значения короткие,
+         поля идут подряд с обычным зазором, без пустых промежутков #}
+      <div class="case-row">
+        <div class="case-field case-field--date">
+          <span class="case-field__label">Дата смерти</span>
+          <input type="text" disabled
+                 value="{{ case.deceased_death_date.strftime('%d.%m.%Y') if case.deceased_death_date else '' }}">
+        </div>
+        <div class="case-field case-field--act">
+          <span class="case-field__label">Запись акта о смерти №</span>
+          <input type="text" value="{{ case.death_act_number or '' }}" disabled>
+        </div>
+        <div class="case-field case-field--date case-field--slim">
+          <span class="case-field__label">от</span>
+          <input type="text" disabled
+                 value="{{ case.death_act_date.strftime('%d.%m.%Y') if case.death_act_date else '' }}">
+        </div>
+      </div>
+      <div class="case-field case-field--12">
+        <span class="case-field__label">Наименование ЗАГС</span>
+        <input type="text" value="{{ case.death_act_authority or '' }}" disabled>
       </div>
     </div>
   </div>
+
+  <div class="case-card">
+    <div class="case-card__title">Сведения о документе, удостоверяющем личность</div>
+    <div class="case-card__body">
+      <div class="case-field case-field--12">
+        <span class="case-field__label">Тип документа</span>
+        <input type="text" value="{{ case.document_name or '' }}" disabled>
+      </div>
+      {# Серия и номер, дата выдачи и кем выдан — одной строкой: значения
+         короткие; «Кем выдан» растянуто на остаток строки #}
+      <div class="case-row">
+        <div class="case-field case-field--doc">
+          <span class="case-field__label">Серия и номер</span>
+          <input type="text" value="{{ case.document_number or '' }}" disabled>
+        </div>
+        <div class="case-field case-field--date">
+          <span class="case-field__label">Дата выдачи</span>
+          <input type="text" disabled
+                 value="{{ case.document_issue_date.strftime('%d.%m.%Y') if case.document_issue_date else '' }}">
+        </div>
+        <div class="case-field case-field--grow">
+          <span class="case-field__label">Кем выдан</span>
+          <input type="text" value="{{ case.document_issued_by or '' }}" disabled>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="case-card">
+    <div class="case-card__title">Наследственное дело</div>
+    <div class="case-card__body">
+      {# Дата окончания и состояние — здесь же: на них опираются фильтры
+         реестра («Окончено», «Передано»), и это реквизиты самого дела.
+         Состояние — четвёртым полем строки: бейджи короткие, отдельная
+         строка под них не нужна #}
+      <div class="case-row">
+        <div class="case-field case-field--num">
+          <span class="case-field__label">№ дела</span>
+          <input type="text" value="{{ case.case_number }}" disabled>
+        </div>
+        <div class="case-field case-field--date">
+          <span class="case-field__label">Дата открытия</span>
+          <input type="text" disabled
+                 value="{{ case.case_start_date.strftime('%d.%m.%Y') if case.case_start_date else '' }}">
+        </div>
+        <div class="case-field case-field--date">
+          <span class="case-field__label">Дата окончания производства</span>
+          <input type="text" disabled
+                 value="{{ case.case_end_date.strftime('%d.%m.%Y') if case.case_end_date else '' }}">
+        </div>
+        <div class="case-field case-field--status">
+          <span class="case-field__label">Состояние</span>
+          <div class="case-field__statuses">
+            {% if case.opened_flag %}
+            <span class="status status--warn">Открыто</span>
+            {% else %}
+            <span class="status status--done">Закрыто</span>
+            {% endif %}
+            {% if case.is_transferred %}
+            <span class="status status--muted">Передано</span>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="case-card">
+    <div class="case-card__title">Примечание</div>
+    <div class="case-card__body">
+      {# Подписи нет: блок уже назван «Примечание», поле занимает всю ширину #}
+      <div class="case-field case-field--12 case-field--wide">
+        <textarea rows="3" disabled aria-label="Примечание к делу">{{ case.note or '' }}</textarea>
+      </div>
+    </div>
+  </div>
+
+  <p class="case-created">
+    Запись создана: {{ case.created_at.strftime('%d.%m.%Y %H:%M') }}
+  </p>
+  {% endif %}
 </section>
+
+{# Окно подтверждения удаления — своё, а не window.confirm(): у браузерного
+   окна сверху печатается служебная строка «Подтвердите действие на сайте».
+   Показывает его js/cases.js для форм с data-confirm. #}
+<dialog class="modal modal--confirm" id="case-confirm" aria-label="Подтверждение удаления дела">
+  <p class="card__title" data-case-confirm-text></p>
+  <div class="calc__row">
+    {# Первой в фокусе «Отмена»: удаление не начнётся по случайному Enter #}
+    <button class="btn btn--ghost" type="button" data-case-confirm-cancel>Отмена</button>
+    <button class="btn btn--ghost btn--danger" type="button" data-case-confirm-accept>Удалить</button>
+  </div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', path='js/cases.js') }}?v=1"></script>
 {% endblock %}

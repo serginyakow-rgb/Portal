@@ -32,8 +32,8 @@ class Case(Base):
     """Наследственное дело: реквизиты дела и данные наследодателя.
 
     Поля — только атрибуты дела (дата начала производства, дата и акт смерти,
-    документ наследодателя, адрес наследодателя) и техническая ``created_at``:
-    «даты запроса/ответа» в реестре не хранятся.
+    документ наследодателя, адрес наследодателя, папка дела) и техническая
+    ``created_at``: «даты запроса/ответа» в реестре не хранятся.
 
     Индексы: ``ix_cases_case_number`` — поиск и сортировка списка по номеру;
     ``ix_cases_deceased_fio`` — поиск по ФИО наследодателя, порядок колонок
@@ -85,6 +85,14 @@ class Case(Base):
 
     deceased_last_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Состояние заявки на регистрацию дела в ЕИС (колонка DraftState базы
+    # нотариуса). Заполняется только экспортом из Access — в форме правки
+    # поля нет.
+    draft_state: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Полный путь к папке наследственного дела на компьютере портала: его
+    # записывает кнопка «Создать» на вкладке «Запросы» карточки. Экспорт
+    # из Access это поле не трогает.
+    case_folder: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # Открыто ли дело (статус «открыто/закрыто» в списке и карточке)
     opened_flag: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true()

@@ -3,9 +3,17 @@
 Каждый тест работает на своей базе в памяти (tests/conftest.py), поэтому
 порядок выполнения и параллельный запуск на результат не влияют.
 """
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
+from starlette.requests import Request
+
+from app.core import case_folder, rosreestr_xml
+from app.main import app as portal_app
+from app.modules.inheritance_export import service as inheritance_export
 
 API = "/api/v1/cases"
 
@@ -39,6 +47,9 @@ async def test_section_requires_login(anon_client: AsyncClient) -> None:
         ("GET", "/cases/1"),
         ("POST", "/cases/"),
         ("POST", "/cases/1/delete"),
+        ("POST", "/cases/1/folder"),
+        ("POST", "/cases/1/folder/open"),
+        ("POST", "/cases/1/rosreestr-xml"),
         ("GET", "/api/v1/cases"),
         ("POST", "/api/v1/cases"),
         ("DELETE", "/api/v1/cases/1"),
@@ -528,13 +539,25 @@ async def test_html_list_empty_filter_values(client: AsyncClient) -> None:
 
 
 async def test_html_new_form(client: AsyncClient) -> None:
-    """Форма создания отдаётся с полями дела."""
+    """Форма создания отдаётся с полями дела, сгруппированными как карточка."""
     response = await client.get("/cases/new")
     assert response.status_code == 200
     text = response.text
     assert "Новое наследственное дело" in text
     assert 'name="case_number"' in text
     assert 'action="/cases/"' in text
+    # Группы и подписи формы совпадают с карточкой дела
+    for title in (
+        "Наследодатель",
+        "Сведения о документе, удостоверяющем личность",
+        "Наследственное дело",
+        "Примечание",
+    ):
+        assert title in text, title
+    assert "ФИО наследодателя" in text
+    assert "Запись акта о смерти №" in text
+    assert "Дата открытия" in text
+    assert "Дата окончания производства" in text
 
 
 async def test_html_create_redirects_to_card(client: AsyncClient) -> None:
@@ -599,13 +622,13 @@ async def test_html_document_fields_in_form_and_card(client: AsyncClient) -> Non
     detail = await client.get(location)
     assert detail.status_code == 200
     text = detail.text
-    assert "Документ:" in text
+    assert "Тип документа" in text
     assert "Свидетельство о праве на наследство" in text
-    assert "Номер документа:" in text
+    assert "Серия и номер" in text
     assert "02-АБ 777777" in text
-    assert "Кем выдан:" in text
+    assert "Кем выдан" in text
     assert "Нотариус Салаватского нотариального округа" in text
-    assert "Дата выдачи:" in text
+    assert "Дата выдачи" in text
     assert "02.04.2026" in text
 
     # Форма правки заполнена сохранёнными значениями документа
@@ -656,10 +679,11 @@ async def test_html_document_fields_in_form_and_card(client: AsyncClient) -> Non
     empty = (await client.get(f"/cases/{case_id}")).text
     assert "Завещание" not in empty
     assert "IV-АВ 101010" not in empty
-    assert "Документ: —" in empty
-    assert "Номер документа: —" in empty
-    assert "Кем выдан: —" in empty
-    assert "Дата выдачи:" in empty
+    # Подписи документа на месте, а значения в полях карточки пустые
+    assert "Тип документа" in empty
+    assert "Серия и номер" in empty
+    assert "Кем выдан" in empty
+    assert "Дата выдачи" in empty
     assert "06.05.2026" not in empty
 
 
@@ -700,7 +724,11 @@ async def test_html_create_empty_number_shows_error(client: AsyncClient) -> None
 
 
 async def test_html_detail_shows_end_date_and_transfer(client: AsyncClient) -> None:
-    """Карточка дела: дата окончания производства и пометка о передаче."""
+    """Карточка дела: дата окончания производства и пометка о передаче.
+
+    Оба реквизита стоят в группе «Наследственное дело» (перенесены из
+    «Примечания»): на них опираются фильтры реестра, и это реквизиты дела.
+    """
     created = await create_case(
         client,
         case_number="08/2025",
@@ -712,12 +740,541 @@ async def test_html_detail_shows_end_date_and_transfer(client: AsyncClient) -> N
     response = await client.get(f"/cases/{created['id']}")
     assert response.status_code == 200
     text = response.text
-    assert "Дата начала производства" in text
+    assert "Дата открытия" in text
     assert "15.01.2025" in text
     assert "Дата окончания производства" in text
     assert "30.11.2025" in text
     assert "Закрыто" in text
     assert "Передано" in text
+
+    # Порядок групп: «Дата окончания производства» и «Состояние» — внутри
+    # «Наследственного дела», а не в блоке «Примечание»
+    case_block = text.index("Наследственное дело")
+    end_date = text.index("Дата окончания производства")
+    state = text.index("Состояние")
+    note_block = text.index("Примечание", end_date)
+    assert case_block < end_date < note_block
+    assert case_block < state < note_block
+
+    # Строки коротких значений собраны в .case-row: поля идут подряд с тем же
+    # зазором, что и в сетке группы, — иначе справа от поля фиксированной
+    # ширины оставалось пустое место до следующей подписи
+    assert text.count('class="case-row"') == 3
+    act_cell = text.index("Запись акта о смерти №")
+    row_of_act = text.rindex('class="case-row"', 0, act_cell)
+    assert row_of_act < text.index("Дата смерти") < act_cell
+    # «Кем выдан» — длинное значение: поле тянется на остаток строки
+    assert "case-field--grow" in text
+    # «Состояние» — четвёртое поле той же строки, что и реквизиты дела:
+    # отдельной строкой на всю ширину (--12) бейджи стояли зря
+    status_cell = text.index("Состояние")
+    assert status_cell > text.index("Дата окончания производства")
+    assert 'class="case-field case-field--status"' in text
+    assert "case-field--12 case-field--status" not in text
+    # между датой окончания и подписью «Состояние» строку (.case-row) не закрывают
+    fragment = text[text.index("Дата окончания производства"):status_cell]
+    assert fragment.count("</div>") == 1
+
+
+async def test_html_detail_tabs(client: AsyncClient) -> None:
+    """Карточка дела: вкладки «Подробно» / «Запросы» живут в адресе.
+
+    «Запросы» показывает папку наследственного дела (поле DraftState базы
+    нотариуса) и заглушку про отсутствие запросов; неизвестное значение tab
+    (опечатка в ссылке) не должно давать пустую карточку.
+    """
+    created = await create_case(client, case_number="41/2026")
+
+    detail = await client.get(f"/cases/{created['id']}")
+    assert detail.status_code == 200
+    assert "Подробно" in detail.text
+    assert "Запросы" in detail.text
+    assert 'aria-current="page"' in detail.text
+    assert "ФИО наследодателя" in detail.text
+    assert "Папка наследственного дела" not in detail.text
+
+    requests = await client.get(f"/cases/{created['id']}?tab=requests")
+    assert requests.status_code == 200
+    assert "Папка наследственного дела" in requests.text
+    assert "Запросы по делу пока не ведутся" in requests.text
+    assert "ФИО наследодателя" not in requests.text
+
+    junk = await client.get(f"/cases/{created['id']}?tab=junk")
+    assert junk.status_code == 200
+    assert "ФИО наследодателя" in junk.text
+    assert "Запросы по делу пока не ведутся" not in junk.text
+
+
+async def test_html_requests_tab_hides_draft_state(client: AsyncClient) -> None:
+    """Состояние заявки на регистрацию в ЕИС на экране не показывается.
+
+    Значение колонки DraftState приходит импортом из Access, остаётся в базе
+    и отдаётся API (его читает повторный экспорт), но в карточке дела поля
+    и блока нет: задания показывать его на экране не было. Правка формы
+    значение тоже не стирает — поля в форме нет.
+    """
+    created = await create_case(
+        client,
+        case_number="42/2026",
+        draft_state="Заявка передана в ЕИС",
+    )
+    assert created["draft_state"] == "Заявка передана в ЕИС"
+
+    requests = await client.get(f"/cases/{created['id']}?tab=requests")
+    assert requests.status_code == 200
+    assert "Заявка передана в ЕИС" not in requests.text
+    assert "Заявка на регистрацию дела в ЕИС" not in requests.text
+
+    details = await client.get(f"/cases/{created['id']}")
+    assert "Заявка передана в ЕИС" not in details.text
+
+    # Правка формы значение не трогает: поля в форме нет
+    cleared = await client.post(
+        f"/cases/{created['id']}/edit",
+        data={
+            "case_number": "42/2026",
+            "deceased_last_name": "Иванов",
+            "deceased_first_name": "Иван",
+            "opened_flag": "1",
+            "opened_present": "1",
+        },
+    )
+    assert cleared.status_code == 303
+    after = await client.get(f"{API}/{created['id']}")
+    assert after.json()["draft_state"] == "Заявка передана в ЕИС"
+
+    # Пустое значение в карточке ничем не выдаёт себя — «None» на экран не попадает
+    empty = await create_case(client, case_number="43/2026")
+    empty_tab = await client.get(f"/cases/{empty['id']}?tab=requests")
+    assert "None" not in empty_tab.text
+
+
+def test_case_folder_name_built_from_case_number() -> None:
+    """Имя папки дела: «НД год-номер Фамилия И.О.» из номера и ФИО."""
+    assert (
+        case_folder.build_folder_name(
+            "41443203-171/2026", "Дегтярев", "Валентин", "Олегович"
+        )
+        # Windows не разрешает точку в конце имени папки — «В.О» без неё
+        == "НД 2026-171 Дегтярев В.О"
+    )
+    # Без отчества — один инициал; номер без дефиса тоже разбирается
+    assert (
+        case_folder.build_folder_name("43/2026", "Сень", "Антон", None)
+        == "НД 2026-43 Сень А"
+    )
+    # Второй формат номера из Access: «префикс-число-ФИО/год»
+    assert (
+        case_folder.build_folder_name(
+            "12345678-20-Иванова А.С./1994", "Иванова", "Анна", "Сергеевна"
+        )
+        == "НД 1994-20 Иванова А.С"
+    )
+    # Запрещённые Windows символы в фамилии заменяются, папку можно создать
+    assert "/" not in case_folder.build_folder_name(
+        "1-2/2026", "Петров/Водкин", "Иван", "Иванович"
+    )
+    # Номер не по правилу — понятная ошибка, а не «НД - …»
+    with pytest.raises(case_folder.FolderError):
+        case_folder.build_folder_name("б/н", "Иванов", "Иван")
+    with pytest.raises(case_folder.FolderError):
+        case_folder.build_folder_name("43/2026", "", "Иван")
+
+
+async def test_html_requests_tab_folder_line(
+    client: AsyncClient, export_dir, tmp_path: Path
+) -> None:
+    """Подпись, поле и кнопка «Создать» — одной строкой; поле только для чтения.
+
+    Пока путь не записан, кнопка предлагает создать папку и подсказывает
+    её имя и каталог из настроек.
+    """
+    base = tmp_path / "Наследственные дела"
+    base.mkdir()
+    inheritance_export.remember_default_directory(base)
+    created = await create_case(
+        client,
+        case_number="41443203-171/2026",
+        deceased_last_name="Дегтярев",
+        deceased_first_name="Валентин",
+        deceased_middle_name="Олегович",
+    )
+
+    page = await client.get(f"/cases/{created['id']}?tab=requests")
+    assert page.status_code == 200
+    # Одна строка: подпись, поле пути и кнопка справа от него
+    assert 'class="case-field case-field--12 case-field--folder"' in page.text
+    assert 'for="case-folder-path"' in page.text
+    assert 'id="case-folder-path"' in page.text
+    assert "readonly" in page.text
+    assert ">Создать<" in page.text
+    assert ">Открыть<" not in page.text
+    # Подсказка: какое имя папки будет создано и в какой папке
+    assert "НД 2026-171 Дегтярев В.О" in page.text
+    assert str(base) in page.text
+
+
+async def test_html_requests_tab_hint_without_directory_setting(
+    client: AsyncClient, export_dir
+) -> None:
+    """Без выбранной папки карточка заранее подсказывает, где её выбрать.
+
+    ``export_dir`` — пустая папка настроек: ключа ``default_directory`` в ней
+    нет, поэтому подсказка объясняет причину ещё до нажатия «Создать».
+    """
+    created = await create_case(client, case_number="41443203-171/2026")
+
+    page = await client.get(f"/cases/{created['id']}?tab=requests")
+    assert "Папка для наследственных дел не выбрана" in page.text
+    assert "«Настройки → Наследственные дела» → «Выбор папки»" in page.text
+    # Каталога нет — обещать имя будущей папки нечего
+    assert "Будет создана папка" not in page.text
+
+
+def _render_requests_tab(*, with_folder_base: bool) -> str:
+    """Рендерит карточку на вкладке «Запросы» с каталогом из настроек и без.
+
+    Маршрут передаёт ``folder_base`` всегда, но шаблон может быть новее кода:
+    Jinja перечитывает файлы с диска без перезапуска портала. Так проверяется
+    поведение шаблона, когда переменной в контексте нет вовсе.
+    """
+    request = Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/cases/1",
+            "raw_path": b"/cases/1",
+            "query_string": b"tab=requests",
+            "root_path": "",
+            "headers": [],
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 12345),
+            "app": portal_app,
+        }
+    )
+    case = SimpleNamespace(
+        id=1,
+        case_number="41443203-171/2026",
+        case_folder=None,
+        deceased_last_name="Дегтярев",
+        deceased_first_name="Валентин",
+        deceased_middle_name="Олегович",
+    )
+    context: dict[str, Any] = {
+        "user": SimpleNamespace(full_name="Иванов Иван Иванович", role="admin"),
+        "initials": "ИИ",
+        "role_label": "Нотариус",
+        "role_labels": {"admin": "Нотариус", "user": "Сотрудник"},
+        "active_menu": "cases",
+        "tasks_badge": None,
+        "case": case,
+        "tab": "requests",
+        "folder_name": "НД 2026-171 Дегтярев В.О",
+        "folder_name_error": None,
+        "folder_created": False,
+        "folder_opened": False,
+        "folder_error": None,
+    }
+    if with_folder_base:
+        context["folder_base"] = "E:\\01-19 РОСРЕЕСТР"
+    response = portal_app.state.templates.TemplateResponse(
+        request, "cases/detail.html", context
+    )
+    return response.body.decode("utf-8")
+
+
+def test_requests_tab_hint_is_silent_without_folder_base() -> None:
+    """Шаблон без folder_base не утверждает, что папка не выбрана.
+
+    Пока портал работает со старым маршрутом (без folder_base), карточка
+    молчит: ложное «папка не выбрана» при выбранной в настройках папке уже
+    показывалось. Когда маршрут передаёт каталог — подсказка с именем и путём.
+    """
+    silent = _render_requests_tab(with_folder_base=False)
+    assert "Папка для наследственных дел не выбрана" not in silent
+    assert "case-folder__hint" not in silent
+
+    hinted = _render_requests_tab(with_folder_base=True)
+    assert "Будет создана папка «НД 2026-171 Дегтярев В.О»" in hinted
+    assert "E:\\01-19 РОСРЕЕСТР" in hinted
+
+
+async def test_html_create_case_folder(
+    client: AsyncClient, export_dir, tmp_path: Path
+) -> None:
+    """Кнопка «Создать» заводит папку и записывает её полный путь.
+
+    Папка появляется на диске в каталоге из настроек, путь сохраняется в
+    ``case_folder``, кнопка меняется на «Открыть», а правка формы дела путь
+    не стирает (в форме этого поля нет).
+    """
+    base = tmp_path / "Наследственные дела"
+    base.mkdir()
+    inheritance_export.remember_default_directory(base)
+    created = await create_case(
+        client,
+        case_number="41443203-171/2026",
+        deceased_last_name="Дегтярев",
+        deceased_first_name="Валентин",
+        deceased_middle_name="Олегович",
+    )
+
+    response = await client.post(f"/cases/{created['id']}/folder")
+    assert response.status_code == 303
+    assert response.headers["location"] == (
+        f"/cases/{created['id']}?tab=requests&folder_created=1"
+    )
+
+    target = base / "НД 2026-171 Дегтярев В.О"
+    assert target.is_dir()
+    body = (await client.get(f"{API}/{created['id']}")).json()
+    assert body["case_folder"] == str(target)
+
+    page = await client.get(response.headers["location"])
+    assert "Папка наследственного дела создана" in page.text
+    assert str(target) in page.text
+    # Путь записан — кнопка папки открывает папку, а не создаёт заново
+    assert ">Открыть<" in page.text
+    assert f'formaction="/cases/{created["id"]}/folder/open"' in page.text
+
+    # Правка дела путь к папке не трогает: поля в форме нет
+    edited = await client.post(
+        f"/cases/{created['id']}/edit",
+        data={
+            "case_number": "41443203-171/2026",
+            "deceased_last_name": "Дегтярев",
+            "deceased_first_name": "Валентин",
+            "opened_flag": "1",
+            "opened_present": "1",
+        },
+    )
+    assert edited.status_code == 303
+    body = (await client.get(f"{API}/{created['id']}")).json()
+    assert body["case_folder"] == str(target)
+
+
+async def test_html_create_case_folder_without_directory(
+    client: AsyncClient, export_dir
+) -> None:
+    """Без папки в настройках кнопка «Создать» объясняет, что выбрать."""
+    created = await create_case(client, case_number="41443203-171/2026")
+
+    response = await client.post(f"/cases/{created['id']}/folder")
+    assert response.status_code == 303
+    assert "folder_error=" in response.headers["location"]
+
+    page = await client.get(response.headers["location"])
+    assert "Папка для наследственных дел не выбрана" in page.text
+    assert ">Создать<" in page.text
+    body = (await client.get(f"{API}/{created['id']}")).json()
+    assert body["case_folder"] is None
+
+
+async def test_html_open_case_folder(
+    client: AsyncClient,
+    export_dir,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Кнопка «Открыть» показывает папку в проводнике компьютера портала."""
+    folder = tmp_path / "НД 2026-171 Дегтярев В.О."
+    folder.mkdir()
+    created = await create_case(
+        client, case_number="41443203-171/2026", case_folder=str(folder)
+    )
+
+    opened: list[str] = []
+    monkeypatch.setattr(case_folder, "_start_file", opened.append)
+
+    response = await client.post(f"/cases/{created['id']}/folder/open")
+    assert response.status_code == 303
+    assert response.headers["location"] == (
+        f"/cases/{created['id']}?tab=requests&folder_opened=1"
+    )
+    assert opened == [str(folder)]
+    page = await client.get(response.headers["location"])
+    assert "открыта в проводнике" in page.text
+
+
+async def test_html_open_missing_case_folder(
+    client: AsyncClient,
+    export_dir,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Папку убрали или переместили — предупреждение, а не ошибка 500."""
+    created = await create_case(
+        client, case_number="41443203-171/2026", case_folder=str(tmp_path / "нет")
+    )
+    opened: list[str] = []
+    monkeypatch.setattr(case_folder, "_start_file", opened.append)
+
+    response = await client.post(f"/cases/{created['id']}/folder/open")
+    assert response.status_code == 303
+    assert "folder_error=" in response.headers["location"]
+    assert opened == []
+    page = await client.get(response.headers["location"])
+    assert "Папка не найдена" in page.text
+
+
+async def test_html_folder_open_unavailable_outside_windows(
+    client: AsyncClient,
+    export_dir,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Вне Windows проводник не открывается: карточка объясняет причину."""
+    folder = tmp_path / "НД 2026-171 Дегтярев В.О."
+    folder.mkdir()
+    created = await create_case(
+        client, case_number="41443203-171/2026", case_folder=str(folder)
+    )
+    monkeypatch.setattr(case_folder.sys, "platform", "linux")
+
+    response = await client.post(f"/cases/{created['id']}/folder/open")
+    assert response.status_code == 303
+    page = await client.get(response.headers["location"])
+    assert "только на компьютере портала" in page.text
+
+
+def test_rosreestr_xml_sex_from_patronymic() -> None:
+    """Пол выводится из ФИО: отчество решает, имя уточняет.
+
+    Отдельного поля «пол» в карточке дела нет, а тег ``sex`` ЕИС требует
+    буквой «м» или «ж» — проверяем оба пути и мужские имена на «-а».
+    """
+    assert rosreestr_xml.detect_sex("Радионовна", "Мария", "Тестова") == "ж"
+    assert rosreestr_xml.detect_sex("Олегович", "Валентин", "Дегтярев") == "м"
+    assert rosreestr_xml.detect_sex("Ильинична", "Анна", "Сень") == "ж"
+    assert rosreestr_xml.detect_sex(None, "Илья", "Муромец") == "м"
+    assert rosreestr_xml.detect_sex(None, "Анна", "Сень") == "ж"
+
+
+def test_rosreestr_xml_series_and_number() -> None:
+    """«Серия и номер»: серия — первые четыре цифры, номер — последние шесть."""
+    assert rosreestr_xml.split_document_number("1111 222222") == ("1111", "222222")
+    assert rosreestr_xml.split_document_number("1111-222222") == ("1111", "222222")
+    assert rosreestr_xml.split_document_number("1111222222") == ("1111", "222222")
+    assert rosreestr_xml.split_document_number(None) == ("", "")
+    assert rosreestr_xml.split_document_number("") == ("", "")
+
+
+async def test_html_requests_tab_xml_line(client: AsyncClient) -> None:
+    """Строка «Данные наследодателя в XML…»: надпись и кнопка «Создать».
+
+    Пока папки дела нет, кнопка неактивна — файл писать некуда; подсказка
+    объясняет, что сначала нужно создать папку.
+    """
+    created = await create_case(client)
+    page = await client.get(f"/cases/{created['id']}?tab=requests")
+    assert page.status_code == 200
+    assert (
+        "Данные наследодателя в XML формате для запросов в Росреестр"
+        in page.text
+    )
+    assert f'action="/cases/{created["id"]}/rosreestr-xml"' in page.text
+    assert "disabled" in page.text
+    assert "Сначала создайте папку наследственного дела" in page.text
+
+
+async def test_html_create_rosreestr_xml(
+    client: AsyncClient, export_dir, tmp_path: Path
+) -> None:
+    """Кнопка пишет в папку дела файл по образцу «Тестова Мария Радионовна.xml».
+
+    Проверяется всё сразу: имя файла — фамилия, имя и отчество наследодателя;
+    даты в формате ISO; страна и тип документа — как в образце; серия и номер
+    берутся из поля «Серия и номер»; пол выводится из отчества.
+    """
+    folder = tmp_path / "НД 2026-171 Тестова М.Р"
+    folder.mkdir()
+    created = await create_case(
+        client,
+        case_number="41443203-171/2026",
+        deceased_last_name="Тестова",
+        deceased_first_name="Мария",
+        deceased_middle_name="Радионовна",
+        deceased_birth_date="1990-01-02",
+        deceased_birth_place="г. Тестоград Тестовой обл.",
+        deceased_last_address=(
+            "Тестовая обл., г. Тестоград, ул. Примерная, "
+            "дом 1, квартира 2"
+        ),
+        document_number="1111 222222",
+        document_issued_by="ОВД Тестограда",
+        document_issue_date="2020-02-03",
+        case_folder=str(folder),
+    )
+
+    response = await client.post(f"/cases/{created['id']}/rosreestr-xml")
+    assert response.status_code == 303
+    assert "xml_created=" in response.headers["location"]
+
+    target = folder / "Тестова Мария Радионовна.xml"
+    assert target.is_file()
+    assert target.read_text(encoding="utf-8") == (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<n1:importRightHolder xmlns:n1="http://fciit.ru/eisn/rr/entity-import/1.0" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+        "<n1:person>\n"
+        "<n1:lastName>Тестова</n1:lastName>\n"
+        "<n1:firstName>Мария</n1:firstName>\n"
+        "<n1:middleName>Радионовна</n1:middleName>\n"
+        "<n1:birthDate>1990-01-02</n1:birthDate>\n"
+        "<n1:birthPlace>г. Тестоград Тестовой обл.</n1:birthPlace>\n"
+        "<n1:sex>ж</n1:sex>\n"
+        "<n1:country>848000000643</n1:country>\n"
+        "<n1:snils></n1:snils>\n"
+        "<n1:address>Тестовая обл., г. Тестоград, ул. Примерная, "
+        "дом 1, квартира 2</n1:address>\n"
+        "<n1:idDocument>\n"
+        "<n1:number>222222</n1:number>\n"
+        "<n1:series>1111</n1:series>\n"
+        "<n1:issuerOrgan>ОВД Тестограда</n1:issuerOrgan>\n"
+        "<n1:date>2020-02-03</n1:date>\n"
+        "<n1:type>008001001000</n1:type>\n"
+        "</n1:idDocument>\n"
+        "</n1:person>\n"
+        "</n1:importRightHolder>\n"
+    )
+
+    page = await client.get(response.headers["location"])
+    assert "Файл для запросов в Росреестр создан" in page.text
+    assert str(target) in page.text
+    # Папка дела записана — кнопка XML активна
+    assert "Сначала создайте папку наследственного дела" not in page.text
+
+
+async def test_html_create_rosreestr_xml_without_folder(
+    client: AsyncClient, export_dir
+) -> None:
+    """Без папки дела файл не создаётся: карточка объясняет, что сделать."""
+    created = await create_case(client)
+
+    response = await client.post(f"/cases/{created['id']}/rosreestr-xml")
+    assert response.status_code == 303
+    assert "xml_error=" in response.headers["location"]
+
+    page = await client.get(response.headers["location"])
+    assert "Папка наследственного дела не создана" in page.text
+
+
+async def test_html_create_rosreestr_xml_missing_folder(
+    client: AsyncClient, export_dir, tmp_path: Path
+) -> None:
+    """Папку убрали или переместили — предупреждение, а не ошибка 500."""
+    created = await create_case(
+        client, case_number="41443203-171/2026", case_folder=str(tmp_path / "нет")
+    )
+
+    response = await client.post(f"/cases/{created['id']}/rosreestr-xml")
+    assert response.status_code == 303
+    assert "xml_error=" in response.headers["location"]
+
+    page = await client.get(response.headers["location"])
+    assert "Папка наследственного дела не найдена" in page.text
 
 
 async def test_html_non_numeric_case_id_is_not_found(client: AsyncClient) -> None:

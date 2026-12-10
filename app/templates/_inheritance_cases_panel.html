@@ -5,6 +5,9 @@
    inheritance_url = /settings/inheritance-cases #}
 {% set inheritance_url = inheritance_url|default('/settings/inheritance-cases') %}
 {% set source_url = inheritance_url ~ '/source' %}
+{# Окно выбора папки открывает серверная часть: браузер не отдаёт полный путь #}
+{% set directory_pick_url = inheritance_url ~ '/directory/pick' %}
+{% set directory_clear_url = inheritance_url ~ '/directory/delete' %}
 
 <section class="panel">
   {# Сообщения о результате действий нотариуса: путь, копия, удаление, ошибка #}
@@ -24,6 +27,22 @@
   {{ status_done("Файл данных для экспорта удалён с компьютера портала.") }}
   {% endif %}
 
+  {% if inheritance_directory_saved %}
+  {{ status_done("Папка по умолчанию сохранена: полный путь записан в настройку.") }}
+  {% endif %}
+
+  {% if inheritance_directory_deleted %}
+  {{ status_done("Папка по умолчанию не задана: поле «Выбор папки» очищено.") }}
+  {% endif %}
+
+  {% if inheritance_directory_cancelled %}
+  {{ status_warn("Выбор папки отменён: настройка не изменилась.") }}
+  {% endif %}
+
+  {% if inheritance_directory_failed %}
+  {{ status_warn("Не удалось открыть окно выбора папки: оно открывается только на компьютере портала (Windows).") }}
+  {% endif %}
+
   {% if error %}
   {{ status_warn(error) }}
   {% endif %}
@@ -37,15 +56,15 @@
   {% if inheritance_status and inheritance_status.source_available %}
   {% set source_size = (", " ~ inheritance_status.source_size_text) if inheritance_status.source_size_text else "" %}
   {% set source_date = (", изменён " ~ inheritance_status.source_modified_at) if inheritance_status.source_modified_at else "" %}
-  {{ status_done("Данные для экспорта: " ~ inheritance_status.source_path ~ source_size ~ source_date) }}
+  {{ status_done("Источник данных: " ~ inheritance_status.source_path ~ source_size ~ source_date) }}
   {% elif inheritance_status and inheritance_status.source_path %}
-  {{ status_warn("Данные для экспорта: файл по пути недоступен, импорт возьмёт резервную копию.") }}
+  {{ status_warn("Источник данных: файл по пути недоступен, импорт возьмёт резервную копию.") }}
   {% elif inheritance_status and inheritance_status.uploaded %}
   {% set copy_size = (", " ~ inheritance_status.size_text) if inheritance_status.size_text else "" %}
   {% set copy_date = (", " ~ inheritance_status.uploaded_at) if inheritance_status.uploaded_at else "" %}
-  {{ status_done("Данные для экспорта: резервная копия " ~ inheritance_status.file_name ~ copy_size ~ copy_date) }}
+  {{ status_done("Источник данных: резервная копия " ~ inheritance_status.file_name ~ copy_size ~ copy_date) }}
   {% else %}
-  {{ status_warn("Данные для экспорта не загружены: укажите путь к базе Access (.mdb) или выберите файл.") }}
+  {{ status_warn("Источник данных не задан: укажите путь к базе Access (.mdb).") }}
   {% endif %}
 </section>
 
@@ -68,8 +87,12 @@
     {% if inheritance_status.source_in_use %}
     {{ status_warn("База открыта в Access: закройте её перед импортом, иначе часть данных может быть не видна.") }}
     {% endif %}
+
+    {% if inheritance_status.copy_stale %}
+    {{ status_warn("Резервная копия отстала от файла по пути: обновите её кнопкой «Обновить копию из файла».") }}
+    {% endif %}
   {% else %}
-  {{ status_warn("Путь к файлу не задан: импорт берёт резервную копию из раздела ниже.") }}
+  {{ status_warn("Путь к файлу не задан: импорт берёт резервную копию.") }}
   {% endif %}
 
   <form class="calc__form" method="post" action="{{ source_url }}">
@@ -109,44 +132,37 @@
   {% endif %}
 </section>
 
+{# Директорий по умолчанию: полный путь выбирается в стандартном окне Windows.
+   Окно рисует серверная часть (компьютер портала): браузер не отдаёт путь
+   выбранной папки. Поле только для чтения — путь всегда приходит из окна,
+   а не набирается вручную, поэтому он гарантированно полный. #}
 <section class="panel">
   <div class="panel__head">
-    <h2 class="panel__title">Данные для экспорта</h2>
+    <h2 class="panel__title">Директорий по умолчанию</h2>
     <span class="panel__hint">
-      {% if inheritance_status and inheritance_status.uploaded %}Файл загружен{% else %}Файл не загружен{% endif %}
+      {% if inheritance_status and inheritance_status.default_directory %}Папка выбрана{% else %}Папка не выбрана{% endif %}
     </span>
   </div>
 
-  {% if inheritance_status and inheritance_status.copy_stale %}
-  {{ status_warn("Резервная копия отстала от файла по пути: обновите её кнопкой «Обновить копию из файла».") }}
-  {% endif %}
-
-  {# Резервная копия: нужна, когда файл по пути недоступен. Выбор файла:
-     enctype обязателен, иначе файл не дойдёт до сервера.
-     Кнопку «Выберите файл» рисует сам браузер для поля type="file" #}
-  <form class="calc__form" method="post" action="{{ inheritance_url }}/export"
-        enctype="multipart/form-data">
+  <form class="calc__form" method="post" action="{{ directory_pick_url }}">
     <div class="field">
-      <label for="inheritance_export">Данные для экспорта</label>
-      <input id="inheritance_export" name="export" type="file"
-             accept=".mdb,application/msaccess" required>
+      <label for="inheritance_default_directory">Выбор папки</label>
+      <input id="inheritance_default_directory" name="default_directory" type="text"
+             value="{{ inheritance_status.default_directory if inheritance_status and inheritance_status.default_directory else '' }}"
+             placeholder="C:\Notary\Наследственные дела"
+             spellcheck="false" readonly>
     </div>
 
     <div class="calc__row">
-      <button class="btn btn--primary" type="submit">Загрузить файл</button>
+      <button class="btn btn--primary" type="submit">Выбрать папку</button>
+      {% if inheritance_status and inheritance_status.default_directory %}
+      <button class="btn btn--ghost" type="submit" formaction="{{ directory_clear_url }}">Очистить поле</button>
+      {% endif %}
       <span class="panel__hint">
-        База Access 97–2003 с расширением .mdb, до 64 МБ. Копия выручает,
-        если файл по пути недоступен или портал открыт с другого компьютера
+        Откроется стандартное окно Windows на компьютере, где запущен портал
+        (там же, где Portal.exe): браузер не может передать полный путь папки.
+        Адрес сохраняется в настройке и открывается первым в окне выбора.
       </span>
     </div>
   </form>
-
-  {% if inheritance_status and inheritance_status.uploaded %}
-  <form class="calc__form" method="post" action="{{ inheritance_url }}/export/delete">
-    <div class="calc__row">
-      <button class="btn btn--ghost" type="submit">Удалить файл</button>
-      <span class="panel__hint">Резервная копия удаляется с компьютера портала</span>
-    </div>
-  </form>
-  {% endif %}
 </section>

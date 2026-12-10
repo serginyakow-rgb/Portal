@@ -118,6 +118,7 @@ Portal/
 │   ├── core/
 │   │   ├── config.py            Settings из .env (pydantic-settings)
 │   │   ├── database.py          async engine, sessionmaker, get_db()
+│   │   ├── folder_dialog.py     стандартное окно Windows «Выберите папку» (PowerShell + WinForms)
 │   │   ├── security.py          bcrypt, JWT, cookie portal_token
 │   │   ├── sync.py              версия раздела, SectionState, mark_fragment — синхронизация экранов
 │   │   └── templating.py        render(), render_partial(), initials(), ROLE_LABELS, MENU_PANEL/USERS/PROFILE
@@ -138,7 +139,7 @@ Portal/
 │   │   ├── _macros.html         иконки и строки статуса
 │   │   ├── _users_panel.html    раздел «Пользователи» внутри настроек
 │   │   ├── _inheritance_tariff_panel.html   региональный тариф наследства
-│   │   ├── _inheritance_cases_panel.html    наследственные дела: путь к базе и копия
+│   │   ├── _inheritance_cases_panel.html    наследственные дела: путь к базе, копия, папка по умолчанию
 │   │   ├── _google_calendar_panel.html      связь с Google Календарём
 │   │   ├── _backup_panel.html              резервное копирование
 │   │   ├── auth/                login.html, profile.html
@@ -317,7 +318,7 @@ Portal/
 | `models.py` | `InheritanceTariff` (таблица `inheritance_tariffs`: `asset_type`, `rate`); `CardTemplate` (таблица `card_templates`: `title`, `checks` JSON) |
 | `schemas.py` | `InheritanceTariffInput`: вид имущества до 200 символов, тариф — целое больше нуля; `CardTemplateInput`: название до 200 символов и до 10 пунктов проверки (`MAX_TEMPLATE_CHECKS`) |
 | `service.py` | список, чтение, создание, правка и удаление строк справочника; `list_card_templates()`, `get_card_template()`, `create_card_template()`, `update_card_template()`, `delete_card_template()` — шаблоны карточек раздела «Задачи» |
-| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, наследственные дела (файл экспорта), шаблоны карточек, Google Календарь |
+| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, наследственные дела (путь к базе, папка по умолчанию), шаблоны карточек, Google Календарь |
 
 Особенности:
 
@@ -376,12 +377,19 @@ Portal/
 - раздел «Наследственные дела» (`/settings/inheritance-cases`) хранит источник
   дел: полный путь к файлу базы Access (`.mdb`) на компьютере портала — поле
   «Полный путь к файлу базы Access» и кнопка «Проверить и сохранить» — и
-  резервную копию файла (поле `type="file"`, `accept=".mdb"`, форма
-  `multipart/form-data`). Путь проверяет и хранит модуль `inheritance_export`
-  (§4.7): расширение, размер, сигнатура и чтение таблицы `Inheritance`;
-  кнопка «Обновить копию из файла» копирует базу на сервере без браузера,
-  «Забыть файл» убирает путь, «Удалить файл» — копию. Из этого файла реестр дел
-  переносит дела за выбранный год — см. §5.8;
+  резервную копию файла (`config/inheritance_cases/cases.mdb`). Путь проверяет
+  и хранит модуль `inheritance_export` (§4.7): расширение, размер, сигнатура
+  и чтение таблицы `Inheritance`; кнопка «Обновить копию из файла» копирует
+  базу на сервере без браузера, «Забыть файл» убирает путь. Из этого файла
+  реестр дел переносит дела за выбранный год — см. §5.8;
+- третья панель раздела — **«Директорий по умолчанию»**: поле «Выбор папки»
+  только для чтения (`id="inheritance_default_directory"`) и кнопка
+  «Выбрать папку», которая открывает стандартное окно Windows на компьютере
+  портала (`app/core/folder_dialog.py`, §4.8) и записывает в поле полный путь
+  выбранной папки. Рядом — «Очистить поле» (кнопка `formaction`), она убирает
+  настройку. Окно открывается в сохранённой папке, а пока её нет — в папке
+  файла базы. Загрузка файла через браузер (`type="file"`, `multipart/form-data`)
+  из раздела убрана: копия обновляется только из файла по пути;
 - раздел «Резервное копирование» живёт в отдельном модуле — см. §4.6.
 
 ### 4.5. `app/modules/google_calendar` — связь с Google Календарём
@@ -497,7 +505,7 @@ Portal/
 
 | Файл | Назначение |
 | --- | --- |
-| `service.py` | путь к файлу базы Access на компьютере портала, его проверка и хранение; резервная копия файла; выбор источника для импорта |
+| `service.py` | путь к файлу базы Access на компьютере портала, его проверка и хранение; папка по умолчанию; резервная копия файла; выбор источника для импорта |
 | `reader.py` | чтение таблицы `Inheritance` и отбор дел выбранного года; проверка файла для настроек (`probe_cases`) |
 | `mdb_memo.py` | дочитывание Memo-полей, которые теряет `access-parser` (см. §5.8) |
 | `__init__.py` | модуль используется как `from app.modules.inheritance_export import service` |
@@ -510,6 +518,7 @@ Portal/
 | `EXPORT_FILE_NAME` | `cases.mdb` | фиксированное имя копии: разбор не зависит от имени файла нотариуса |
 | `META_FILE_NAME` | `cases.json` | сведения о копии: имя файла, дата, размер и время источника |
 | `SETTINGS_FILE_NAME` | `settings.json` | путь к файлу базы на компьютере портала и сведения о его проверке |
+| `DEFAULT_DIRECTORY_KEY` | `default_directory` | ключ `settings.json`: полный путь к папке по умолчанию |
 | `MAX_EXPORT_SIZE` | 64 МБ | предел размера файла базы |
 | `EXPORT_SUFFIX` | `.mdb` | допустимое расширение (база Access 97–2003) |
 | `ACCESS_SIGNATURE` | `Standard Jet DB` | сигнатура базы Access после четырёх служебных байт |
@@ -530,9 +539,12 @@ Portal/
 Публичные функции: `get_status()` → `InheritanceExportStatus` (`uploaded`,
 `file_name`, `size_text`, `uploaded_at` — копия; `source_path`,
 `source_available`, `source_size_text`, `source_modified_at`, `source_rows`,
-`source_in_use`, `source_error`, `copy_stale` — файл по пути),
+`source_in_use`, `source_error`, `copy_stale` — файл по пути;
+`default_directory` — папка по умолчанию),
 `get_source_path()`, `validate_source_path(raw) -> (путь, ошибка)`,
 `remember_source_path(path, rows=None)`, `delete_source_path()`,
+`get_default_directory()`, `remember_default_directory(path)` (ошибка или
+`None`), `delete_default_directory()`,
 `resolve_source()` → `SourceFile` (`path`, `file_name`, `size_text`,
 `modified_at`, `from_path`) или `None`, `copy_from_source()` (ошибка или `None`),
 `save_export(raw, file_name)` (текст ошибки или `None`), `delete_export()`,
@@ -554,14 +566,45 @@ Portal/
 3. `resolve_source()` отдаёт странице `/cases/export` файл: сначала базу по
    сохранённому пути (актуальные данные), а если она недоступна — резервную
    копию. Копия пишется во временный файл и подменяет прежнюю атомарно
-   (`os.replace`) — и при загрузке через браузер (`save_export`), и при
-   копировании с диска (`copy_from_source`).
+   (`os.replace`) — и при копировании с диска (`copy_from_source`), и при
+   загрузке через браузер (`save_export`: маршрут сохранён, но кнопки загрузки
+   в разделе настроек больше нет — см. ниже).
 4. `reader.read_cases()` разбирает таблицу `Inheritance` библиотекой
    `access-parser` (чистый Python, драйвер ODBC не нужен) — подробности
    и правила отбора в §5.8.
 5. «Копия отстала» (`copy_stale`) сравнивает размер и время изменения файла,
    сохранённые при копировании; для копии, загруженной через браузер, эти
    сведения неизвестны — ответ `None` («неизвестно», а не «устарела»).
+6. Папка по умолчанию (`default_directory`) — настройка окна выбора папки,
+   а не источник дел: маршрут `/settings/inheritance-cases/directory/pick`
+   открывает окно Windows (`app/core/folder_dialog.py`, §4.8) и пишет
+   выбранный путь целиком в `settings.json`. Пока настройки нет, окно
+   открывается в папке файла базы (`get_source_path()`).
+
+### 4.8. `app/core/folder_dialog.py` — стандартное окно Windows «Выберите папку»
+
+| Имя | Назначение |
+| --- | --- |
+| `pick_folder(*, description, start_dir)` | открывает окно; возвращает полный путь, `None` — окно закрыли, `FolderDialogError` — окно не открылось |
+| `decode_result(raw)` | читает путь из ответа дочернего процесса (base64 UTF-8), пустой ответ — `None` |
+| `FolderDialogError` | исключение с русским текстом причины для строки статуса |
+| `TIMEOUT_SECONDS` | 600 — сколько ждём закрытия окна, дольше — ошибка |
+| `DESCRIPTION_ENV`, `START_ENV` | переменные окружения дочернего процесса: описание окна и стартовая папка |
+| `CREATE_NO_WINDOW` | `0x08000000`: консоль PowerShell не мелькает поверх портала |
+
+Почему так: браузер не отдаёт полный путь выбранной папки (File System Access
+API возвращает только дескриптор, поле `type="file"` — имя файла). Портал
+запускается на компьютере нотариуса, поэтому окно рисует серверная часть:
+`powershell.exe -NoProfile -NonInteractive -STA -EncodedCommand <base64 UTF-16LE>`
+с `System.Windows.Forms.FolderBrowserDialog`. Скрипт приходит в base64 —
+кириллица в описании окна не зависит от кодовой страницы консоли, — а путь
+уходит обратно base64 от UTF-8, поэтому читается одинаково при любой
+кодировке. Вызов идёт через `run_in_threadpool`, цикл uvicorn не блокируется;
+новых зависимостей нет — PowerShell и .NET Framework есть в Windows.
+Ограничение: на не-Windows (или если PowerShell недоступен) окно не
+откроется — маршрут вернёт редирект с флагом `?directory_failed=1`,
+а раздел покажет предупреждение; при запуске портала службой без рабочего
+стола Windows окно тоже не покажется.
 
 ## 5. Маршруты
 
@@ -646,12 +689,14 @@ Middleware `tasks_menu_badge` работает на каждый `GET` стра�
 | POST | `/settings/inheritance-tariff` | admin | `settings_inheritance_tariff_create` | добавление строки, `303` на `?created=1` |
 | POST | `/settings/inheritance-tariff/{tariff_id}/update` | admin | `settings_inheritance_tariff_update` | правка строки, `303` на `?updated=1` |
 | POST | `/settings/inheritance-tariff/{tariff_id}/delete` | admin | `settings_inheritance_tariff_delete` | удаление строки, `303` на `?deleted=1` |
-| GET | `/settings/inheritance-cases` | admin | `settings_inheritance_cases_page` | `settings/index.html` + `_inheritance_cases_panel.html`; флаги `?uploaded=`, `?deleted=`, `?source_saved=`, `?source_deleted=` |
+| GET | `/settings/inheritance-cases` | admin | `settings_inheritance_cases_page` | `settings/index.html` + `_inheritance_cases_panel.html`; флаги `?uploaded=`, `?deleted=`, `?source_saved=`, `?source_deleted=`, `?directory_saved=`, `?directory_deleted=`, `?directory_cancelled=`, `?directory_failed=` |
 | POST | `/settings/inheritance-cases/source` | admin | `settings_inheritance_cases_source` | проверка пути к базе Access (формат, сигнатура, таблица `Inheritance`), `303` на `?source_saved=1` или `400` с текстом ошибки |
 | POST | `/settings/inheritance-cases/source/copy` | admin | `settings_inheritance_cases_copy_source` | копирование базы по сохранённому пути без браузера, `303` на `?uploaded=1` или `400` |
 | POST | `/settings/inheritance-cases/source/delete` | admin | `settings_inheritance_cases_forget_source` | «Забыть файл»: путь убирается, копия остаётся, `303` на `?source_deleted=1` |
-| POST | `/settings/inheritance-cases/export` | admin | `settings_inheritance_cases_upload` | приём резервной копии `.mdb` (multipart), `303` на `?uploaded=1` или `400` с текстом ошибки |
-| POST | `/settings/inheritance-cases/export/delete` | admin | `settings_inheritance_cases_delete` | удаление резервной копии и сведений о ней, `303` на `?deleted=1` |
+| POST | `/settings/inheritance-cases/export` | admin | `settings_inheritance_cases_upload` | приём резервной копии `.mdb` (multipart), `303` на `?uploaded=1` или `400` с текстом ошибки (маршрут сохранён, кнопки в разделе нет) |
+| POST | `/settings/inheritance-cases/export/delete` | admin | `settings_inheritance_cases_delete` | удаление резервной копии и сведений о ней, `303` на `?deleted=1` (маршрут сохранён, кнопки в разделе нет) |
+| POST | `/settings/inheritance-cases/directory/pick` | admin | `settings_inheritance_cases_pick_directory` | окно Windows «Выберите папку» (`core/folder_dialog.py`), полный путь в `settings.json`, `303` на `?directory_saved=1`, при отмене — `?directory_cancelled=1`, при сбое окна — `?directory_failed=1`, при ошибке записи — `400` с текстом |
+| POST | `/settings/inheritance-cases/directory/delete` | admin | `settings_inheritance_cases_clear_directory` | «Очистить поле»: папка по умолчанию убирается, путь к базе и копия остаются, `303` на `?directory_deleted=1` |
 | GET | `/settings/card-templates` | admin | `settings_card_templates_page` | `settings/index.html` + `_card_templates_panel.html`; список из `card_templates`, `?edit=<id>` — окно «Редактирование шаблона» открыто и заполнено (устаревший `id` — `404` и сообщение), `?created=1`/`?updated=1`/`?deleted=1` — баннеры |
 | POST | `/settings/card-templates` | admin | `settings_card_templates_create` | сохранение шаблона из окна «Добавить шаблон», `303` на `?created=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
 | POST | `/settings/card-templates/{template_id}/update` | admin | `settings_card_templates_update` | сохранение правки из окна «Редактирование шаблона», `303` на `?updated=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
@@ -1082,6 +1127,8 @@ Escape и клик по подложке.
 | GET | `/cases/{case_id:int}/edit` | `cases_edit` | форма правки |
 | POST | `/cases/{case_id:int}/edit` | `cases_update` | `303` на карточку; дубликат номера и ошибка проверки — форма с текстом |
 | POST | `/cases/{case_id:int}/delete` | `cases_delete` | удаление, `303` на список (повторное удаление тоже без ошибки) |
+| POST | `/cases/{case_id:int}/folder` | `cases_create_folder` | создаёт папку дела на диске, пишет путь в `case_folder`, `303` на `?tab=requests&folder_created=1`; причина ошибки — `?folder_error=<текст>` |
+| POST | `/cases/{case_id:int}/folder/open` | `cases_open_folder` | открывает папку в проводнике компьютера портала (`os.startfile`), `303` на `?folder_opened=1`; папку убрали — `?folder_error=…` |
 
 Набор реквизитов у формы создания, формы правки и карточки один и тот же:
 `FORM_FIELDS` (порядок совпадает с порядком полей в `cases/form.html`) и
@@ -1094,6 +1141,49 @@ Escape и клик по подложке.
 (см. ниже), а вручную они заполняются в форме; пустая строка или пустая дата
 из формы превращаются схемой в `NULL` (так же, как `PATCH` с `null`
 в JSON-API). Карточка показывает `—`, если значение не заполнено.
+
+**Вкладка «Запросы»** (`?tab=requests`) — строка «Папка наследственного дела»
+(`case_folder`, миграция `0006_case_folder`) только для чтения:
+
+- подпись, поле с полным путём и кнопка справа — в одной линии на любой ширине
+  экрана (`.case-card__body .case-field--folder`); форма занимает половину
+  карточки (6 из 12 колонок) — пути вроде `E:\01-19 РОСРЕЕСТР\НД 2026-171
+  Дегтярев В.О` хватает, а кнопка стоит сразу справа от поля; поле пусто —
+  кнопка «Создать» заводит папку
+  на компьютере портала в каталоге из «Настройки → Наследственные дела» →
+  «Выбор папки» и записывает полный путь; путь задан — кнопка «Открыть»
+  показывает папку в проводнике. Имя папки строит
+  `app/core/case_folder.build_folder_name()` по правилу «НД год-номер Фамилия
+  И.О.»: год — число после `/`, номер — число между `-` и `/` (номер реестра
+  `41443203-171/2026` даёт `НД 2026-171 Дегтярев В.О` — Windows не разрешает
+  точку в конце имени), ФИО — фамилия и инициалы. Запрещённые Windows символы
+  заменяются; из Access путь не переносится и правкой формы не стирается.
+- подсказка под строкой показывает будущее имя и каталог из настроек; если
+  каталог не выбран — где его выбрать; пока маршрут не передал `folder_base`
+  (новый шаблон на неперезапущенном портале), подсказка молчит.
+- ниже — строка «Данные наследодателя в XML формате для запросов в Росреестр»
+  (`.case-xml`: надпись слева, кнопка «Создать» справа): `POST
+  /cases/{id}/rosreestr-xml` пишет в папку дела файл «Фамилия Имя Отчество.xml»
+  по образцу `образец.xml` из корня проекта (импорт
+  правополучателя ЕИС). XML собирает `app/core/rosreestr_xml.py`:
+  `build_xml()` (порядок тегов как в образце, даты ISO `ГГГГ-ММ-ДД`,
+  `country` = `848000000643`, `type` = `008001001000`, `number`/`series` —
+  последние шесть и первые четыре цифры поля «Серия и номер», `snils` пуст —
+  СНИЛС в деле не хранится), `build_file_name()` (ФИО через
+  `case_folder.clean_name()`), `create_xml_file()` (запись CRLF в UTF-8,
+  `XmlError` — папка не задана или её нет). Пол (`sex`) выводит
+  `detect_sex()` по отчеству, затем по имени: отдельного поля «пол» в деле
+  нет. Итог — `?xml_created=<путь>` (зелёная строка) или `?xml_error=…`
+  (предупреждение); пока `case_folder` пуст, кнопка в шаблоне неактивна
+  (`disabled`).
+
+Состояние заявки на регистрацию дела в ЕИС (`draft_state`, миграция
+`0005_case_draft_state`) — текст колонки `DraftState` базы нотариуса
+(«Заявка на регистрацию дела создана», «Заявка передана в ЕИС», «Ошибка при
+регистрации дела»). В карточке это поле не выводится: оно остаётся служебным
+для импорта; повторный экспорт того же года обновляет значение
+(`ImportResult.updated`, на странице экспорта — «Обновлена папка
+наследственного дела: N»), пустое значение записанное не затирает.
 
 Кнопка «Импорт» стоит в шапке реестра рядом с «Добавить дело»
 (`.registry-actions` в `cases/list.html`) и ведёт на `/cases/export`.

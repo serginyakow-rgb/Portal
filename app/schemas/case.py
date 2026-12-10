@@ -21,6 +21,9 @@ MAX_NAME_PART = 100
 MAX_DEATH_ACT_NUMBER = 50
 MAX_DOCUMENT_NAME = 200
 MAX_DOCUMENT_NUMBER = 50
+MAX_DRAFT_STATE = 200
+# Полный путь к папке наследственного дела (String(500) в модели)
+MAX_CASE_FOLDER = 500
 
 # Пределы пагинации: защита от запроса всей таблицы одним запросом
 DEFAULT_LIMIT = 50
@@ -83,6 +86,8 @@ class CaseCreate(BaseModel):
     document_issue_date: date | None = None
     deceased_last_address: str | None = None
     note: str | None = None
+    draft_state: str | None = None
+    case_folder: str | None = None
     opened_flag: bool = True
     is_transferred: bool = False
 
@@ -121,6 +126,18 @@ class CaseCreate(BaseModel):
     def validate_document_number(cls, value: str | None) -> str | None:
         """Номер документа необязателен."""
         return _clean_optional_text(value, "Номер документа", MAX_DOCUMENT_NUMBER)
+
+    @field_validator("draft_state")
+    @classmethod
+    def validate_draft_state(cls, value: str | None) -> str | None:
+        """Папка наследственного дела необязательна: пустая строка — NULL."""
+        return _clean_optional_text(value, "Папка дела", MAX_DRAFT_STATE)
+
+    @field_validator("case_folder")
+    @classmethod
+    def validate_case_folder(cls, value: str | None) -> str | None:
+        """Путь к папке дела необязателен: пустая строка — NULL."""
+        return _clean_optional_text(value, "Путь к папке дела", MAX_CASE_FOLDER)
 
     @field_validator(
         "deceased_birth_place",
@@ -174,6 +191,8 @@ class CaseUpdate(BaseModel):
     document_issue_date: date | None = None
     deceased_last_address: str | None = None
     note: str | None = None
+    draft_state: str | None = None
+    case_folder: str | None = None
     opened_flag: bool | None = None
     is_transferred: bool | None = None
 
@@ -212,6 +231,18 @@ class CaseUpdate(BaseModel):
     def validate_document_number(cls, value: str | None) -> str | None:
         """Переданная пустая строка очищает номер документа."""
         return _clean_optional_text(value, "Номер документа", MAX_DOCUMENT_NUMBER)
+
+    @field_validator("draft_state")
+    @classmethod
+    def validate_draft_state(cls, value: str | None) -> str | None:
+        """Переданная пустая строка очищает папку наследственного дела."""
+        return _clean_optional_text(value, "Папка дела", MAX_DRAFT_STATE)
+
+    @field_validator("case_folder")
+    @classmethod
+    def validate_case_folder(cls, value: str | None) -> str | None:
+        """Переданная пустая строка очищает путь к папке дела."""
+        return _clean_optional_text(value, "Путь к папке дела", MAX_CASE_FOLDER)
 
     @field_validator(
         "deceased_birth_place",
@@ -280,6 +311,8 @@ class CaseRead(BaseModel):
     document_issue_date: date | None = None
     deceased_last_address: str | None = None
     note: str | None = None
+    draft_state: str | None = None
+    case_folder: str | None = None
     opened_flag: bool
     is_transferred: bool
     created_at: datetime

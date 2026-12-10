@@ -74,6 +74,10 @@
   {{ status_warn("За " ~ read_result.year ~ " год дел в файле не найдено.") }}
   {% endif %}
 
+  {% if result.updated %}
+  {{ status_done("Обновлена папка наследственного дела: " ~ result.updated) }}
+  {% endif %}
+
   {% if result.skipped_conflict %}
   {{ status_warn("Пропущено дел с занятым номером (в реестре другой наследодатель): " ~ result.skipped_conflict) }}
   {% endif %}
@@ -116,6 +120,10 @@
         <tr>
           <td>Уже были скопированы</td>
           <td>{{ result.skipped_copied }}</td>
+        </tr>
+        <tr>
+          <td>Обновлена папка наследственного дела</td>
+          <td>{{ result.updated }}</td>
         </tr>
       </tbody>
     </table>

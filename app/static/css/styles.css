@@ -643,6 +643,14 @@ a.card { color: inherit; text-decoration: none; }
 /* Кнопка-иконка без подписи (шестерёнка в шапке «Задач»): отступы по бокам
    уже, а высота — как у соседних кнопок строки */
 .btn--icon { padding: 10px 11px; min-height: 41px; justify-content: center; }
+/* Неактивная кнопка: действие пока недоступно (например, «Создать» XML для
+   Росреестра, пока нет папки дела) — цвет при наведении не меняется */
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn--primary:disabled:hover {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #FFFFFF;
+}
 
 /* Кнопка «Корзина» в шапке «Задач» — приёмник перетаскивания карточек: пока
    карточку держат над кнопкой, вокруг неё золотая рамка. Класс is-over тот же,
@@ -689,6 +697,14 @@ a.card { color: inherit; text-decoration: none; }
 /* Многострочное поле (описание карточки): высоту задаёт атрибут rows,
    растягивается только вниз, иначе «поехала» бы ширина двух колонок окна */
 .field textarea { line-height: 1.4; resize: vertical; }
+/* Поле со значением, выбранным вне браузера (папка из окна Windows): путь
+   приходит из окна целиком, поэтому поле только для чтения — приглушённый
+   фон и обычный курсор показывают, что печатать в нём нечего */
+.field input[readonly] {
+  background: var(--bg);
+  color: var(--muted);
+  cursor: default;
+}
 
 /* Срок карточки раздела «Задачи»: поле шириной с кнопку «Добавить карточку»
    (общая переменная --task-action-width), а справа от него — блок «Добавить
@@ -1602,4 +1618,299 @@ dialog:not([open]) { display: none; }
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+/* ==========================================================================
+   Карточка наследственного дела (/cases/{id}) и форма дела
+   Вкладки «Подробно» / «Запросы», группы полей в рамках (как в настольной
+   форме Access) и строки «подпись слева — значение справа». Значения в
+   карточке — те же <input>/<textarea>, что и в форме, но disabled: разметка
+   совпадает с формой правки, а браузерную серую заливку disabled заменяем
+   спокойным фоном (приём уже применён в .modal--view — см. «Задачи»).
+   ========================================================================== */
+
+/* Шапка карточки: длинный заголовок «Дело № … ФИО» переносится на новую
+   строку, не выдавливая кнопки действий за край панели */
+.panel--case > .panel__head {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.panel--case > .panel__head .panel__title { flex: 1 1 320px; min-width: 0; }
+
+/* Вкладки дела: ссылки, а не кнопки, — состояние хранится в адресе
+   (?tab=requests), поэтому вкладку можно переслать и открыть без скриптов */
+.case-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.case-tabs__item {
+  padding: 8px 18px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: color .2s ease, background-color .2s ease, border-color .2s ease;
+}
+.case-tabs__item:hover { color: var(--navy); border-color: var(--navy); }
+/* Активная вкладка: светлая заливка и усиленная жирность (600 → 700, размер
+   не меняется, поэтому кнопка не «прыгает» по высоте) */
+.case-tabs__item.is-active {
+  background: var(--surface);
+  border-color: var(--navy);
+  color: var(--navy);
+  font-weight: 700;
+}
+
+/* Группа полей: рамка вокруг блока и его заголовок внутри рамки.
+   --case-label-w — общая ширина колонки подписи: одна и та же у всех полей,
+   поэтому значения во всех строках начинаются с одного места по вертикали */
+.case-card {
+  --case-label-w: 168px;
+  margin-bottom: 14px;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.case-card:last-of-type { margin-bottom: 0; }
+.case-card__title {
+  margin-bottom: 12px;
+  color: var(--navy);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .2px;
+}
+
+/* Сетка группы: 12 колонок, поле занимает 6 (полстроки) по умолчанию.
+   Колонка подписи — фиксированной ширины (--case-label-w), иначе значения
+   начинались бы с разного места: «ФИО наследодателя», «Место рождения»,
+   «Адрес наследодателя», «Дата смерти» и «Наименование ЗАГС» должны стоять
+   на одной вертикали слева. minmax(0, …) — чтобы на тесном экране подпись
+   сжималась и переносилась, а поле не вылезало за рамку */
+.case-card__body {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 10px 18px;
+}
+.case-field {
+  display: grid;
+  grid-template-columns: minmax(0, var(--case-label-w)) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  grid-column: span 6;
+  min-width: 0;
+}
+.case-field--4 { grid-column: span 4; }
+.case-field--3 { grid-column: span 3; }
+.case-field--8 { grid-column: span 8; }
+.case-field--12 { grid-column: span 12; }
+
+/* Короткие значения фиксированной длины: дата (ДД.ММ.ГГГГ), номер записи
+   акта о смерти, серия и номер документа, номер дела. Второй столбец —
+   max-content: поле ввода получает ширину «под данные», а не тянется на всю
+   колонку. Ставятся такие поля в .case-row (ниже), чтобы шли подряд с
+   обычным зазором, а не занимали по трети строки */
+.case-field--date,
+.case-field--act,
+.case-field--doc,
+.case-field--num {
+  grid-template-columns: minmax(0, var(--case-label-w)) max-content;
+}
+.case-field.case-field--date > input { width: 118px; }          /* 10 знаков: 01.01.2026 */
+.case-field.case-field--date > input[type="date"] { width: 144px; }  /* плюс стрелка календаря */
+.case-field.case-field--act > input { width: 222px; }           /* номер акта: 148px + 50%, в прежнюю ширину не влезал */
+.case-field.case-field--doc > input { width: 152px; }           /* «4015 123456» */
+/* «№ дела» — та же ширина, что у «Серии и номера»: номера бывают не короче
+   («31/2026-П», «08/2025-К») */
+.case-field.case-field--num > input { width: 152px; }
+/* «от» перед датой записи акта: подпись по содержимому, без общей колонки */
+.case-field--slim { grid-template-columns: max-content max-content; }
+/* Поле без подписи: значение на всю ширину (у примечания подпись уже в
+   заголовке группы, дублировать её незачем) */
+.case-field--wide { grid-template-columns: minmax(0, 1fr); }
+
+/* Строка «Папка наследственного дела»: подпись, путь и кнопка в одну линию.
+   Форма занимает половину карточки (6 из 12 колонок) — полного остатка строки
+   для пути «E:\01-19 РОСРЕЕСТР\НД 2026-171 Дегтярев В.О» не нужно, а кнопка
+   стоит сразу справа от поля, а не под ним. Специфичность выше, чем у
+   .case-field и .case-field--12: иначе раскладку решает порядок правил в
+   файле и кнопка уезжает в третью (неявную) строку сетки */
+.case-card__body .case-field--folder {
+  grid-column: span 6;
+  grid-template-columns: minmax(0, var(--case-label-w)) minmax(0, 1fr) max-content;
+}
+
+/* Несколько коротких полей в одной строке. В .case-card__body сетка из 12
+   колонок: поле с коротким значением занимало бы целую треть строки —
+   значение кончалось, а до следующей подписи оставалось пустое место.
+   Здесь поля идут потоком и получают ширину «подпись + значение», а зазор
+   между ними — те же 18px, что у сетки группы (как между полем «ФИО
+   наследодателя» и подписью «Дата рождения»).
+   --grow — длинное значение («Кем выдан»): тянется на остаток строки */
+.case-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 10px 18px;
+  grid-column: span 12;
+}
+.case-row > .case-field { flex: 0 0 auto; grid-column: auto; }
+.case-row > .case-field--grow {
+  flex: 1 1 300px;
+  min-width: 300px;
+  grid-template-columns: minmax(0, var(--case-label-w)) minmax(0, 1fr);
+}
+/* «Состояние» — тоже поле строки коротких реквизитов: подпись в общей
+   колонке, значение по содержимому (бейджи), а не растянутое на всю строку */
+.case-row > .case-field--status {
+  flex: 0 0 auto;
+  grid-template-columns: minmax(0, var(--case-label-w)) max-content;
+}
+/* Подпись в две строки («Адрес наследодателя») — по центру блока значения */
+.case-field__label {
+  color: var(--navy);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .4px;
+  line-height: 1.3;
+}
+/* Значение: рамка и фон как у поля формы, но текст читается как в карточке.
+   Кегль крупнее, чем у подписи: значение — главное в строке */
+.case-field input,
+.case-field textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 15px;
+}
+.case-field textarea { line-height: 1.4; resize: none; }
+.case-field input:disabled,
+.case-field textarea:disabled {
+  background: var(--bg);
+  border-color: var(--divider);
+  color: var(--text);
+  opacity: 1;
+  -webkit-text-fill-color: var(--text);  /* Safari: без этого текст бледнеет */
+  cursor: default;
+}
+/* Статусы в группе «Наследственное дело»: подпись слева, метки — в строку */
+.case-field--status { align-items: start; }
+.case-field__statuses { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* ФИО в форме: три поля (фамилия, имя, отчество) под общей подписью,
+   в карточке то же ФИО показано одним полем — как в настольной форме */
+.case-field__inputs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Чекбоксы в форме внутри .case-field: правила .field .checklist__item здесь
+   не действуют (обёртка другая), поэтому повторяем их — иначе чекбокс
+   растягивался бы на всю ширину, а подпись выглядела бы заголовком */
+.case-field .checklist__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--text);
+  cursor: pointer;
+}
+.case-field .checklist__item input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  accent-color: var(--navy);
+  cursor: pointer;
+}
+
+/* Служебная строка под карточкой: когда запись создана */
+.case-created { margin-top: 14px; font-size: 12.5px; color: var(--muted); }
+
+/* Заглушка пустой вкладки («Запросы»): та же рамка, что у групп */
+.case-empty {
+  padding: 22px 16px;
+  border: 1px dashed var(--divider);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+/* Подсказка под папкой дела: какое имя будет создано и в какой папке */
+.case-folder__hint {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+/* Строка «Данные наследодателя в XML формате для запросов в Росреестр»:
+   надпись слева, кнопка «Создать» справа от неё — как у строки папки дела.
+   Тонкая линия сверху отделяет второе действие вкладки от первого */
+.case-xml {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+.case-xml__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+/* Средний экран: три коротких поля в строке уже теснятся — по два в ряд */
+@media (max-width: 1180px) {
+  .case-field--4,
+  .case-field--3 { grid-column: span 6; }
+}
+
+/* Узкий экран: поля становятся в одну колонку, подпись — над значением */
+@media (max-width: 900px) {
+  .case-field,
+  .case-field--4,
+  .case-field--3,
+  .case-field--8 { grid-column: span 12; }
+  .case-field,
+  .case-field--date,
+  .case-field--act,
+  .case-field--doc,
+  .case-field--num,
+  .case-field--slim,
+  .case-row > .case-field--grow,
+  .case-row > .case-field--status { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  /* Исключение — строка папки дела: кнопка остаётся справа от поля и на
+     узком экране (требование карточки), подпись занимает по содержимому,
+     а поле забирает остаток строки */
+  .case-card__body .case-field--folder {
+    grid-column: span 12;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+  }
+  /* Строка коротких полей тоже идёт в столбик: на узком экране им тесно */
+  .case-row,
+  .case-row > .case-field { flex: 0 0 auto; }
+  .case-row > .case-field--grow { min-width: 0; }
+  .case-row { flex-direction: column; align-items: stretch; }
+  .case-field__inputs { grid-template-columns: minmax(0, 1fr); }
 }

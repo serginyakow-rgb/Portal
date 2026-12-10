@@ -10,6 +10,10 @@
   запасной источник: используется, если файл по пути недоступен (отключилась
   сетевая папка, портал перенесли на другой компьютер, файл удалили).
 
+Рядом (``settings.json``) хранится **папка по умолчанию** — каталог, который
+окно выбора папки открывает первым: нотариус указывает его один раз кнопкой
+«Выбрать папку» в разделе настроек, полный путь сохраняется целиком.
+
 Оба файла лежат в ``config/inheritance_cases`` и исключены из git: в них данные
 наследственных дел. Разбор содержимого — ``reader.py``: кнопка «Импорт» в
 реестре наследственных дел переносит дела выбранного года в портал.
@@ -32,6 +36,8 @@ EXPORT_FILE_NAME = "cases.mdb"
 META_FILE_NAME = "cases.json"
 # Настройка источника: полный путь к файлу базы на компьютере портала
 SETTINGS_FILE_NAME = "settings.json"
+# Ключ настройки в settings.json: полный путь к папке по умолчанию
+DEFAULT_DIRECTORY_KEY = "default_directory"
 
 # Предел размера: база Access наследственных дел занимает единицы мегабайт
 MAX_EXPORT_SIZE = 64 * 1024 * 1024
@@ -78,6 +84,8 @@ class InheritanceExportStatus:
     source_error: str | None = None
     # Отстала ли копия от файла по пути: True/False, None — сравнивать нечем
     copy_stale: bool | None = None
+    # Полный путь к папке по умолчанию (её открывает окно выбора папки)
+    default_directory: str | None = None
 
 
 @dataclass(frozen=True)
@@ -180,6 +188,48 @@ def get_source_path() -> str | None:
     return text or None
 
 
+def get_default_directory() -> str | None:
+    """Сохранённая папка по умолчанию; None — нотариус её не выбирал."""
+    value = _read_settings().get(DEFAULT_DIRECTORY_KEY)
+    text = value.strip() if isinstance(value, str) else ""
+    return text or None
+
+
+def remember_default_directory(directory: Path) -> str | None:
+    """Сохраняет папку, выбранную в стандартном окне Windows.
+
+    Путь пишется целиком (``str(path)``): раздел настроек показывает его
+    в поле «Выбор папки», а окно выбора открывает эту папку первой.
+    Возвращает текст ошибки или ``None``.
+    """
+    if not directory.is_dir():
+        return f"Папка не найдена: {directory}"
+
+    data = _read_settings()
+    data[DEFAULT_DIRECTORY_KEY] = str(directory)
+    try:
+        _write_settings(data)
+    except OSError:
+        logger.exception("Не удалось сохранить папку по умолчанию")
+        return "Не удалось сохранить настройку: проверьте права на папку портала"
+    return None
+
+
+def delete_default_directory() -> None:
+    """Забывает папку по умолчанию; путь к базе и резервная копия остаются."""
+    data = _read_settings()
+    data.pop(DEFAULT_DIRECTORY_KEY, None)
+    try:
+        if data:
+            _write_settings(data)
+        else:
+            _settings_path().unlink(missing_ok=True)
+    except OSError:
+        logger.warning(
+            "Не удалось удалить папку по умолчанию: %s", _settings_path()
+        )
+
+
 def _source_state() -> tuple[Path | None, os.stat_result | None, str | None]:
     """Путь из настройки и его текущее состояние: путь, stat, причина недоступности.
 
@@ -241,7 +291,9 @@ def get_status() -> InheritanceExportStatus:
             )
 
     source_path, source_stat, source_error = _source_state()
-    rows = _read_settings().get("rows")
+    settings = _read_settings()
+    rows = settings.get("rows")
+    directory = settings.get(DEFAULT_DIRECTORY_KEY)
     copy_stale = (
         _copy_is_stale(meta, source_stat)
         if source_stat is not None and copy_exists
@@ -261,6 +313,11 @@ def get_status() -> InheritanceExportStatus:
         source_in_use=_source_is_open(source_path) if source_path is not None else False,
         source_error=source_error,
         copy_stale=copy_stale,
+        default_directory=(
+            directory.strip()
+            if isinstance(directory, str) and directory.strip()
+            else None
+        ),
     )
 
 

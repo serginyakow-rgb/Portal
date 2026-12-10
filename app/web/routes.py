@@ -14,7 +14,7 @@ POST, поэтому правка и удаление — POST-маршруты 
 import math
 from datetime import datetime
 from typing import Annotated, Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Form, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -28,7 +28,19 @@ from app.core.errors import (
     CaseNumberDuplicate,
     CaseValidationError,
 )
+from app.core.case_folder import (
+    FolderError,
+    build_folder_name,
+    create_folder,
+    open_folder,
+)
 from app.core.database import get_db
+from app.core.rosreestr_xml import (
+    XmlError,
+    build_file_name,
+    build_xml,
+    create_xml_file,
+)
 from app.core.templating import render
 from app.models.case import Case
 from app.modules.auth.dependencies import CurrentUser
@@ -87,7 +99,7 @@ FORM_FIELDS: tuple[str, ...] = (
 # Подписи полей: сообщение проверки начинается с подписи поля
 FIELD_LABELS: dict[str, str] = {
     "case_number": "Номер дела",
-    "case_start_date": "Дата начала",
+    "case_start_date": "Дата открытия",
     "case_end_date": "Дата окончания",
     "deceased_last_name": "Фамилия",
     "deceased_first_name": "Имя",
@@ -95,16 +107,16 @@ FIELD_LABELS: dict[str, str] = {
     "deceased_birth_date": "Дата рождения",
     "deceased_birth_place": "Место рождения",
     "deceased_death_date": "Дата смерти",
-    "death_act_number": "Номер акта о смерти",
-    "death_act_date": "Дата акта о смерти",
-    "death_act_authority": "Орган, выдавший акт",
-    "deceased_last_address": "Последний адрес",
-    "document_name": "Документ",
-    "document_number": "Номер документа",
+    "death_act_number": "Запись акта о смерти №",
+    "death_act_date": "Дата записи акта",
+    "death_act_authority": "Наименование ЗАГС",
+    "deceased_last_address": "Адрес наследодателя",
+    "document_name": "Тип документа",
+    "document_number": "Серия и номер",
     "document_issued_by": "Кем выдан",
     "document_issue_date": "Дата выдачи",
     "note": "Примечание",
-    "opened_flag": "Статус дела",
+    "opened_flag": "Состояние дела",
     "is_transferred": "Передача дела",
 }
 
@@ -549,25 +561,161 @@ async def cases_export_run(
 
 @router.get("/cases/{case_id:int}", response_class=HTMLResponse)
 async def cases_detail(
-    request: Request, db: DbSession, user: CurrentUser, case_id: int
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    case_id: int,
+    tab: Annotated[str, Query()] = "details",
+    folder_created: Annotated[int, Query()] = 0,
+    folder_opened: Annotated[int, Query()] = 0,
+    folder_error: Annotated[str | None, Query()] = None,
+    xml_created: Annotated[str | None, Query()] = None,
+    xml_error: Annotated[str | None, Query()] = None,
 ) -> HTMLResponse:
     """Карточка дела; неизвестный id — страница 404.
 
     ``:int`` в пути — не украшение: без конвертера любой сегмент (скажем,
     ``/cases/abc``) доходил бы до валидации и давал 422 «case_id», а не 404.
     Числовой конвертер отбрасывает такие адреса до проверки параметров.
+
+    Вкладка приходит в адресе (``?tab=requests``), а не хранится в сессии:
+    ссылку на «Запросы» можно переслать и открыть без скриптов. Неизвестное
+    значение (опечатка в ссылке) показывает «Подробно» — карточка не должна
+    выглядеть пустой из-за лишнего параметра.
+
+    ``folder_*`` — итог кнопки «Создать»/«Открыть» папки дела: маршруты папки
+    отвечают редиректом (PRG), а сообщение приходит в адресе — как статусы
+    раздела настроек. Имя будущей папки и каталог из настроек нужны подсказке
+    под полем, поэтому считаются здесь, а не в шаблоне.
+
+    ``xml_created``/``xml_error`` — итог кнопки «Создать» в строке «Данные
+    наследодателя в XML формате для запросов в Росреестр»: полный путь
+    созданного файла или причина, по которой файл не записан.
     """
     try:
         case = await case_service.get_case(db, case_id)
     except CaseNotFound:
         return _render_not_found(request, user)
+    tab_name = "requests" if tab == "requests" else "details"
+    folder_name = folder_name_error = None
+    if tab_name == "requests":
+        try:
+            folder_name = build_folder_name(
+                case.case_number,
+                case.deceased_last_name,
+                case.deceased_first_name,
+                case.deceased_middle_name,
+            )
+        except FolderError as exc:
+            folder_name_error = str(exc)
     return render(
         request,
         "cases/detail.html",
         user=user,
         active_menu=MENU_PROBATE_CASES,
         case=case,
+        tab=tab_name,
+        folder_name=folder_name,
+        folder_name_error=folder_name_error,
+        folder_base=inheritance_export.get_default_directory(),
+        folder_created=bool(folder_created),
+        folder_opened=bool(folder_opened),
+        folder_error=folder_error,
+        xml_created=xml_created,
+        xml_error=xml_error,
     )
+
+
+@router.post("/cases/{case_id:int}/folder", response_class=HTMLResponse)
+async def cases_create_folder(
+    db: DbSession, user: CurrentUser, case_id: int
+) -> RedirectResponse:
+    """Создаёт папку дела на компьютере портала и запоминает полный путь.
+
+    Папка строится в каталоге из настроек («Наследственные дела» →
+    «Выбор папки») по правилу «НД год-номер Фамилия И.О.»; путь записывается
+    в ``case_folder``. Диск — серверный: браузер папку создать не может.
+    Итог — редирект на вкладку «Запросы» с сообщением или причиной ошибки.
+    """
+    try:
+        case = await case_service.get_case(db, case_id)
+    except CaseNotFound:
+        return RedirectResponse("/cases/", status_code=status.HTTP_303_SEE_OTHER)
+
+    try:
+        name = build_folder_name(
+            case.case_number,
+            case.deceased_last_name,
+            case.deceased_first_name,
+            case.deceased_middle_name,
+        )
+        # mkdir блокирует поток: файловая операция уходит в threadpool
+        created = await run_in_threadpool(
+            create_folder, inheritance_export.get_default_directory(), name
+        )
+        await case_service.set_case_folder(db, case.id, str(created))
+    except (FolderError, CaseValidationError) as exc:
+        return _case_folder_redirect(case.id, f"folder_error={quote(str(exc))}")
+    return _case_folder_redirect(case.id, "folder_created=1")
+
+
+@router.post("/cases/{case_id:int}/folder/open", response_class=HTMLResponse)
+async def cases_open_folder(
+    db: DbSession, user: CurrentUser, case_id: int
+) -> RedirectResponse:
+    """Открывает папку дела в проводнике компьютера портала.
+
+    Проводник открывает серверная часть (``os.startfile``): браузер чужой
+    проводник открыть не может. Папку, которую убрали или переместили,
+    карточка покажет предупреждением, а не ошибкой 500.
+    """
+    try:
+        case = await case_service.get_case(db, case_id)
+    except CaseNotFound:
+        return RedirectResponse("/cases/", status_code=status.HTTP_303_SEE_OTHER)
+    try:
+        await run_in_threadpool(open_folder, case.case_folder)
+    except FolderError as exc:
+        return _case_folder_redirect(case.id, f"folder_error={quote(str(exc))}")
+    return _case_folder_redirect(case.id, "folder_opened=1")
+
+
+@router.post("/cases/{case_id:int}/rosreestr-xml", response_class=HTMLResponse)
+async def cases_create_rosreestr_xml(
+    db: DbSession, user: CurrentUser, case_id: int
+) -> RedirectResponse:
+    """Пишет XML наследодателя для запросов в Росреестр в папку дела.
+
+    Файл называется «Фамилия Имя Отчество.xml» и повторяет образец
+    «образец.xml»: значения тегов берутся из карточки дела,
+    пол выводится из ФИО, страна и тип документа — постоянные. Пишет файл
+    серверная часть: браузер не может положить файл на диск компьютера
+    портала. Итог — редирект на вкладку «Запросы» с путём созданного файла
+    или причиной, по которой файл не записан.
+    """
+    try:
+        case = await case_service.get_case(db, case_id)
+    except CaseNotFound:
+        return RedirectResponse("/cases/", status_code=status.HTTP_303_SEE_OTHER)
+    try:
+        file_name = build_file_name(case)
+        xml_text = build_xml(case)
+        # Запись файла блокирует поток: файловая операция уходит в threadpool
+        created = await run_in_threadpool(
+            create_xml_file, case.case_folder, file_name, xml_text
+        )
+    except XmlError as exc:
+        return _case_folder_redirect(case.id, f"xml_error={quote(str(exc))}")
+    return _case_folder_redirect(case.id, f"xml_created={quote(str(created))}")
+
+
+def _case_folder_redirect(case_id: int, query: str) -> RedirectResponse:
+    """Возвращает на вкладку «Запросы» с итогом действия с папкой или XML."""
+    return RedirectResponse(
+        f"/cases/{case_id}?tab=requests&{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
 
 
 @router.get("/cases/{case_id:int}/edit", response_class=HTMLResponse)

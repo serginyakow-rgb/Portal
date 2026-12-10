@@ -40,6 +40,7 @@ def row(**overrides: Any) -> dict[str, Any]:
         "Deleted": False,
         "Testator": None,
         "AddTestatorInfo": None,
+        "DraftState": None,
     }
     data.update(overrides)
     return data
@@ -129,6 +130,27 @@ def test_reads_testator_xml() -> None:
     assert case.death_act_date == date(2026, 1, 10)
     assert case.death_act_authority == "Отдел ЗАГС"
     assert case.deceased_last_address == "ул. Мира, 1"
+
+
+def test_reads_case_folder() -> None:
+    """Папка наследственного дела — текст колонки DraftState.
+
+    Значение приходит из базы в windows-1251 и восстанавливается так же, как
+    ФИО: у дел, где заявка в ЕИС не заводилась, колонка пустая.
+    """
+    result = reader.build_cases(
+        make_table(
+            row(
+                DraftState=as_parser_reads("Заявка на регистрацию дела создана"),
+            ),
+            row(CaseNumber="13/2026"),
+        ),
+        year=2026,
+    )
+
+    filled, empty = result.cases
+    assert filled.draft_state == "Заявка на регистрацию дела создана"
+    assert empty.draft_state is None
 
 
 def document(code: str, **fields: str) -> str:
@@ -903,6 +925,66 @@ async def test_export_saves_testator_document(
     assert "8004 267556" in card.text
     assert "УВД г. Салавата Респ. Башкортостан" in card.text
     assert "18.04.2003" in card.text
+
+
+async def test_export_saves_draft_state(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Состояние заявки в ЕИС доходит из базы Access до строки реестра.
+
+    Колонка DraftState → ``draft_state`` в API. В карточке это служебное поле
+    не показывается — ни на вкладке «Подробно», ни на «Запросы»: там строка
+    «Папка наследственного дела» (``case_folder``), другое сведение.
+    """
+    use_export_file(monkeypatch, row(DraftState="Заявка на регистрацию дела создана"))
+
+    exported = await client.post(EXPORT_URL, data={"year": "2026"})
+    assert "Добавлено дел: 1" in exported.text
+
+    registry = (await client.get(API)).json()
+    case_id = registry["items"][0]["id"]
+    body = (await client.get(f"{API}/{case_id}")).json()
+    assert body["draft_state"] == "Заявка на регистрацию дела создана"
+
+    requests_tab = await client.get(f"/cases/{case_id}?tab=requests")
+    assert requests_tab.status_code == 200
+    assert "Папка наследственного дела" in requests_tab.text
+    assert "Заявка на регистрацию дела создана" not in requests_tab.text
+
+    details_tab = await client.get(f"/cases/{case_id}")
+    assert "Заявка на регистрацию дела создана" not in details_tab.text
+
+
+async def test_export_updates_draft_state(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Повторный экспорт обновляет состояние заявки уже скопированного дела.
+
+    Состояние заявки в ЕИС меняется («создана» → «передана в ЕИС»): дело не
+    дублируется, а пустое значение из файла записанное не стирает.
+    """
+    use_export_file(monkeypatch, row(DraftState="Заявка на регистрацию дела создана"))
+    first = await client.post(EXPORT_URL, data={"year": "2026"})
+    assert "Добавлено дел: 1" in first.text
+
+    use_export_file(monkeypatch, row(DraftState="Заявка передана в ЕИС"))
+    second = await client.post(EXPORT_URL, data={"year": "2026"})
+    assert "Добавлено дел: 0" in second.text
+    assert "уже были скопированы: 1" in second.text
+    assert "Обновлена папка наследственного дела: 1" in second.text
+
+    registry = (await client.get(API)).json()
+    assert registry["total"] == 1
+    case_id = registry["items"][0]["id"]
+    body = (await client.get(f"{API}/{case_id}")).json()
+    assert body["draft_state"] == "Заявка передана в ЕИС"
+
+    # В файле состояние пустое: уже записанное значение остаётся
+    use_export_file(monkeypatch, row())
+    third = await client.post(EXPORT_URL, data={"year": "2026"})
+    assert "Обновлена папка наследственного дела: " not in third.text
+    body = (await client.get(f"{API}/{case_id}")).json()
+    assert body["draft_state"] == "Заявка передана в ЕИС"
 
 
 async def test_export_skips_already_copied_cases(

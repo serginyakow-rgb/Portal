@@ -180,27 +180,21 @@ async def count_cases(db: AsyncSession, **filters: Any) -> int:
     return int((await db.scalar(stmt)) or 0)
 
 
-async def list_case_identities(
+async def list_cases_by_numbers(
     db: AsyncSession, case_numbers: list[str]
-) -> list[tuple[str, str, str, str | None]]:
-    """Номер и ФИО наследодателя существующих дел с указанными номерами.
+) -> list[Case]:
+    """Существующие дела с указанными номерами — целиком, для экспорта.
 
     Нужно экспорту из базы Access: по этой выборке видно, какие дела уже
-    скопированы в портал и какие номера заняты другими делами. Сравнение
-    и нормализацию ФИО делает сервис — здесь только чтение.
+    скопированы в портал, какие номера заняты другими делами и у каких дел
+    пора обновить папку наследственного дела (значение ``draft_state``).
+    Сравнение и нормализацию ФИО, а также решение об обновлении делает
+    сервис — здесь только чтение.
     """
     if not case_numbers:
         return []
-    stmt = select(
-        Case.case_number,
-        Case.deceased_last_name,
-        Case.deceased_first_name,
-        Case.deceased_middle_name,
-    ).where(Case.case_number.in_(case_numbers))
-    return [
-        (row[0], row[1], row[2], row[3])
-        for row in (await db.execute(stmt)).all()
-    ]
+    stmt = select(Case).where(Case.case_number.in_(case_numbers))
+    return list((await db.scalars(stmt)).all())
 
 
 async def add_case(db: AsyncSession, values: dict[str, Any]) -> Case:

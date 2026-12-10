@@ -3,6 +3,8 @@
 Доступ к разделу открыт только нотариусу (роль ``admin``): сотрудникам
 пункт меню не показывается, а прямой запрос адреса завершается отказом.
 """
+import logging
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
@@ -12,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from app.core import folder_dialog
 from app.core.database import get_db
 from app.core.templating import render
 from app.modules.auth.dependencies import require_role
@@ -50,6 +53,8 @@ from app.modules.settings.service import (
 
 router = APIRouter(tags=["settings"])
 
+logger = logging.getLogger(__name__)
+
 # Текущий пользователь с ролью нотариуса (администратора портала)
 AdminUser = Annotated[User, Depends(require_role("admin"))]
 
@@ -70,6 +75,10 @@ INHERITANCE_CASES_URL = "/settings/inheritance-cases"
 INHERITANCE_CASES_SOURCE_URL = f"{INHERITANCE_CASES_URL}/source"
 INHERITANCE_CASES_COPY_URL = f"{INHERITANCE_CASES_SOURCE_URL}/copy"
 INHERITANCE_CASES_FORGET_URL = f"{INHERITANCE_CASES_SOURCE_URL}/delete"
+# Адреса действий раздела «Директорий по умолчанию» (выбор папки в окне Windows)
+INHERITANCE_CASES_DIRECTORY_URL = f"{INHERITANCE_CASES_URL}/directory"
+INHERITANCE_CASES_PICK_URL = f"{INHERITANCE_CASES_DIRECTORY_URL}/pick"
+INHERITANCE_CASES_CLEAR_URL = f"{INHERITANCE_CASES_DIRECTORY_URL}/delete"
 
 
 def _render_settings(
@@ -94,6 +103,10 @@ def _render_settings(
     inheritance_deleted: bool = False,
     inheritance_source_saved: bool = False,
     inheritance_source_deleted: bool = False,
+    inheritance_directory_saved: bool = False,
+    inheritance_directory_deleted: bool = False,
+    inheritance_directory_cancelled: bool = False,
+    inheritance_directory_failed: bool = False,
     google_status: google_calendar.GoogleCalendarStatus | None = None,
     google_connect: dict[str, Any] | None = None,
     google_event: dict[str, str] | None = None,
@@ -133,6 +146,10 @@ def _render_settings(
         inheritance_deleted=inheritance_deleted,
         inheritance_source_saved=inheritance_source_saved,
         inheritance_source_deleted=inheritance_source_deleted,
+        inheritance_directory_saved=inheritance_directory_saved,
+        inheritance_directory_deleted=inheritance_directory_deleted,
+        inheritance_directory_cancelled=inheritance_directory_cancelled,
+        inheritance_directory_failed=inheritance_directory_failed,
         google_status=google_status,
         google_url=GOOGLE_CALENDAR_URL,
         google_connect=google_connect,
@@ -601,6 +618,10 @@ async def _render_inheritance_cases_section(
     deleted: bool = False,
     source_saved: bool = False,
     source_deleted: bool = False,
+    directory_saved: bool = False,
+    directory_deleted: bool = False,
+    directory_cancelled: bool = False,
+    directory_failed: bool = False,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """Рендерит раздел «Наследственные дела»: путь к базе и резервная копия.
@@ -619,6 +640,10 @@ async def _render_inheritance_cases_section(
         inheritance_deleted=deleted,
         inheritance_source_saved=source_saved,
         inheritance_source_deleted=source_deleted,
+        inheritance_directory_saved=directory_saved,
+        inheritance_directory_deleted=directory_deleted,
+        inheritance_directory_cancelled=directory_cancelled,
+        inheritance_directory_failed=directory_failed,
         status_code=status_code,
     )
 
@@ -631,6 +656,10 @@ async def settings_inheritance_cases_page(
     deleted: bool = False,
     source_saved: bool = False,
     source_deleted: bool = False,
+    directory_saved: bool = False,
+    directory_deleted: bool = False,
+    directory_cancelled: bool = False,
+    directory_failed: bool = False,
 ) -> HTMLResponse:
     """Раздел «Наследственные дела»: путь к базе Access и резервная копия."""
     return await _render_inheritance_cases_section(
@@ -640,6 +669,10 @@ async def settings_inheritance_cases_page(
         deleted=deleted,
         source_saved=source_saved,
         source_deleted=source_deleted,
+        directory_saved=directory_saved,
+        directory_deleted=directory_deleted,
+        directory_cancelled=directory_cancelled,
+        directory_failed=directory_failed,
     )
 
 
@@ -726,6 +759,76 @@ async def settings_inheritance_cases_forget_source(user: AdminUser) -> RedirectR
     await run_in_threadpool(inheritance_export.delete_source_path)
     return RedirectResponse(
         f"{INHERITANCE_CASES_URL}?source_deleted=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+def _start_directory() -> str | None:
+    """Папка, с которой открывается окно выбора: сохранённая или папка базы.
+
+    Пока папка по умолчанию не выбрана, окно открывается там, где лежит база
+    Access: нотариусу не приходится искать её по диску заново.
+    """
+    directory = inheritance_export.get_default_directory()
+    if directory:
+        return directory
+    source = inheritance_export.get_source_path()
+    return str(Path(source).parent) if source else None
+
+
+@router.post(INHERITANCE_CASES_PICK_URL, response_class=HTMLResponse, response_model=None)
+async def settings_inheritance_cases_pick_directory(
+    request: Request,
+    user: AdminUser,
+) -> HTMLResponse | RedirectResponse:
+    """Сохраняет папку, выбранную в стандартном окне Windows.
+
+    Окно показывает серверная часть — компьютер портала: браузер не отдаёт
+    полный путь выбранной папки. Диалог открывается в пуле потоков, поэтому
+    портал продолжает отвечать остальным сотрудникам. Ответ — редирект (303):
+    обновление страницы не откроет окно повторно.
+    """
+    try:
+        picked = await run_in_threadpool(
+            folder_dialog.pick_folder,
+            description="Папка по умолчанию для наследственных дел",
+            start_dir=_start_directory(),
+        )
+    except folder_dialog.FolderDialogError as exc:
+        logger.warning("Не удалось открыть окно выбора папки: %s", exc)
+        return RedirectResponse(
+            f"{INHERITANCE_CASES_URL}?directory_failed=1",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    if picked is None:
+        return RedirectResponse(
+            f"{INHERITANCE_CASES_URL}?directory_cancelled=1",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    error = await run_in_threadpool(
+        inheritance_export.remember_default_directory, Path(picked)
+    )
+    if error:
+        return await _render_inheritance_cases_section(
+            request,
+            user,
+            error=error,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(
+        f"{INHERITANCE_CASES_URL}?directory_saved=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(INHERITANCE_CASES_CLEAR_URL, response_model=None)
+async def settings_inheritance_cases_clear_directory(user: AdminUser) -> RedirectResponse:
+    """Забывает папку по умолчанию: поле «Выбор папки» снова пустое."""
+    await run_in_threadpool(inheritance_export.delete_default_directory)
+    return RedirectResponse(
+        f"{INHERITANCE_CASES_URL}?directory_deleted=1",
         status_code=status.HTTP_303_SEE_OTHER,
     )
 

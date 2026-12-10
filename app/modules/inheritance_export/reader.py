@@ -5,7 +5,9 @@ Python-библиотека ``access_parser`` — драйвер ODBC на ко�
 не нужен. Дела лежат в таблице ``Inheritance``: номер, дата открытия и
 закрытия, ФИО наследодателя, а дополнительные реквизиты (место рождения,
 акт о смерти, адрес) — в XML-поле ``Testator``. Документ наследодателя
-(наименование, номер, кем и когда выдан) — в XML-поле ``AddTestatorInfo``.
+(наименование, номер, кем и когда выдан) — в XML-поле ``AddTestatorInfo``,
+папка наследственного дела — в колонке ``DraftState`` (состояние заявки
+на регистрацию дела в ЕИС).
 
 Портал принимает не весь файл, а дела, открытые в выбранном году. Строки,
 помеченные в базе удалёнными (``Deleted``), не переносятся, как и строки
@@ -50,6 +52,7 @@ COLUMN_DEATH_DATE = "DeathDate"
 COLUMN_DELETED = "Deleted"
 COLUMN_TESTATOR = "Testator"
 COLUMN_ADD_TESTATOR_INFO = "AddTestatorInfo"
+COLUMN_DRAFT_STATE = "DraftState"
 
 # Без этих колонок таблицу не разобрать: год открытия, номер и ФИО
 REQUIRED_COLUMNS: tuple[str, ...] = (
@@ -360,6 +363,8 @@ def _build_case(
     или оно битое — из одноимённых колонок таблицы. Документ наследодателя
     (вид, номер, кем и когда выдан) — из XML-поля AddTestatorInfo; без этого
     поля или с битым XML дело всё равно переносится, просто без документа.
+    Папка наследственного дела — текст колонки DraftState (состояние заявки
+    на регистрацию дела в ЕИС); у большинства дел она пустая.
     Дело считается открытым, пока в базе не заполнена дата закрытия
     производства.
     """
@@ -396,6 +401,7 @@ def _build_case(
             document_issued_by=document.get("document_issued_by"),
             document_issue_date=document.get("document_issue_date"),
             deceased_last_address=_text(testator.get("Address")),
+            draft_state=_text(_cell(columns, COLUMN_DRAFT_STATE, index)),
             opened_flag=close_date is None,
             is_transferred=False,
         )

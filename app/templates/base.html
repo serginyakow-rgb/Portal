@@ -3,12 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Нотариальная контора</title>
+  {# Заголовок вкладки: страницы со своей сущностью (например, карточка дела)
+     уточняют его через block title #}
+  <title>{% block title %}Нотариальная контора{% endblock %}</title>
   {# Значок вкладки — лого из шапки: app/static/img/favicon.png (64×64 из logo.jpg);
      ?v=1 сбрасывает кэш значка в браузере #}
   <link rel="icon" type="image/png" href="{{ url_for('static', path='img/favicon.png') }}?v=1">
   {# ?v= — версия статики: новый URL заставляет браузер забрать свежие стили #}
-  <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=25">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=33">
 </head>
 <body>
   {% from "_macros.html" import icon_settings, icon_tasks, icon_due_alert, icon_calculator, icon_probate_cases %}

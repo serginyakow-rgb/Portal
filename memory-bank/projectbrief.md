@@ -2,10 +2,14 @@
 
 ## Что это
 
+> Актуально на 11.12.2026. Источник истины — код и `clinerules/`; этот файл —
+> краткое введение, подробности — в `.cline/PROJECT_MAP.md`.
+
 Внутренний портал нотариальной конторы для локальной сети (до 15 сотрудников):
-веб-приложение на FastAPI с серверным рендерингом Jinja2 и SQLite. Клиентского
-фреймворка нет: интерактивность (калькуляторы, поиск, таблицы) — обычный
-JavaScript в `app/static/js/`.
+веб-приложение на FastAPI с серверным рендерингом Jinja2. База данных —
+PostgreSQL 17; файловой базы SQLite в проекте нет с 06.12.2026. Клиентского
+фреймворка нет: интерактивность (калькуляторы, поиск, таблицы, канбан) —
+обычный JavaScript в `app/static/js/`.
 
 Корень проекта — корень рабочего каталога (`Portal/`). Это единственный
 проект в рабочем пространстве.
@@ -18,32 +22,46 @@ JavaScript в `app/static/js/`.
 
 ## Границы
 
-В работе сейчас: вход и пользователи, калькуляторы, база заготовок.
-Заявлены, но ещё не реализованы: лица/карточки, канбан, календарь
-(Google Calendar), интеграции, PostgreSQL вместо SQLite, Alembic-миграции.
+Реализовано: вход и пользователи (`auth`), калькуляторы (`calculators`), база
+заготовок (`templates_db`), задачи-канбан (`tasks`), реестр наследственных дел
+(`cases`, схема `notary_probate`), настройки с резервным копированием
+(`settings`, `backup`), экспорт наследственных дел из Access `.mdb`
+(`inheritance_export`).
+
+Заявлены, но не доведены до конца: календарь Google (`google_calendar` —
+модуль есть, вход не завершён), лица/карточки, внешние интеграции.
 
 ## Стек
 
 - Python 3.11+ (в окружении 3.12), FastAPI 0.115, Uvicorn
-- SQLAlchemy 2.0 async + aiosqlite, SQLite `portal.db` в корне
+- SQLAlchemy 2.0 async + asyncpg, PostgreSQL 17: переносная сборка из
+  `%LOCALAPPDATA%\PortalPostgreSQL` (порт 5433) или установленный сервер
+  (порт 5432), схема `notary_probate` для наследственных дел
+- Alembic 1.14: миграции `0001_initial` … `0006_case_folder` (head),
+  применяются при старте приложения (`upgrade_postgres_schema`)
 - Jinja2 3.1, pydantic 2.10 + pydantic-settings, python-multipart
 - passlib + bcrypt, python-jose (JWT HS256) в httpOnly-cookie `portal_token`
-- Alembic 1.14 — конфиг есть, миграции не используются (таблицы создаёт
-  `Base.metadata.create_all` при старте)
+- `construct` — чтение таблиц `.mdb` Access в `inheritance_export`
 
 ## Запуск
 
 ```powershell
-run.bat                     # venv, зависимости, .env, админ при первом запуске, сервер
+run.bat                     # venv, зависимости, .env, PostgreSQL, админ при первом запуске, сервер
 # либо вручную
 venv\Scripts\Activate.ps1
+scripts\start_pg.bat        # кластер PostgreSQL 17 (миграции применит сам портал при старте)
 uvicorn app.main:app --host 0.0.0.0 --port 8000
-python scripts/create_admin.py --name "Иванов Иван Иванович" --password "..."
+python scripts/create_admin.py --if-empty
 ```
 
 Портал: <http://127.0.0.1:8000/auth/login>. Логин — ФИО сотрудника на русском,
-пароль — bcrypt-хеш. Вход открыт всем авторизованным разделам, «Пользователи» —
+пароль — bcrypt-хеш. Все разделы открыты авторизованным, «Пользователи» —
 только роли `admin` (в интерфейсе «Нотариус»).
+
+Тесты: `venv\Scripts\python.exe -m pytest -q` — 112 тестов (`test_cases.py`,
+`test_inheritance_export.py`, `test_settings.py`). Схема в тестах — из моделей
+(`Base.metadata.create_all`), поэтому расхождение с миграцией тест не поймает:
+перед релизом `python -m alembic check`.
 
 ## Где что искать
 
@@ -52,10 +70,12 @@ python scripts/create_admin.py --name "Иванов Иван Иванович" -
 - `clinerules/02-calculators.md` — правила раздела «Калькуляторы» и эталонный
   код блока (образцы: ДКП обязательная форма — клиентский расчёт, госпошлина —
   серверный).
-- `memory-bank/` — этот справочник: состояние, контекст, наработки.
-- GitHub: <https://github.com/serginyakow-rgb/Portal.git>, ветка `main`
-  (опубликован 17.10.2026; 11 коммитов, последний `78630fd` — «Расчет и
-  сдача»; локальная ветка и `origin/main` совпадают).
-- `README.md` — вход, роли, переменные окружения, скрипт админа.
-  Часть описания (структура, «Раздел») отстаёт от кода — источником истины
-  считать код и `clinerules/`.
+- `.cline/` — актуальные требования, архитектура, карта проекта и риски
+  (`REQUIREMENTS.md`, `ARCHITECTURE.md`, `PROJECT_MAP.md`, `RISKS.md`).
+- `memory-bank/` — этот справочник: состояние, контекст, наработки
+  (историческая хроника, местами отстаёт от кода).
+- `PROJECT_MAP.md` (корень) — подробная карта модулей, файлов и схемы БД.
+- GitHub: <https://github.com/serginyakow-rgb/Portal.git>, ветка `main`.
+- `README.md` — вход, роли, переменные окружения, скрипты, резервное
+  копирование. Часть описания (структура, «Раздел») отстаёт от кода —
+  источником истины считать код и `clinerules/`.

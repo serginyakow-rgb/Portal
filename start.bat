@@ -3,7 +3,7 @@ rem ============================================================
 rem  Портал нотариальной конторы - запуск вне VS Code
 rem  Двойной щелчок по файлу поднимает сервер и открывает браузер.
 rem
-rem  start.bat            - запуск на порту 8000, доступ с других ПК сети
+rem  start.bat            - запуск на порту 8010, доступ с других ПК сети
 rem  start.bat 8010       - запуск на другом порту
 rem  start.bat local      - доступ только с этого ПК
 rem  start.bat 8010 local - другой порт, доступ только с этого ПК
@@ -19,7 +19,7 @@ cd /d "%~dp0"
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "PY=%ROOT%\venv\Scripts\python.exe"
-set "PORT=8000"
+set "PORT=8010"
 set "HOST=0.0.0.0"
 
 if /i "%~1"=="admin" goto :admin

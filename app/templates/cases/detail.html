@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_done, status_warn %}
+{% from "_macros.html" import status_done, status_warn, icon_copy %}
 
 {% block title %}Дело № {{ case.case_number }} — Нотариальная контора{% endblock %}
 
@@ -18,11 +18,6 @@
   <div class="panel__head">
     <h1 class="panel__title">Дело № {{ case.case_number }} {{ fio }}</h1>
     <div class="calc__row">
-      <a class="btn btn--primary" href="/cases/{{ case.id }}/edit">Редактировать</a>
-      <form method="post" action="/cases/{{ case.id }}/delete"
-            data-confirm="Удалить дело № {{ case.case_number }}? Действие необратимо.">
-        <button class="btn btn--ghost btn--danger" type="submit">Удалить</button>
-      </form>
       <a class="btn btn--ghost" href="/cases/">Назад</a>
     </div>
   </div>
@@ -39,6 +34,20 @@
   </nav>
 
   {% if is_requests %}
+  {# Тексты запросов для Росреестра собираются из реквизитов дела: поля
+     только для чтения, текст копирует кнопка справа (js/cases.js).
+     Пустые значения не оставляют лишних запятых и двойных пробелов #}
+  {% set birth_date_text = case.deceased_birth_date.strftime('%d.%m.%Y')
+     if case.deceased_birth_date else '' %}
+  {% set request_person_text = 'Необходимы сведения в отношении следующего лица: '
+     ~ fio
+     ~ (', ' ~ birth_date_text ~ ' года рождения' if birth_date_text else '')
+     ~ (', место рождения: ' ~ case.deceased_birth_place
+        if case.deceased_birth_place else '')
+     ~ '. Сведения запрашиваются для выдачи свидетельства о праве на наследство, '
+     ~ 'наследственное дело № ' ~ case.case_number %}
+  {% set request_case_text = 'Для выдачи свидетельства о праве на наследство, '
+     ~ 'наследственное дело № ' ~ case.case_number %}
   {# Папка наследственного дела: подпись, поле и кнопка — одной строкой.
      Кнопка «Создать» заводит папку в каталоге из настроек («Наследственные
      дела» → «Выбор папки») и записывает полный путь; когда путь записан,
@@ -115,13 +124,39 @@
     </div>
   </div>
 
-  <p class="case-empty">Запросы по делу пока не ведутся.</p>
+  {# Текст запросов для Росреестра: подпись — в колонке подписи, как у строки
+     папки; значения — многострочные поля только для чтения, одинаковой ширины
+     с полем «Папка наследственного дела», длинный текст переносится на
+     следующую строку. Кнопки копирования справа, на «рельсе» шапки
+     (js/cases.js, data-copy-target) #}
+  <div class="case-card">
+    <div class="case-card__body">
+      <div class="case-field case-field--12 case-field--folder case-field--request">
+        <span class="case-field__label">Текст запросов для Росреестра</span>
+        <textarea id="case-request-person" rows="3" readonly spellcheck="false"
+                  aria-label="Текст запроса о лице">{{ request_person_text }}</textarea>
+        <button class="btn btn--primary btn--icon" type="button"
+                data-copy-target="case-request-person"
+                title="Скопировать текст в буфер обмена"
+                aria-label="Скопировать текст запроса о лице">{{ icon_copy() }}</button>
+      </div>
+      <div class="case-field case-field--12 case-field--folder case-field--request case-field--request-single">
+        <span class="case-field__label" aria-hidden="true"></span>
+        <textarea id="case-request-case" rows="1" readonly spellcheck="false"
+                  aria-label="Текст запроса о выдаче свидетельства">{{ request_case_text }}</textarea>
+        <button class="btn btn--primary btn--icon" type="button"
+                data-copy-target="case-request-case"
+                title="Скопировать текст в буфер обмена"
+                aria-label="Скопировать текст запроса о выдаче свидетельства">{{ icon_copy() }}</button>
+      </div>
+    </div>
+  </div>
   {% else %}
 
   <div class="case-card">
     <div class="case-card__title">Наследодатель</div>
     <div class="case-card__body">
-      <div class="case-field case-field--8">
+      <div class="case-field case-field--5">
         <span class="case-field__label">ФИО наследодателя</span>
         <input type="text" value="{{ fio }}" disabled>
       </div>
@@ -129,6 +164,16 @@
         <span class="case-field__label">Дата рождения</span>
         <input type="text" disabled
                value="{{ case.deceased_birth_date.strftime('%d.%m.%Y') if case.deceased_birth_date else '' }}">
+      </div>
+      {# Действия по карточке — в строке с ФИО наследодателя, справа от неё:
+         правка открывает форму, удаление — окно подтверждения (js/cases.js,
+         data-confirm), а не window.confirm() #}
+      <div class="case-card__actions">
+        <a class="btn btn--primary" href="/cases/{{ case.id }}/edit">Редактировать</a>
+        <form method="post" action="/cases/{{ case.id }}/delete"
+              data-confirm="Удалить дело № {{ case.case_number }}? Действие необратимо.">
+          <button class="btn btn--ghost btn--danger" type="submit">Удалить</button>
+        </form>
       </div>
       <div class="case-field case-field--12">
         <span class="case-field__label">Место рождения</span>
@@ -259,5 +304,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/cases.js') }}?v=1"></script>
+<script src="{{ url_for('static', path='js/cases.js') }}?v=4"></script>
 {% endblock %}

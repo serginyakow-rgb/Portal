@@ -26,7 +26,7 @@ SQLAlchemy 2.0 async + PostgreSQL + Jinja2, серверный рендерин�
 | Портал вручную | `venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000` |
 | Из Проводника | `start.bat` / `start.bat 8010` / `start.bat local` / `start.bat admin` |
 | Первый админ | `venv\Scripts\python.exe scripts\create_admin.py` (сам делает `alembic upgrade head`) |
-| Тесты | `venv\Scripts\python.exe -m pytest -q` (104 теста, БД `<база>_test`) |
+| Тесты | `venv\Scripts\python.exe -m pytest -q` (112 тестов, БД `<база>_test`) |
 | Проверка страниц | `venv\Scripts\python.exe scripts\check_pages.py --url http://127.0.0.1:8010` |
 | Страница входа | <http://127.0.0.1:8000/auth/login> |
 | PostgreSQL | `scripts\start_pg.bat` / `scripts\stop_pg.bat` (кластер `%LOCALAPPDATA%\PortalPostgreSQL`) |
@@ -79,7 +79,7 @@ Portal/
 │  ├─ templates/                 40 Jinja-шаблонов (base.html, _macros.html)
 │  └─ static/                    css/styles.css, js/ (17 файлов), img/
 ├─ alembic/                      env.py + versions/0001…0006
-├─ tests/                        conftest.py + 3 файла тестов (104 теста)
+├─ tests/                        conftest.py + 3 файла тестов (112 тестов)
 ├─ scripts/                      create_admin, check_pages, clear_cases,
 │                                drop_mojibake_cases, seed_cases,
 │                                migrate_sqlite_to_pg, start_pg.bat, stop_pg.bat
@@ -114,7 +114,7 @@ Portal/
 | Логин/роли/cookie | `app/modules/auth/*`, `app/core/security.py` |
 | Единый формат ошибок API | `app/core/errors.py` |
 | Синхронизация экранов | `app/core/sync.py` + `app/static/js/sync.js` |
-| Стили | `app/static/css/styles.css` (корневой `styles.css` — архив, не трогать) |
+| Стили | `app/static/css/styles.css` (единственный файл; корневой архив удалён 11.12.2026) |
 | Настольная сборка | `desktop/build.py` → `desktop/output/Portal-Setup-<версия>.exe` |
 
 ## 6. Статус документации (проверено 10.12.2026)
@@ -124,7 +124,7 @@ Portal/
 | `README.md` | верно по запуску/ролям/бэкапу; §«Структура» (стр. 12-26) устарел |
 | `PROJECT_MAP.md` (корень) | наиболее точный, но снимок `a37b0f5` |
 | `clinerules/*` | действующие правила, обязательны |
-| `memory-bank/` | `systemPatterns.md` полезен; `projectbrief.md` (SQLite) и «19 тестов» устарели |
+| `memory-bank/` | `systemPatterns.md` полезен; `projectbrief.md` обновлён 11.12.2026 (PostgreSQL, миграции 0001–0006, 112 тестов), остальные файлы — историческая хроника |
 | `REPORT.md` | разбор `Inheritance2024.mdb`; **не в git** (untracked) |
 | `DB_ND.md` (корень) | новый справочник полей наследственных дел: Access `Inheritance` (27) и `notary_probate.cases` (24), снимок 10.12.2026 |
 | `progress.md` (корень) | журнал реестра дел, исторический |

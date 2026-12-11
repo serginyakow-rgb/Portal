@@ -20,7 +20,8 @@
 - SQLAlchemy 2.0 (ORM, async-движок)
 - PostgreSQL (asyncpg) — единственная база проекта; схема ведётся Alembic
 - Jinja2 (шаблоны HTML, рендеринг на сервере)
-- Alembic (миграции, но в этой задаче только инициализация конфигурации)
+- Alembic (миграции `0001_initial` … `0006_case_folder`; применяются при старте
+  приложения, вручную — `alembic upgrade head`)
 - passlib[bcrypt] + python-jose[cryptography] для хеширования и JWT
 - python-dotenv для конфигурации (.env)
 - Никаких React/Vue/Node на этом этапе. Только серверный рендеринг.

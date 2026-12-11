@@ -780,7 +780,7 @@ async def test_html_detail_tabs(client: AsyncClient) -> None:
     """Карточка дела: вкладки «Подробно» / «Запросы» живут в адресе.
 
     «Запросы» показывает папку наследственного дела (поле DraftState базы
-    нотариуса) и заглушку про отсутствие запросов; неизвестное значение tab
+    нотариуса) и тексты запросов для Росреестра; неизвестное значение tab
     (опечатка в ссылке) не должно давать пустую карточку.
     """
     created = await create_case(client, case_number="41/2026")
@@ -796,13 +796,15 @@ async def test_html_detail_tabs(client: AsyncClient) -> None:
     requests = await client.get(f"/cases/{created['id']}?tab=requests")
     assert requests.status_code == 200
     assert "Папка наследственного дела" in requests.text
-    assert "Запросы по делу пока не ведутся" in requests.text
+    assert "Текст запросов для Росреестра" in requests.text
+    assert "Необходимы сведения в отношении следующего лица" in requests.text
+    assert "Для выдачи свидетельства о праве на наследство" in requests.text
     assert "ФИО наследодателя" not in requests.text
 
     junk = await client.get(f"/cases/{created['id']}?tab=junk")
     assert junk.status_code == 200
     assert "ФИО наследодателя" in junk.text
-    assert "Запросы по делу пока не ведутся" not in junk.text
+    assert "Текст запросов для Росреестра" not in junk.text
 
 
 async def test_html_requests_tab_hides_draft_state(client: AsyncClient) -> None:

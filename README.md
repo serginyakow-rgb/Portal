@@ -437,7 +437,7 @@ DATABASE_URL=postgresql+asyncpg://portal:пароль-роли-portal@127.0.0.1:
 ```
 
 ```powershell
-python -m alembic upgrade head          # схема: 0001_initial … 0004_case_documents
+python -m alembic upgrade head          # схема: 0001_initial … 0006_case_folder
 python -m alembic check                 # «No new upgrade operations detected»
 ```
 
@@ -486,10 +486,12 @@ DATABASE_URL=postgresql+asyncpg://portal:пароль-роли-portal@127.0.0.1:
 `scripts\start_pg.bat` выбирает программу сервера сам: переносная сборка из
 профиля — порт 5432, иначе установленный PostgreSQL 17 — порт 5433.
 
-### Перенос данных из SQLite (portal.db)
+### Перенос данных из архивной базы (`portal.db`)
 
-Прежние версии портала хранили данные в файловой базе `portal.db`. Перенос в
-PostgreSQL — скрипт `scripts\migrate_sqlite_to_pg.py`:
+SQLite в проекте не используется с 06.12.2026 — портал работает только на
+PostgreSQL. Скрипт `scripts\migrate_sqlite_to_pg.py` оставлен как разовый
+инструмент: он переносит данные старых копий (`portal.db`, файловая база
+прежних версий) в PostgreSQL.
 
 ```powershell
 python scripts\migrate_sqlite_to_pg.py --dry-run   # посчитать строки, ничего не менять
@@ -510,4 +512,4 @@ python scripts\migrate_sqlite_to_pg.py             # перенести в пу�
   `alembic revision --autogenerate -m "…"`. Колонку в работающей базе
   добавляют только миграцией, вручную `ALTER TABLE` не нужен.
 - Пароли, заданные до появления просмотра, в открытом виде не сохранены (в списке видно «—»): администратору нужно выдать такой сотрудник новый пароль, после чего он появится в колонке «Пароль».
-- `styles.css` в корне — утверждённый дизайн-код; рабочие шаблоны используют только его классы (файл-копия — `app/static/css/styles.css`).
+- `app/static/css/styles.css` — единственный файл стилей, его классы используют рабочие шаблоны; корневой архив дизайн-кода удалён 11.12.2026.

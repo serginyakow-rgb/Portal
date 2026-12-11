@@ -77,20 +77,7 @@ button { font-family: inherit; }
 
 .header__brand { display: flex; align-items: center; gap: 13px; }
 
-.brand__mark {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius);
-  background: var(--navy);
-  color: #FFFFFF;
-  font-family: var(--font-brand);
-  font-size: 22px;
-  line-height: 1;
-}
-
-/* Логотип в шапке — вместо буквы «Н» (.brand__mark не меняется и остаётся для других мест) */
+/* Логотип в шапке — вместо буквы «Н» */
 .brand__logo {
   width: 38px;
   height: 38px;
@@ -113,39 +100,6 @@ button { font-family: inherit; }
 }
 
 .header__actions { display: flex; align-items: center; gap: 10px; }
-
-.icon-btn {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-  transition: color .25s ease, border-color .25s ease, background-color .25s ease;
-}
-.icon-btn svg { width: 21px; height: 21px; }
-.icon-btn:hover { color: var(--navy); border-color: var(--divider); background: var(--bg); }
-
-.icon-btn__badge {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 9px;
-  background: var(--warning);
-  color: #FFFFFF;
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 17px;
-  text-align: center;
-}
 
 .profile {
   display: flex;
@@ -619,6 +573,9 @@ a.card { color: inherit; text-decoration: none; }
 .btn {
   display: inline-flex;
   align-items: center;
+  /* Подпись — по центру кнопки: у кнопок с min-width (строки папки, XML,
+     копирование) текст иначе прижимался к левому краю */
+  justify-content: center;
   gap: 8px;
   padding: 10px 18px;
   border: 1px solid transparent;
@@ -626,6 +583,7 @@ a.card { color: inherit; text-decoration: none; }
   background: transparent;
   font-size: 14px;
   font-weight: 600;
+  text-align: center;
   text-decoration: none;   /* ссылка-кнопка: текст без подчёркивания */
   cursor: pointer;
   white-space: nowrap;
@@ -895,15 +853,6 @@ a.card { color: inherit; text-decoration: none; }
      со «Стоимостью квартиры» в левом столбце. */
   align-content: start;
 }
-/* Предупреждение под калькулятором долей по МСК: пока поля не меняли, строка
-   пустая и не занимает места. display: flex нужен, чтобы действовал верхний
-   отступ — у .status по умолчанию inline-flex, а вертикальные отступы
-   строчных элементов на layout не влияют. */
-.calc--vydelenie-doley-msk + .calc-notice {
-  display: flex;
-  margin-top: 12px;
-}
-.calc--vydelenie-doley-msk + .calc-notice:empty { display: none; }
 
 /* Калькулятор «Удостоверение копий и равнозначность документов»: три рабочих
    столбца по 350px — поля ввода, поля вывода и блок показателей, как у
@@ -1033,61 +982,13 @@ a.card { color: inherit; text-decoration: none; }
 }
 
 /* ==========================================================================
-   ЧАТ
+   Поле ввода и тело блока «Базы знаний»
    ========================================================================== */
-.chat {
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  min-height: 0;
-  background: var(--paper);
-}
 
-.chat__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px 28px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--divider);
-}
-.chat__title h2 { font-size: 16px; }
-.chat__title p { font-size: 12.5px; color: var(--muted); }
-
-.chat__messages {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 24px 28px;
-  overflow-y: auto;
-  background: var(--paper);
-}
-
-/* Сообщение */
-.msg { display: flex; gap: 12px; max-width: 76%; }
-.msg--me { flex-direction: row-reverse; align-self: flex-end; }
-
-.msg__ava {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--bg);
-  border: 1px solid var(--divider);
-  color: var(--navy);
-  font-size: 12px;
-  font-weight: 700;
-}
-.msg--me .msg__ava { background: var(--navy); color: #FFFFFF; border-color: var(--navy); }
-
-.msg__body { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.msg--me .msg__body { align-items: flex-end; }
-
-.msg__head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: var(--muted); }
-.msg__author { font-weight: 700; color: var(--navy); }
-
+/* Пузырь с сохранённым форматированием — тело блока «Базы знаний»
+   (templates_db/block_view.html). Прочие классы прежнего мессенджера
+   (chat*, msg, msg--me, msg--system, msg__ava, msg__body, msg__head,
+   msg__author) удалены: чата в портале нет. */
 .msg__bubble {
   padding: 10px 14px;
   border: 1px solid var(--divider);
@@ -1098,32 +999,6 @@ a.card { color: inherit; text-decoration: none; }
   box-shadow: var(--shadow-sm);
   white-space: pre-wrap;
   word-break: break-word;
-}
-.msg--me .msg__bubble {
-  background: var(--navy);
-  border-color: var(--navy);
-  color: #FFFFFF;
-}
-
-/* Системное сообщение */
-.msg--system { align-self: center; max-width: 90%; }
-.msg--system .msg__bubble {
-  background: transparent;
-  border: 1px dashed var(--divider);
-  color: var(--muted);
-  font-size: 12.5px;
-  box-shadow: none;
-  text-align: center;
-}
-
-.chat__day {
-  align-self: center;
-  padding: 3px 12px;
-  border-radius: 12px;
-  background: var(--bg);
-  color: var(--muted);
-  font-size: 11.5px;
-  letter-spacing: .4px;
 }
 
 /* Поле ввода */
@@ -1158,19 +1033,15 @@ a.card { color: inherit; text-decoration: none; }
 
 /* Полосы прокрутки в тон интерфейсу */
 .workspace,
-.chat__messages,
 .sidebar,
 .board__cards { scrollbar-color: #AEB6C0 transparent; }   /* Firefox */
 .workspace::-webkit-scrollbar,
-.chat__messages::-webkit-scrollbar,
 .sidebar::-webkit-scrollbar,
 .board__cards::-webkit-scrollbar { width: 10px; }
 .workspace::-webkit-scrollbar-track,
-.chat__messages::-webkit-scrollbar-track,
 .sidebar::-webkit-scrollbar-track,
 .board__cards::-webkit-scrollbar-track { background: transparent; }
 .workspace::-webkit-scrollbar-thumb,
-.chat__messages::-webkit-scrollbar-thumb,
 .sidebar::-webkit-scrollbar-thumb,
 .board__cards::-webkit-scrollbar-thumb {
   background: #AEB6C0;
@@ -1179,7 +1050,6 @@ a.card { color: inherit; text-decoration: none; }
   background-clip: content-box;
 }
 .workspace::-webkit-scrollbar-thumb:hover,
-.chat__messages::-webkit-scrollbar-thumb:hover,
 .board__cards::-webkit-scrollbar-thumb:hover { background: var(--navy); background-clip: content-box; }
 
 /* ==========================================================================
@@ -1412,7 +1282,6 @@ dialog:not([open]) { display: none; }
   font-size: 14px;
 }
 .assignees__item:last-child { border-bottom: 0; }
-.assignees__marker { flex: none; }
 .assignees__name {
   flex: 1;
   min-width: 0;
@@ -1484,8 +1353,7 @@ dialog:not([open]) { display: none; }
   .menu__count { display: none; }
   .calc { grid-template-columns: 1fr; }
   .profile__meta { display: none; }
-  .msg { max-width: 92%; }
-  .panel, .chat__messages { padding-left: 16px; padding-right: 16px; }
+  .panel { padding-left: 16px; padding-right: 16px; }
 }
 
 /* Калькулятор ДКП — исключение из каркасного правила «одна колонка»: обе рабочие
@@ -1672,14 +1540,21 @@ dialog:not([open]) { display: none; }
    поэтому значения во всех строках начинаются с одного места по вертикали */
 .case-card {
   --case-label-w: 168px;
-  /* Кнопки строк «Папка наследственного дела» и XML-выгрузки: одна ширина
-     у «Создать» и «Открыть» (иначе при смене подписи левый край уезжает)
-     и общая «рельса» — расстояние от правого края контента панели до левого
-     края кнопки «Редактировать» в шапке карточки. Обе кнопки «Создать»
-     встают ровно под «Редактировать» по левому краю. 326.9px = 135.6
-     («Редактировать») + 12 (gap .calc__row) + 89.8 («Удалить») + 12 +
-     77.5 («Назад»); если подписи кнопок шапки изменятся, поправить здесь */
-  --case-btn-w: 95px;
+  /* Ширина подписи «Папка наследственного дела» (13.5px, обычный вес):
+     по ней выравниваются поля строк «Текст запросов для Росреестра» —
+     они начинаются на одной вертикали с полем пути. Значение измерено
+     в браузере; если шрифт или подпись изменятся — поправить здесь */
+  --case-folder-label-w: 178.7px;
+  /* Кнопки строк «Папка наследственного дела», XML-выгрузки и копирования
+     текстов запросов — того же размера, что «Редактировать» в шапке
+     карточки: 135.63px — её ширина (столько же даёт min-width ниже).
+     --case-rail-w — общая «рельса»: расстояние от правого края контента
+     панели до левого края кнопки «Редактировать» в шапке карточки. Она же
+     в padding-right строк, поэтому кнопки встают ровно под «Редактировать»
+     по левому краю. 326.9px = 135.6 («Редактировать») + 12 (gap .calc__row)
+     + 89.8 («Удалить») + 12 + 77.5 («Назад»); если подписи кнопок шапки
+     изменятся, поправить здесь */
+  --case-btn-w: 135.63px;
   --case-rail-w: 326.9px;
   margin-bottom: 14px;
   padding: 12px 16px 16px;
@@ -1716,9 +1591,20 @@ dialog:not([open]) { display: none; }
   min-width: 0;
 }
 .case-field--4 { grid-column: span 4; }
-.case-field--3 { grid-column: span 3; }
-.case-field--8 { grid-column: span 8; }
+.case-field--5 { grid-column: span 5; }
 .case-field--12 { grid-column: span 12; }
+
+/* Действия по карточке («Редактировать», «Удалить») — в строке с полем «ФИО
+   наследодателя»: занимают остаток строки (3 из 12 колонок) и прижаты вправо,
+   по правому краю карточки. Форма удаления — обычный элемент строки кнопок */
+.case-card__actions {
+  grid-column: span 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
 
 /* Короткие значения фиксированной длины: дата (ДД.ММ.ГГГГ), номер записи
    акта о смерти, серия и номер документа, номер дела. Второй столбец —
@@ -1774,6 +1660,34 @@ dialog:not([open]) { display: none; }
   font-weight: 400;
   letter-spacing: normal;
   line-height: 1.5;
+}
+
+/* Строки «Текст запросов для Росреестра» (вкладка «Запросы»): подпись — в
+   колонке подписи (шрифт как у строки папки), значение — многострочное поле,
+   длинный текст переносится на следующую строку. Оба поля одинаковой ширины —
+   такой же, как у поля «Папка наследственного дела»: тянутся на всю ширину
+   строки до кнопки. Кнопки — на «рельсе» шапки: padding-right сужает
+   содержимое сетки так же, как в строке папки. На узком экране «рельса»
+   снимается — см. правило .case-field--folder.case-field--request ниже */
+.case-card__body .case-field--request {
+  grid-column: span 12;
+  grid-template-columns: var(--case-folder-label-w) minmax(0, 1fr) max-content;
+  padding-right: calc(var(--case-rail-w) - 1px - 16px - var(--case-btn-w));
+  align-items: start;   /* подпись — на уровне первой строки значения */
+}
+/* Подпись первого поля длиннее колонки --case-folder-label-w («Текст запросов
+   для Росреестра») — переносится на вторую строку, а не вылезает за колонку */
+.case-field--request .case-field__label { white-space: normal; }
+/* Многострочное поле: высоту подгоняет js/cases.js по содержимому, поэтому
+   полоса прокрутки не нужна. Строки переносятся, хотя поле только для чтения.
+   Ширину оба поля берут из общего правила `.case-field textarea` (100%):
+   она та же, что у поля «Папка наследственного дела» */
+.case-card__body .case-field--request > textarea { overflow: hidden; }
+/* Второе поле — высотой с поле «Папка наследственного дела» (38px: тот же
+   padding 8px 10px и кегль 15px). Полосы прокрутки нет (overflow: hidden из
+   правила выше): текст читается в одну строку, а копирование берёт его целиком */
+.case-card__body .case-field--request-single > textarea {
+  height: 38px;
 }
 
 /* Несколько коротких полей в одной строке. В .case-card__body сетка из 12
@@ -1872,16 +1786,6 @@ dialog:not([open]) { display: none; }
 /* Служебная строка под карточкой: когда запись создана */
 .case-created { margin-top: 14px; font-size: 12.5px; color: var(--muted); }
 
-/* Заглушка пустой вкладки («Запросы»): та же рамка, что у групп */
-.case-empty {
-  padding: 22px 16px;
-  border: 1px dashed var(--divider);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 13.5px;
-}
-
 /* Подсказка под папкой дела: какое имя будет создано и в какой папке */
 .case-folder__hint {
   margin-top: 10px;
@@ -1917,15 +1821,20 @@ dialog:not([open]) { display: none; }
 /* Средний экран: три коротких поля в строке уже теснятся — по два в ряд */
 @media (max-width: 1180px) {
   .case-field--4,
-  .case-field--3 { grid-column: span 6; }
+  .case-field--5 { grid-column: span 6; }
+  /* Кнопки карточки: строку уже занимают поля — действия переезжают на свою
+     строку и встают слева, как остальные поля */
+  .case-card__actions {
+    grid-column: span 12;
+    justify-content: flex-start;
+  }
 }
 
 /* Узкий экран: поля становятся в одну колонку, подпись — над значением */
 @media (max-width: 900px) {
   .case-field,
   .case-field--4,
-  .case-field--3,
-  .case-field--8 { grid-column: span 12; }
+  .case-field--5 { grid-column: span 12; }
   .case-field,
   .case-field--date,
   .case-field--act,
@@ -1943,6 +1852,13 @@ dialog:not([open]) { display: none; }
     grid-column: span 12;
     grid-template-columns: max-content minmax(0, 1fr) max-content;
     padding-right: 0;
+  }
+  /* Строки текстов запросов: подпись остаётся слева, но фиксированной
+     ширины (как на широком экране) — у второй строки подпись пустая, и при
+     max-content она схлопывалась бы в ноль, а поле уезжало влево.
+     Специфичность выше правила строки папки — оно выше в этом блоке */
+  .case-card__body .case-field--folder.case-field--request {
+    grid-template-columns: var(--case-folder-label-w) minmax(0, 1fr) max-content;
   }
   /* Строка XML: на узком экране строка папки занимает всю ширину карточки и
      кнопка стоит у её правого края — правый отступ «рельсы» не нужен */

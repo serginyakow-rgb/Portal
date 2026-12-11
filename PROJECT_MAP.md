@@ -1797,10 +1797,9 @@ middleware tasks_menu_badge (GET, кроме /static) → request.state.tasks_ba
 
 ### Стили
 
-- Утверждённый дизайн-код — `styles.css` в корне.
-- Рабочая копия, которую отдают шаблоны, — `app/static/css/styles.css`.
-- Правила требуют править только рабочую копию; фактическая синхронизация
-  `.calc__out` затронула обе копии (открытый вопрос в `memory-bank/`).
+- Единственный файл стилей — `app/static/css/styles.css`, его отдают шаблоны.
+- Корневой `styles.css` (архив утверждённого дизайн-кода) удалён 11.12.2026
+  по решению пользователя: расхождение двух копий больше не поддерживается.
 - Новые классы — БЭМ-подобные, токены цветов и шрифтов уже заданы в `:root`.
 
 ### Изменение схемы БД
@@ -1906,7 +1905,7 @@ desktop/build.py               сборка одной командой (pip -> 
 | Компиляция всего пакета | `python -m compileall -q app` |
 | Компиляция шаблонов | Jinja2 `Environment.get_template()` по всем `app/templates/**/*.html` |
 | Пробелы в diff | `git diff --check` |
-| Схема PostgreSQL | `python -m alembic upgrade head`, затем `python -m alembic current` → `0004_case_documents (head)`; `python -m alembic check` → «No new upgrade operations detected» (сверка моделей со схемой, включая таблицы схемы `notary_probate`) |
+| Схема PostgreSQL | `python -m alembic upgrade head`, затем `python -m alembic current` → `0006_case_folder (head)`; `python -m alembic check` → «No new upgrade operations detected» (сверка моделей со схемой, включая таблицы схемы `notary_probate`) |
 | Перенос данных в PostgreSQL | восстановление из резервной копии портала: `POST /settings/backup/restore` или файл `backups/portal-backup-*.json` |
 | HTTP и наличие элементов | `python scripts/check_pages.py` — коды, размер ответа, медиана времени; вход от первого активного admin, только GET. Разовые проверки — одноразовый Python-скрипт с cookie `portal_token` |
 | Клиентский расчёт | Node + DOM-заглушка, загрузка реального JS |
@@ -1939,8 +1938,9 @@ desktop/build.py               сборка одной командой (pip -> 
 - **Диагностические файлы выведены из git**: `app/static/_probe.html` и
   `uvicorn.err` не относятся к порталу и убраны из индекса (`936e469`);
   `*.err` теперь в `.gitignore`, файлы остаются на диске.
-- **Две копии стилей**: корневой `styles.css` и
-  `app/static/css/styles.css`; нужно следить за расхождениями.
+- **Одна копия стилей**: `app/static/css/styles.css`; корневой `styles.css`
+  (архив дизайн-кода, шаблонами не подключался) удалён 11.12.2026, поэтому
+  вопрос о расхождении двух копий закрыт.
 - **Устаревшие части README**: структура и некоторые примечания отстают от
   кода; источник истины — код и `clinerules/`.
 - **Пароль в открытом виде**: `password_plain` хранится намеренно, чтобы

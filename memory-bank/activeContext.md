@@ -2914,10 +2914,11 @@ round(региональный)`, тогда как `clinerules/02-calculators.m
   перенос базы на другой компьютер: остановить портал, `scripts\stop_pg.bat`,
   скопировать папку `%LOCALAPPDATA%\PortalPostgreSQL\data`, запустить
   `scripts\start_pg.bat`.
-- **Desktop-сборка осталась на SQLite**: `desktop/launcher.py` создаёт `.env`
-  со строкой `sqlite+aiosqlite:///./portal.db`. Если её тоже переводить на
-  PostgreSQL, потребуется либо встроенный сервер в составе сборки, либо
-  отдельная установка на компьютер нотариуса — решение за пользователем.
+- **Desktop-сборка уже на PostgreSQL**: `desktop/launcher.py` при первом запуске
+  создаёт `.env` со строкой `postgresql+asyncpg://portal:CHANGE-ME@...`
+  (значение можно передать через `PORTAL_DATABASE_URL`) и сам поднимает схему
+  (`upgrade_postgres_schema`). На компьютере нотариуса нужен локальный кластер
+  PostgreSQL 17 — либо переносная сборка, либо обычная установка.
 - Ответы на открытые вопросы: минимум 300 ₽ при пустой цене, формула «Итого»
   в дарении, корневой `styles.css`.
 - Выровнять версии статики: поднять `tasks.js` до `?v=7` в `tasks/form.html`

@@ -42,7 +42,7 @@ router = APIRouter(tags=["rosreestr-web"])
 MENU_ROSREESTR = "rosreestr"
 
 # Столько ответов показывается на странице списка
-PAGE_SIZE = 20
+PAGE_SIZE = 15
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 

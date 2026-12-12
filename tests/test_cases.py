@@ -375,12 +375,14 @@ async def test_html_list_page(client: AsyncClient) -> None:
     assert "status" not in body
 
 
-async def test_html_list_pager_above_table(client: AsyncClient) -> None:
-    """Переход по страницам — в строке кнопок над таблицей, а не под ней.
+async def test_html_list_pager_above_and_below_table(client: AsyncClient) -> None:
+    """Переход по страницам — в строке кнопок над таблицей и под списком.
 
     Пагинация входит в строку действий панели фильтров: слева «Сбросить
     фильтр» и «Найти», справа «Назад — Стр. N из M — Вперёд» (над столбцом
-    «Открыто»), поэтому её видно, не прокручивая список дел до конца.
+    «Открыто»), поэтому её видно, не прокручивая список дел до конца. Такой
+    же блок (макрос ``pager_nav``) продублирован под таблицей, чтобы листать
+    длинный список, не возвращаясь наверх.
     """
     for number in range(1, 22):
         await create_case(client, case_number=f"{number:02d}/2026")
@@ -401,10 +403,11 @@ async def test_html_list_pager_above_table(client: AsyncClient) -> None:
     assert "page=2" in actions             # вперёд — с теми же фильтрами
     assert text.index("registry-pager") < text.index("<table")
 
-    # Под таблицей пагинации больше нет: там сразу конец панели
+    # Под таблицей — тот же блок: листать длинный список можно снизу
     tail = text.split("</table>", 1)[1]
-    assert "registry-pager" not in tail
-    assert "page=" not in tail
+    assert "registry-pager" in tail
+    assert "Стр. 1 из 2" in tail
+    assert "page=2" in tail
 
     second = await client.get("/cases/", params={"page": 2})
     assert second.status_code == 200

@@ -641,10 +641,11 @@ def html_letter(
     html: str,
     message_id: str = "<letter@rosreestr.ru>",
     sender: str = "Росреестр <noreply-site@rosreestr.ru>",
+    subject: str = "Уведомление о завершении обработки обращения",
 ) -> bytes:
     """Письмо Росреестра с HTML-частью: plain-текст и ссылка на документ."""
     message = EmailMessage()
-    message["Subject"] = "Уведомление о завершении обработки обращения"
+    message["Subject"] = subject
     message["From"] = sender
     message["To"] = "notary@example.test"
     message["Date"] = "Fri, 11 Dec 2026 14:06:51 +0300"
@@ -925,6 +926,45 @@ def test_fetch_retries_whole_letter_after_partial_link_failure(
         "<m3@rosreestr.ru>#1",
     ]
     assert FakeImap.stored == [b"9"]
+
+
+@pytest.mark.parametrize(
+    "subject",
+    (
+        "Уведомление о приеме запроса КУВД-001/2026-87129860",
+        "Уведомление о приеме заявления № 1234567",
+        "УВЕДОМЛЕНИЕ ОБ ИЗМЕНЕНИИ ПЛАНОВОЙ ДАТЫ",
+    ),
+)
+def test_fetch_marks_notice_read_without_processing(
+    monkeypatch: pytest.MonkeyPatch, subject: str
+) -> None:
+    """Письмо-уведомление помечается прочитанным, файлы не скачиваются."""
+    raw = html_letter(
+        '<a href="https://lk.rosreestr.ru/filestorage/download?token=abc">'
+        "скачать</a>",
+        "<m4@rosreestr.ru>",
+        subject=subject,
+    )
+    FakeImap.letters = {b"10": raw}
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    downloads: list[str] = []
+
+    def download(
+        url: str, subject_: str, body: str, received_at: object = None
+    ) -> tuple[str, bytes]:
+        downloads.append(url)
+        return "A.zip", b"PK\x03\x04"
+
+    monkeypatch.setattr(mail_receiver, "_download_link", download)
+    result = mail_receiver.fetch_attachments()
+    assert result.scanned == 1
+    assert result.attachments == ()
+    assert result.errors == ()
+    assert downloads == []
+    assert FakeImap.stored == [b"10"]
 
 
 def test_modified_utf7_encodes_russian_folder() -> None:

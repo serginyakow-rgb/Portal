@@ -6,6 +6,24 @@
    остаётся для клавиатуры и браузеров без скриптов. Столбец и направление
    сортировки едут скрытыми полями: клик по заголовку не сбрасывает фильтры. #}
 
+{# Переход по страницам: один блок в строке действий над таблицей и такой же
+   под списком — к нему не нужно возвращаться прокруткой. Аргументы
+   передаются явно: макрос не видит переменные контекста шаблона. #}
+{% macro pager_nav(page, pages, list_query) %}
+{% if pages > 1 %}
+{% set query = ('&' ~ list_query) if list_query else '' %}
+<nav class="registry-pager" aria-label="Страницы реестра">
+  {% if page > 1 %}
+  <a class="btn btn--ghost" href="/cases/?page={{ page - 1 }}{{ query }}">Назад</a>
+  {% endif %}
+  <span class="panel__hint">Стр. {{ page }} из {{ pages }}</span>
+  {% if page < pages %}
+  <a class="btn btn--ghost" href="/cases/?page={{ page + 1 }}{{ query }}">Вперёд</a>
+  {% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
 {% block content %}
 {% set has_filters = filters.deceased or filters.number or filters.opened_year
    or filters.closed_year or filters.status or filters.hide_transferred %}
@@ -65,25 +83,14 @@
       </label>
     </div>
     {# Строка действий: слева «Сбросить фильтр» и «Найти», справа — переход по
-       страницам. Пагинация стоит здесь, а не под таблицей: у правого края она
-       оказывается над столбцом «Открыто» и видна без прокрутки списка дел #}
+       страницам. Над таблицей он оказывается над столбцом «Открыто» и виден
+       без прокрутки списка дел; такой же блок продублирован под таблицей #}
     <div class="calc__row registry-filters__actions">
       <div class="registry-filters__buttons">
         <a class="btn btn--ghost" href="/cases/">Сбросить фильтр</a>
         <button class="btn btn--primary" type="submit">Найти</button>
       </div>
-      {% if pages > 1 %}
-      {% set query = ('&' ~ list_query) if list_query else '' %}
-      <nav class="registry-pager" aria-label="Страницы реестра">
-        {% if page > 1 %}
-        <a class="btn btn--ghost" href="/cases/?page={{ page - 1 }}{{ query }}">Назад</a>
-        {% endif %}
-        <span class="panel__hint">Стр. {{ page }} из {{ pages }}</span>
-        {% if page < pages %}
-        <a class="btn btn--ghost" href="/cases/?page={{ page + 1 }}{{ query }}">Вперёд</a>
-        {% endif %}
-      </nav>
-      {% endif %}
+      {{ pager_nav(page, pages, list_query) }}
     </div>
   </form>
 
@@ -129,5 +136,12 @@
       </tbody>
     </table>
   </div>
+
+  {# Тот же переход по страницам под списком: после длинной таблицы «Назад» и
+     «Вперёд» под рукой, без прокрутки наверх. .cards-more даёт верхний отступ
+     от рамки таблицы, а .registry-pager в макросе прижимает блок вправо #}
+  {% if pages > 1 %}
+  <div class="cards-more">{{ pager_nav(page, pages, list_query) }}</div>
+  {% endif %}
 </section>
 {% endblock %}

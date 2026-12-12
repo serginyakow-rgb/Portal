@@ -1,11 +1,30 @@
 {% extends "base.html" %}
 {% from "_macros.html" import status_warn, status_done %}
 
-{# Ответы из Росреестра: письма с ZIP-архивами, их тип, первый объект и
-   связанное дело. Проверка почты и автопривязка — POST-формы в шапке;
-   результат приходит в адресе страницы (PRG). Панель фильтров обновляет
-   список сама (data-autosubmit — app.js), кнопка «Найти» остаётся для
-   клавиатуры. #}
+{# Ответы из Росреестра: письма с ZIP-архивами, их тип, первый объект
+   (кадастровый номер и вид объекта; адрес не дублируется — он есть в
+   названии документа) и связанное дело. Проверка почты и автопривязка —
+   POST-формы в шапке; результат приходит в адресе страницы (PRG). Панель
+   фильтров обновляет список сама (data-autosubmit — app.js), кнопка
+   «Найти» остаётся для клавиатуры. #}
+
+{# Переход по страницам: один блок в строке действий над таблицей и такой же
+   под списком — к нему не нужно возвращаться прокруткой. Аргументы
+   передаются явно: макрос не видит переменные контекста шаблона. #}
+{% macro pager_nav(page, pages, list_query) %}
+{% if pages > 1 %}
+{% set query = ('&' ~ list_query) if list_query else '' %}
+<nav class="registry-pager" aria-label="Страницы ответов">
+  {% if page > 1 %}
+  <a class="btn btn--ghost" href="/rosreestr/?page={{ page - 1 }}{{ query }}">Назад</a>
+  {% endif %}
+  <span class="panel__hint">Стр. {{ page }} из {{ pages }}</span>
+  {% if page < pages %}
+  <a class="btn btn--ghost" href="/rosreestr/?page={{ page + 1 }}{{ query }}">Вперёд</a>
+  {% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
 
 {% block content %}
 {% set has_filters = filters.doc_type or filters.status or filters.search %}
@@ -81,18 +100,7 @@
         <a class="btn btn--ghost" href="/rosreestr/">Сбросить фильтр</a>
         <button class="btn btn--primary" type="submit">Найти</button>
       </div>
-      {% if pages > 1 %}
-      {% set query = ('&' ~ list_query) if list_query else '' %}
-      <nav class="registry-pager" aria-label="Страницы ответов">
-        {% if page > 1 %}
-        <a class="btn btn--ghost" href="/rosreestr/?page={{ page - 1 }}{{ query }}">Назад</a>
-        {% endif %}
-        <span class="panel__hint">Стр. {{ page }} из {{ pages }}</span>
-        {% if page < pages %}
-        <a class="btn btn--ghost" href="/rosreestr/?page={{ page + 1 }}{{ query }}">Вперёд</a>
-        {% endif %}
-      </nav>
-      {% endif %}
+      {{ pager_nav(page, pages, list_query) }}
     </div>
   </form>
 
@@ -117,10 +125,7 @@
           <td>
             {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% endif %}
             {% if item.object_type %}<div class="panel__hint">{{ item.object_type }}</div>{% endif %}
-            {% if item.address %}
-            <div class="panel__hint" title="{{ item.address }}">{{ item.address|truncate(80, True, '…') }}</div>
-            {% endif %}
-            {% if not item.cadastral_number and not item.object_type and not item.address %}—{% endif %}
+            {% if not item.cadastral_number and not item.object_type %}—{% endif %}
           </td>
           <td>
             {% if item.case_id %}
@@ -147,5 +152,12 @@
       </tbody>
     </table>
   </div>
+
+  {# Тот же переход по страницам под списком: после длинной таблицы «Назад» и
+     «Вперёд» под рукой, без прокрутки наверх. .cards-more даёт верхний отступ
+     от рамки таблицы, а .registry-pager в макросе прижимает блок вправо #}
+  {% if pages > 1 %}
+  <div class="cards-more">{{ pager_nav(page, pages, list_query) }}</div>
+  {% endif %}
 </section>
 {% endblock %}

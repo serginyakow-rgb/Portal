@@ -39,6 +39,7 @@ from app.modules.auth.models import User
 from app.modules.auth.schemas import UserCreate
 from app.modules.auth.service import create_user, reset_users_cache
 from app.modules.inheritance_export import service as inheritance_export
+from app.services import mail_settings, rosreestr_files
 
 # Логин тестового сотрудника. Роль admin — чтобы в меню был пункт «Настройки»:
 # так проверяется, что раздел не «теряет» пункты меню, зависящие от роли
@@ -118,6 +119,30 @@ def export_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
     """
     directory = tmp_path / "inheritance_cases"
     monkeypatch.setattr(inheritance_export, "EXPORT_DIR", directory)
+    yield directory
+
+
+@pytest.fixture
+def storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Временная папка архивов вместо config/rosreestr рабочего портала."""
+    target = tmp_path / "rosreestr"
+    monkeypatch.setattr(rosreestr_files, "STORAGE_DIR", target)
+    return target
+
+
+@pytest.fixture(autouse=True)
+def mail_settings_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Path]:
+    """Временный каталог настроек почты вместо config/rosreestr.
+
+    Автоиспользование: привязка ответов и проверка почты читают настройки
+    действующего ящика (``services/mail_settings``), поэтому тесты не должны
+    зависеть от файла ``mail.json``, который нотариус сохранил в рабочей папке
+    портала. Рабочий каталог при прогоне не затрагивается.
+    """
+    directory = tmp_path / "mail_settings"
+    monkeypatch.setattr(mail_settings, "SETTINGS_DIR", directory)
     yield directory
 
 

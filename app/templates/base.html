@@ -10,10 +10,10 @@
      ?v=1 сбрасывает кэш значка в браузере #}
   <link rel="icon" type="image/png" href="{{ url_for('static', path='img/favicon.png') }}?v=1">
   {# ?v= — версия статики: новый URL заставляет браузер забрать свежие стили #}
-  <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=43">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/styles.css') }}?v=44">
 </head>
 <body>
-  {% from "_macros.html" import icon_settings, icon_tasks, icon_due_alert, icon_calculator, icon_probate_cases %}
+  {% from "_macros.html" import icon_settings, icon_tasks, icon_due_alert, icon_calculator, icon_probate_cases, icon_rosreestr %}
   <div class="app">
     <header class="header">
       <div class="header__brand">
@@ -59,6 +59,13 @@
             <button class="menu__item {% if active_menu == 'probate_cases' %}is-active{% endif %}" type="submit">
               {{ icon_probate_cases(20) }}
               <span class="menu__text">Наследственные дела</span>
+            </button>
+          </form>
+
+          <form method="get" action="/rosreestr/">
+            <button class="menu__item {% if active_menu == 'rosreestr' %}is-active{% endif %}" type="submit">
+              {{ icon_rosreestr(20) }}
+              <span class="menu__text">Ответы из Росреестра</span>
             </button>
           </form>
 

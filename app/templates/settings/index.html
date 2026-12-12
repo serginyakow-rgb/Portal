@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon_users, icon_archive, icon_calculator, icon_calendar, icon_tasks, icon_probate_cases %}
+{% from "_macros.html" import icon_users, icon_archive, icon_calculator, icon_calendar, icon_tasks, icon_probate_cases, icon_rosreestr %}
 
 {% block content %}
 {# Меню настроек — как разделы заготовок на странице «База знаний»:
@@ -44,6 +44,13 @@
         </button>
       </form>
 
+      <form method="get" action="/settings/rosreestr-mail">
+        <button class="menu__item {% if settings_section == 'rosreestr_mail' %}is-active{% endif %}" type="submit" title="Почтовый ящик и обработка ответов Росреестра">
+          {{ icon_rosreestr(20) }}
+          <span class="menu__text">Ответы из Росреестра</span>
+        </button>
+      </form>
+
       <form method="get" action="/settings/card-templates">
         <button class="menu__item {% if settings_section == 'card_templates' %}is-active{% endif %}" type="submit" title="Шаблоны карточек для раздела «Задачи»">
           {{ icon_tasks(20) }}
@@ -73,6 +80,8 @@
     {% include "_card_templates_panel.html" %}
     {% elif settings_section == 'google_calendar' %}
     {% include "_google_calendar_panel.html" %}
+    {% elif settings_section == 'rosreestr_mail' %}
+    {% include "_rosreestr_mail_panel.html" %}
     {% else %}
     <section class="panel">
       <p class="panel__hint">Выберите раздел настроек в меню слева.</p>
@@ -83,6 +92,11 @@
 {% endblock %}
 
 {% block scripts %}
+{# Связка галок и папки в разделе «Ответы из Росреестра»: вторая галка
+   включается только вместе с первой #}
+{% if settings_section == 'rosreestr_mail' %}
+<script src="{{ url_for('static', path='js/rosreestr-mail.js') }}?v=1"></script>
+{% endif %}
 {# Опрос состояния входа в Google: нужен только разделу «Связь с Google Календарём» #}
 {% if settings_section == 'google_calendar' %}
 <script src="{{ url_for('static', path='js/google-calendar.js') }}"></script>

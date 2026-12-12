@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_done, status_warn, icon_copy %}
+{% from "_macros.html" import status_done, status_warn, icon_copy, icon_trash %}
 
 {% block title %}Дело № {{ case.case_number }} — Нотариальная контора{% endblock %}
 
@@ -13,6 +13,7 @@
 {% set fio = case.deceased_last_name ~ ' ' ~ case.deceased_first_name
    ~ (' ' ~ case.deceased_middle_name if case.deceased_middle_name else '') %}
 {% set is_requests = tab == 'requests' %}
+{% set is_rosreestr = tab == 'rosreestr' %}
 
 <section class="panel panel--case">
   <div class="panel__head">
@@ -31,6 +32,9 @@
     <a class="case-tabs__item{% if is_requests %} is-active{% endif %}"
        href="/cases/{{ case.id }}?tab=requests"
        {% if is_requests %}aria-current="page"{% endif %}>Запросы</a>
+    <a class="case-tabs__item{% if is_rosreestr %} is-active{% endif %}"
+       href="/cases/{{ case.id }}?tab=rosreestr"
+       {% if is_rosreestr %}aria-current="page"{% endif %}>Росреестр</a>
   </nav>
 
   {% if is_requests %}
@@ -150,6 +154,96 @@
                 aria-label="Скопировать текст запроса о выдаче свидетельства">{{ icon_copy() }}</button>
       </div>
     </div>
+  </div>
+  {% elif is_rosreestr %}
+
+  {# Вкладка «Росреестр»: ответы, привязанные к делу, и объекты, попавшие
+     в дело из этих ответов. Данные готовит cases_detail; пустой список —
+     подсказка, где принимаются ответы. #}
+  <div class="case-card">
+    <div class="case-card__title">Ответы из Росреестра</div>
+    {% if responses %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Получено</th>
+            <th>Документ</th>
+            <th>Тип</th>
+            <th>Объект</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in responses %}
+          <tr>
+            <td class="mono">{{ item.received_at.strftime('%d.%m.%Y %H:%M') }}</td>
+            <td>
+              <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
+            </td>
+            <td>{{ item.doc_type or 'Не определён' }}</td>
+            <td>
+              {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% endif %}
+              {% if item.address %}
+              <div class="panel__hint" title="{{ item.address }}">{{ item.address|truncate(80, True, '…') }}</div>
+              {% endif %}
+              {% if not item.cadastral_number and not item.address %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="panel__hint">
+      К делу пока не привязано ни одного ответа. Ответы принимаются
+      в разделе <a class="table__link" href="/rosreestr/">«Ответы из Росреестра»</a>
+      и связываются автоматически или вручную.
+    </p>
+    {% endif %}
+  </div>
+
+  <div class="case-card">
+    <div class="case-card__title">Объекты недвижимости</div>
+    {% if properties %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Кадастровый номер</th>
+            <th>Тип</th>
+            <th>Адрес</th>
+            <th>Доля</th>
+            <th>Удалить</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in properties %}
+          <tr>
+            <td class="mono">{{ item.cadastral_number or '—' }}</td>
+            <td>{{ item.object_type or '—' }}</td>
+            <td>
+              {% if item.address %}
+              <span title="{{ item.address }}">{{ item.address|truncate(100, True, '…') }}</span>
+              {% else %}—{% endif %}
+            </td>
+            <td class="mono">{{ item.share or '—' }}</td>
+            <td>
+              <form method="post"
+                    action="/cases/{{ case.id }}/properties/{{ item.id }}/delete"
+                    data-confirm="Удалить объект недвижимости{% if item.cadastral_number %} {{ item.cadastral_number }}{% elif item.address %} по адресу «{{ item.address }}»{% endif %}? Данные будут удалены безвозвратно.">
+                <button class="btn btn--ghost btn--danger btn--icon" type="submit"
+                        title="Удалить объект из дела"
+                        aria-label="Удалить объект из дела">{{ icon_trash(16) }}</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="panel__hint">Объектов пока нет — они появятся после привязки ответа.</p>
+    {% endif %}
   </div>
   {% else %}
 
@@ -293,7 +387,7 @@
 {# Окно подтверждения удаления — своё, а не window.confirm(): у браузерного
    окна сверху печатается служебная строка «Подтвердите действие на сайте».
    Показывает его js/cases.js для форм с data-confirm. #}
-<dialog class="modal modal--confirm" id="case-confirm" aria-label="Подтверждение удаления дела">
+<dialog class="modal modal--confirm" id="case-confirm" aria-label="Подтверждение удаления">
   <p class="card__title" data-case-confirm-text></p>
   <div class="calc__row">
     {# Первой в фокусе «Отмена»: удаление не начнётся по случайному Enter #}
@@ -304,5 +398,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/cases.js') }}?v=4"></script>
+<script src="{{ url_for('static', path='js/cases.js') }}?v=5"></script>
 {% endblock %}

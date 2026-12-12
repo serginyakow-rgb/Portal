@@ -77,6 +77,22 @@ class CaseValidationError(AppError):
     detail = "Некорректные данные дела"
 
 
+class RosreestrNotFound(AppError):
+    """Ответ Росреестра не найден: карточка, привязка или файл по id."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    code = "ROSREESTR_NOT_FOUND"
+    detail = "Ответ Росреестра не найден"
+
+
+class RosreestrLinkError(AppError):
+    """Ответ не удалось связать с делом: дело не найдено или не подходит."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    code = "ROSREESTR_LINK_ERROR"
+    detail = "Не удалось связать ответ с делом"
+
+
 def _validation_detail(exc: RequestValidationError) -> str:
     """Первое сообщение проверки схемы — короткой строкой для сотрудника.
 

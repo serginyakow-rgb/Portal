@@ -1,0 +1,480 @@
+"""Настройки почтового ящика раздела «Ответы из Росреестра».
+
+Ящики хранятся в ``config/rosreestr/mail.json`` — тот же каталог, что архивы
+ответов, и он уже исключён из git: в файле лежат логин и пароль. У каждого
+ящика свои сервер, папка с письмами и три настройки обработки ответов:
+
+* ``sender_filter`` — «Проверять письма от адресата»: пока поле заполнено,
+  ``mail_receiver.fetch_attachments`` читает только письма этого адреса
+  (по умолчанию ``noreply-site@rosreestr.ru``); пустое поле — все письма;
+* ``auto_link`` — «Привязывать ответ к наследственному делу автоматически»:
+  проверяется в ``rosreestr_link_service.autolink_response``;
+* ``auto_copy_to_case`` — «Скачивать файл ответа в папку наследственного
+  дела»: проверяется в ``rosreestr_link_service.link_response`` и действует
+  только при включённой автопривязке (без неё ответ не связывается с делом).
+
+Один ящик отмечен основным — его читает проверка почты: кнопка «Проверить
+почту» в разделе и планировщик. Пока сохранённых ящиков нет, используется
+ящик из ``mail.env`` с обеими настройками включёнными: портал ведёт себя так
+же, как до появления файла.
+
+Чтение и запись блокирующие: сервисы вызывают функции через
+``asyncio.to_thread``, страница настроек — через ``run_in_threadpool``.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import dataclass, replace
+from pathlib import Path
+from uuid import uuid4
+
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+# Каталог настроек: тот же, что у архивов ответов (config/rosreestr, вне git)
+SETTINGS_DIR = get_settings().STORAGE_DIR
+SETTINGS_FILE_NAME = "mail.json"
+
+# Имя папки входящих: поле «Другая папка» учитывается только у custom
+INBOX_FOLDER = "INBOX"
+FOLDER_INBOX = "inbox"
+FOLDER_CUSTOM = "custom"
+FOLDER_KINDS = (FOLDER_INBOX, FOLDER_CUSTOM)
+
+# Порт по умолчанию (IMAPS) и допустимые пределы поля «Порт»
+DEFAULT_PORT = 993
+MIN_PORT = 1
+MAX_PORT = 65535
+
+# Пределы полей: те же, что проверяет схема формы настроек
+MAX_HOST_LEN = 200
+MAX_LOGIN_LEN = 300
+MAX_PASSWORD_LEN = 300
+MAX_FOLDER_LEN = 200
+
+# Адрес, с которого Росреестр присылает ответы: поле «Проверять письма
+# от адресата». Новый ящик открывается с этим значением; пустая строка
+# в настройках означает «читать письма от всех адресатов».
+DEFAULT_SENDER_FILTER = "noreply-site@rosreestr.ru"
+MAX_SENDER_FILTER_LEN = 300
+
+# Идентификатор ящика из mail.env: сохранённой записи с таким id нет
+ENV_ACCOUNT_ID = "env"
+
+# Сообщение для раздела и проверки почты: ящик не задан ни в портале, ни в mail.env
+NOT_CONFIGURED_MESSAGE = (
+    "Почта не настроена: укажите ящик в настройках портала "
+    "(Настройки → Ответы из Росреестра) или заполните MAIL_HOST, MAIL_USER "
+    "и MAIL_PASSWORD в mail.env"
+)
+
+
+@dataclass(frozen=True)
+class MailAccount:
+    """Сохранённый ящик целиком — с паролем: его читают только сервисы."""
+
+    id: str
+    host: str
+    port: int
+    login: str
+    password: str
+    folder: str = INBOX_FOLDER
+    folder_kind: str = FOLDER_INBOX
+    sender_filter: str = DEFAULT_SENDER_FILTER
+    is_active: bool = False
+    auto_link: bool = True
+    auto_copy_to_case: bool = True
+
+    @property
+    def configured(self) -> bool:
+        """Заполнены ли сервер, логин и пароль — без них IMAP не подключить."""
+        return bool(self.host and self.login and self.password)
+
+    @property
+    def server(self) -> str:
+        """Сервер и порт одной строкой — для таблицы и строки статуса."""
+        return f"{self.host}:{self.port}"
+
+
+@dataclass(frozen=True)
+class MailAccountView:
+    """Ящик для страницы настроек: без пароля."""
+
+    id: str
+    host: str
+    port: int
+    login: str
+    folder: str
+    folder_kind: str
+    is_active: bool
+    auto_link: bool
+    auto_copy_to_case: bool
+    sender_filter: str = DEFAULT_SENDER_FILTER
+
+    @property
+    def server(self) -> str:
+        """Сервер и порт одной строкой — для таблицы настроек."""
+        return f"{self.host}:{self.port}"
+
+
+def config_path() -> Path:
+    """Путь к файлу настроек почты рядом с архивами ответов."""
+    return SETTINGS_DIR / SETTINGS_FILE_NAME
+
+
+def _read_records() -> list[dict[str, object]]:
+    """Записи ящиков из файла; пустой список, если файла нет или он испорчен."""
+    try:
+        raw = config_path().read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    records = data.get("accounts")
+    if not isinstance(records, list):
+        return []
+    return [item for item in records if isinstance(item, dict)]
+
+
+def _write_records(records: list[dict[str, object]]) -> None:
+    """Записывает ящики атомарно: недописанный файл не заменит прежний."""
+    SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+    temp_path = SETTINGS_DIR / f"{SETTINGS_FILE_NAME}.tmp"
+    temp_path.write_text(
+        json.dumps({"accounts": records}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    os.replace(temp_path, config_path())
+
+
+def _text(value: object, limit: int) -> str:
+    """Строка без пробелов по краям и не длиннее предела."""
+    return str(value or "").strip()[:limit]
+
+
+def _port(value: object) -> int:
+    """Порт из файла: целое в допустимых пределах, иначе 993."""
+    if isinstance(value, bool):
+        return DEFAULT_PORT
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_PORT
+    return number if MIN_PORT <= number <= MAX_PORT else DEFAULT_PORT
+
+
+def _flag(value: object, *, default: bool) -> bool:
+    """Логическое значение из файла: строка «0»/«false» считается выключенной."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().casefold() in ("1", "true", "yes", "on")
+    if value is None:
+        return default
+    return bool(value)
+
+
+def _record_to_account(record: dict[str, object]) -> MailAccount | None:
+    """Сохранённая запись в ящик; None — запись неполная (нет сервера или логина)."""
+    host = _text(record.get("host"), MAX_HOST_LEN)
+    login = _text(record.get("login"), MAX_LOGIN_LEN)
+    if not host or not login:
+        return None
+    folder_kind = _text(record.get("folder_kind"), 20) or FOLDER_INBOX
+    if folder_kind not in FOLDER_KINDS:
+        folder_kind = FOLDER_INBOX
+    folder = INBOX_FOLDER
+    if folder_kind == FOLDER_CUSTOM:
+        folder = _text(record.get("folder"), MAX_FOLDER_LEN) or INBOX_FOLDER
+    auto_link = _flag(record.get("auto_link"), default=True)
+    return MailAccount(
+        id=_text(record.get("id"), 32) or uuid4().hex[:12],
+        host=host,
+        port=_port(record.get("port")),
+        login=login,
+        password=str(record.get("password") or "")[:MAX_PASSWORD_LEN],
+        folder=folder,
+        folder_kind=folder_kind,
+        sender_filter=_text(
+            record.get("sender_filter", DEFAULT_SENDER_FILTER),
+            MAX_SENDER_FILTER_LEN,
+        ),
+        is_active=_flag(record.get("is_active"), default=False),
+        auto_link=auto_link,
+        auto_copy_to_case=(
+            _flag(record.get("auto_copy_to_case"), default=True) and auto_link
+        ),
+    )
+
+
+def _accounts() -> list[MailAccount]:
+    """Все пригодные записи файла в порядке сохранения."""
+    accounts = [
+        account
+        for account in (_record_to_account(item) for item in _read_records())
+        if account is not None
+    ]
+    if accounts and not any(account.is_active for account in accounts):
+        # Основной ящик потерялся (файл правили вручную) — им становится первый
+        accounts[0] = replace(accounts[0], is_active=True)
+    return accounts
+
+
+def list_accounts() -> list[MailAccountView]:
+    """Ящики для страницы настроек: без паролей, с настройками обработки."""
+    return [
+        MailAccountView(
+            id=account.id,
+            host=account.host,
+            port=account.port,
+            login=account.login,
+            folder=account.folder,
+            folder_kind=account.folder_kind,
+            is_active=account.is_active,
+            auto_link=account.auto_link,
+            auto_copy_to_case=account.auto_copy_to_case,
+            sender_filter=account.sender_filter,
+        )
+        for account in _accounts()
+    ]
+
+
+def active_account() -> MailAccount | None:
+    """Основной ящик; None — сохранённых ящиков нет."""
+    for account in _accounts():
+        if account.is_active:
+            return account
+    return None
+
+
+def get_account(account_id: str) -> MailAccount | None:
+    """Сохранённый ящик по идентификатору; None — такого нет."""
+    for account in _accounts():
+        if account.id == account_id:
+            return account
+    return None
+
+
+def env_available() -> bool:
+    """Заполнены ли MAIL_HOST, MAIL_USER и MAIL_PASSWORD в mail.env."""
+    settings = get_settings()
+    return bool(settings.MAIL_HOST and settings.MAIL_USER and settings.MAIL_PASSWORD)
+
+
+def _env_account() -> MailAccount:
+    """Ящик из mail.env: им пользуется портал, пока сохранённого ящика нет."""
+    settings = get_settings()
+    folder = (settings.MAIL_FOLDER or "").strip() or INBOX_FOLDER
+    return MailAccount(
+        id=ENV_ACCOUNT_ID,
+        host=(settings.MAIL_HOST or "").strip(),
+        port=_port(settings.MAIL_PORT),
+        login=(settings.MAIL_USER or "").strip(),
+        password=settings.MAIL_PASSWORD or "",
+        folder=folder,
+        folder_kind=(
+            FOLDER_INBOX
+            if folder.casefold() == INBOX_FOLDER.casefold()
+            else FOLDER_CUSTOM
+        ),
+        sender_filter=DEFAULT_SENDER_FILTER,
+        is_active=True,
+    )
+
+
+def effective_account() -> MailAccount:
+    """Ящик, которым работает портал: сохранённый основной или из mail.env.
+
+    Если у сохранённого ящика нет пароля (файл правили вручную), берётся
+    ящик из mail.env: проверка почты не должна молча перестать работать.
+    """
+    account = active_account()
+    if account is not None and account.password:
+        return account
+    if env_available():
+        return _env_account()
+    return account if account is not None else _env_account()
+
+
+def is_configured() -> bool:
+    """Можно ли подключаться к IMAP: сервер, логин и пароль заданы."""
+    return effective_account().configured
+
+
+def _build_record(
+    *,
+    host: str,
+    port: int | str,
+    login: str,
+    password: str,
+    folder_kind: str,
+    folder: str,
+    sender_filter: str = DEFAULT_SENDER_FILTER,
+    auto_link: bool,
+    auto_copy_to_case: bool,
+) -> dict[str, object]:
+    """Запись ящика из проверенных значений формы.
+
+    Вторая настройка без первой не сохраняется: пока ответ не связывается
+    с делом автоматически, класть архив в папку дела некуда.
+    """
+    kind = folder_kind if folder_kind in FOLDER_KINDS else FOLDER_INBOX
+    return {
+        "host": (host or "").strip()[:MAX_HOST_LEN],
+        "port": _port(port),
+        "login": (login or "").strip()[:MAX_LOGIN_LEN],
+        "password": (password or "")[:MAX_PASSWORD_LEN],
+        "folder_kind": kind,
+        "folder": (
+            (folder or "").strip()[:MAX_FOLDER_LEN]
+            if kind == FOLDER_CUSTOM
+            else INBOX_FOLDER
+        ),
+        "sender_filter": (sender_filter or "").strip()[:MAX_SENDER_FILTER_LEN],
+        "auto_link": bool(auto_link),
+        "auto_copy_to_case": bool(auto_copy_to_case) and bool(auto_link),
+    }
+
+
+def add_account(
+    *,
+    host: str,
+    port: int | str,
+    login: str,
+    password: str,
+    folder_kind: str = FOLDER_INBOX,
+    folder: str = "",
+    sender_filter: str = DEFAULT_SENDER_FILTER,
+    auto_link: bool = True,
+    auto_copy_to_case: bool = True,
+) -> str:
+    """Добавляет ящик и возвращает его идентификатор.
+
+    Первый ящик сразу становится основным: проверке почты нужен один ящик,
+    и порталу не приходится просить выбрать его отдельной кнопкой.
+    """
+    records = _read_records()
+    record = _build_record(
+        host=host,
+        port=port,
+        login=login,
+        password=password,
+        folder_kind=folder_kind,
+        folder=folder,
+        sender_filter=sender_filter,
+        auto_link=auto_link,
+        auto_copy_to_case=auto_copy_to_case,
+    )
+    record["id"] = uuid4().hex[:12]
+    record["is_active"] = not records
+    records.append(record)
+    _write_records(records)
+    return str(record["id"])
+
+
+def update_account(
+    account_id: str,
+    *,
+    host: str,
+    port: int | str,
+    login: str,
+    password: str,
+    folder_kind: str = FOLDER_INBOX,
+    folder: str = "",
+    sender_filter: str = DEFAULT_SENDER_FILTER,
+    auto_link: bool = True,
+    auto_copy_to_case: bool = True,
+) -> bool:
+    """Сохраняет правку ящика; пустой пароль оставляет прежний.
+
+    Пароль не показывается в форме, поэтому пустое поле означает «не менять»:
+    иначе сохранение любых других правок стирало бы пароль.
+    """
+    records = _read_records()
+    for record in records:
+        if _text(record.get("id"), 32) != account_id:
+            continue
+        updated = _build_record(
+            host=host,
+            port=port,
+            login=login,
+            password=password,
+            folder_kind=folder_kind,
+            folder=folder,
+            sender_filter=sender_filter,
+            auto_link=auto_link,
+            auto_copy_to_case=auto_copy_to_case,
+        )
+        if not updated["password"]:
+            updated["password"] = str(record.get("password") or "")
+        record.update(updated)
+        _write_records(records)
+        return True
+    return False
+
+
+def delete_account(account_id: str) -> bool:
+    """Удаляет ящик; если он был основным, основным становится первый оставшийся."""
+    records = _read_records()
+    remaining = [
+        item for item in records if _text(item.get("id"), 32) != account_id
+    ]
+    if len(remaining) == len(records):
+        return False
+    if remaining and not any(
+        _flag(item.get("is_active"), default=False) for item in remaining
+    ):
+        remaining[0] = {**remaining[0], "is_active": True}
+    _write_records(remaining)
+    return True
+
+
+def set_active(account_id: str) -> bool:
+    """Делает ящик основным: его будет читать проверка почты."""
+    records = _read_records()
+    found = False
+    for record in records:
+        is_target = _text(record.get("id"), 32) == account_id
+        record["is_active"] = is_target
+        found = found or is_target
+    if not found:
+        return False
+    _write_records(records)
+    return True
+
+
+def seed_from_env() -> str | None:
+    """Сохраняет ящик из mail.env, чтобы настройки можно было править в портале.
+
+    None — mail.env не заполнен: переносить нечего. Если такой ящик уже есть,
+    возвращается его идентификатор, дубль не создаётся.
+    """
+    if not env_available():
+        return None
+    account = _env_account()
+    for record in _read_records():
+        if (
+            _text(record.get("login"), MAX_LOGIN_LEN) == account.login
+            and _text(record.get("host"), MAX_HOST_LEN) == account.host
+        ):
+            return _text(record.get("id"), 32) or None
+    return add_account(
+        host=account.host,
+        port=account.port,
+        login=account.login,
+        password=account.password,
+        folder_kind=account.folder_kind,
+        folder=account.folder,
+        sender_filter=account.sender_filter,
+    )
+
+
+def autolink_enabled() -> bool:
+    """Включена ли автоматическая привязка ответов у действующего ящика."""
+    return effective_account().auto_link
+
+

@@ -1,0 +1,273 @@
+{# Раздел «Ответы из Росреестра» в настройках: почтовый ящик, папка с письмами
+   и автоматическая обработка пришедших ответов. Адрес действий задаёт страница
+   настроек: mail_url = /settings/rosreestr-mail.
+
+   Две галки — это настройки обработки ответов:
+     — «Привязывать ответ к наследственному делу автоматически»: проверяется
+       в services/rosreestr_link_service.py, autolink_response;
+     — «Скачивать файл ответа в папку наследственного дела»: проверяется там
+       же, link_response(copy_file=...).
+   Вторая галка включается только вместе с первой и снимается вместе с ней:
+   без автопривязки архиву некуда попасть в папку дела. Связку галок без
+   перезагрузки страницы держит js/rosreestr-mail.js; без скрипта сервер
+   всё равно снимает вторую галку при сохранении (MailAccountInput).
+
+   Сохранённый пароль не показывается: при правке пустое поле означает
+   «не менять» (services/mail_settings.py, update_account). Пока сохранённых
+   ящиков нет, действует ящик из mail.env — кнопка «Взять ящик из mail.env»
+   переносит его в настройки портала.
+
+   «Проверять письма от адресата» — адрес, с которого приходят ответы
+   Росреестра (по умолчанию noreply-site@rosreestr.ru, значение задаёт
+   mail_settings.DEFAULT_SENDER_FILTER). Пока поле заполнено, проверка почты
+   читает только письма этого адресата (adapters/mail_receiver.py,
+   fetch_attachments); пустое поле — все письма в папке.
+
+   При сохранении портал проверяет доступ к папке (routes.py,
+   _mail_access_error → adapters/mail_receiver.check_mailbox): вход в ящик и
+   открытие папки только на чтение. Без доступа ящик не сохраняется, а причина
+   показывается в разделе. Кнопка «Сохранить без проверки» (skip_check)
+   сохраняет данные, когда почтовый сервер временно недоступен. #}
+{% from "_macros.html" import status_done, status_warn %}
+{% set mail_url = mail_url|default('/settings/rosreestr-mail') %}
+{% set form = mail_form|default({}) %}
+{% set form_host = form.get('host', '') %}
+{% set form_port = form.get('port', '993') %}
+{% set form_login = form.get('login', '') %}
+{% set form_folder_kind = form.get('folder_kind', 'inbox') %}
+{% set form_folder = form.get('folder', '') %}
+{% set form_sender_filter = form.get('sender_filter', 'noreply-site@rosreestr.ru') %}
+{% set form_auto_link = form.get('auto_link', True) %}
+{% set form_auto_copy = form.get('auto_copy_to_case', True) and form_auto_link %}
+{% set edit_id = mail_edit_account.id if mail_edit_account else '' %}
+
+<section class="panel">
+  {# Сообщения о результате действий нотариуса #}
+  {% if mail_created %}
+  {{ status_done("Ящик добавлен: проверка почты будет читать его письма.") }}
+  {% endif %}
+
+  {% if mail_updated %}
+  {{ status_done("Изменения сохранены: ящик и настройки обработки ответов обновлены.") }}
+  {% endif %}
+
+  {% if mail_deleted %}
+  {{ status_done("Ящик удалён из настроек портала.") }}
+  {% endif %}
+
+  {% if mail_activated %}
+  {{ status_done("Основной ящик выбран: его письма читает кнопка «Проверить почту».") }}
+  {% endif %}
+
+  {% if mail_seeded %}
+  {{ status_done("Ящик из mail.env сохранён в настройках портала: теперь его можно править здесь.") }}
+  {% endif %}
+
+  {% if mail_checked %}
+  {{ status_done("Проверка пройдена: портал подключился к ящику и открыл папку с письмами.") }}
+  {% endif %}
+
+  {% if error %}
+  {{ status_warn(error) }}
+  {% endif %}
+
+  <div class="panel__head">
+    <h2 class="panel__title">Ответы из Росреестра</h2>
+    <span class="panel__hint">Почтовый ящик, папка с письмами и обработка ответов</span>
+  </div>
+
+  {# Действующий ящик: сохранённый основной или, пока его нет, из mail.env #}
+  {% if mail_active and mail_active.configured %}
+  {% set link_hint = "автопривязка включена" if mail_active.auto_link else "автопривязка выключена" %}
+  {% set copy_hint = "копия в папку дела включена" if mail_active.auto_copy_to_case else "копия в папку дела выключена" %}
+  {{ status_done("Проверка почты: " ~ mail_active.login ~ " на " ~ mail_active.server
+     ~ ", папка «" ~ mail_active.folder ~ "», " ~ link_hint ~ ", " ~ copy_hint) }}
+  {% else %}
+  {{ status_warn("Почта не настроена: укажите сервер, логин и пароль — или заполните mail.env.") }}
+  {% endif %}
+
+  {% if mail_env_available and not mail_accounts %}
+  {{ status_warn("Пока сохранённых ящиков нет, раздел читает данные из mail.env: перенесите их в портал, чтобы менять настройки здесь.") }}
+  <form class="calc__form" method="post" action="{{ mail_url }}/from-env">
+    <div class="calc__row">
+      <button class="btn btn--ghost" type="submit">Взять ящик из mail.env</button>
+      <span class="panel__hint">Сервер, логин, пароль и папка скопируются в настройки портала</span>
+    </div>
+  </form>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel__head">
+    <h2 class="panel__title">Сохранённые ящики</h2>
+    <span class="panel__hint">Основной ящик читает проверка почты</span>
+  </div>
+
+  {% if mail_accounts %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Ящик</th>
+          <th>Папка с письмами</th>
+          <th>Обработка ответов</th>
+          <th>Действия</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in mail_accounts %}
+        <tr>
+          <td>
+            <span class="mono">{{ item.login }}</span>
+            <div class="panel__hint">{{ item.server }}</div>
+            {% if item.is_active %}<span class="status status--done">Основной</span>{% endif %}
+          </td>
+          <td>{{ item.folder }}</td>
+          <td>
+            {% if item.auto_link %}
+            <div>Привязка к делу: автоматически</div>
+            {% else %}
+            <div>Привязка к делу: вручную</div>
+            {% endif %}
+            {% if item.auto_copy_to_case %}
+            <div class="panel__hint">Копия в папку дела: автоматически</div>
+            {% else %}
+            <div class="panel__hint">Копия в папку дела: не копируется</div>
+            {% endif %}
+          </td>
+          <td>
+            <div class="calc__row">
+              <a class="btn btn--ghost" href="{{ mail_url }}?edit={{ item.id }}#mail-form">Изменить</a>
+              {% if not item.is_active %}
+              <form method="post" action="{{ mail_url }}/{{ item.id }}/active">
+                <button class="btn btn--ghost" type="submit">Сделать основным</button>
+              </form>
+              {% endif %}
+              <form method="post" action="{{ mail_url }}/{{ item.id }}/delete">
+                <button class="btn btn--ghost" type="submit">Удалить</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="panel__hint">Сохранённых ящиков нет — добавьте первый в форме ниже.</p>
+  {% endif %}
+</section>
+
+<section class="panel" id="mail-form">
+  <div class="panel__head">
+    <h2 class="panel__title">
+      {% if edit_id %}Ящик {{ form_login }}{% else %}Новый ящик{% endif %}
+    </h2>
+    <span class="panel__hint">
+      {% if edit_id %}
+      Пароль не показывается: пустое поле оставит сохранённый — с ним и пройдёт проверка
+      {% else %}
+      Первый ящик сразу становится основным
+      {% endif %}
+    </span>
+  </div>
+
+  <form class="calc__form" method="post"
+        action="{% if edit_id %}{{ mail_url }}/{{ edit_id }}/update{% else %}{{ mail_url }}{% endif %}">
+    <div class="field">
+      <label for="mail_host">Сервер IMAP</label>
+      <input id="mail_host" name="host" type="text" value="{{ form_host }}"
+             placeholder="imap.yandex.ru" autocomplete="off" spellcheck="false" required>
+    </div>
+
+    <div class="field">
+      <label for="mail_port">Порт</label>
+      <input id="mail_port" name="port" type="text" inputmode="numeric"
+             value="{{ form_port }}" placeholder="993" required>
+    </div>
+
+    <div class="field">
+      <label for="mail_login">Логин</label>
+      <input id="mail_login" name="login" type="text" value="{{ form_login }}"
+             placeholder="rosreestr@example.ru" autocomplete="username"
+             spellcheck="false" required>
+    </div>
+
+    <div class="field">
+      <label for="mail_password">Пароль</label>
+      <input id="mail_password" name="password" type="password" value=""
+             autocomplete="new-password"
+             {% if edit_id %}placeholder="Не меняется, если пусто"{% else %}required{% endif %}>
+    </div>
+
+    <div class="field">
+      <label for="mail_folder_kind">Папка с письмами</label>
+      <select id="mail_folder_kind" name="folder_kind" data-mail-folder-kind>
+        <option value="inbox" {% if form_folder_kind != 'custom' %}selected{% endif %}>Входящие (INBOX)</option>
+        <option value="custom" {% if form_folder_kind == 'custom' %}selected{% endif %}>Другая папка</option>
+      </select>
+    </div>
+
+    <div class="field" data-mail-folder-field {% if form_folder_kind != 'custom' %}hidden{% endif %}>
+      <label for="mail_folder">Имя другой папки</label>
+      <input id="mail_folder" name="folder" type="text" value="{{ form_folder }}"
+             placeholder="Rosreestr" autocomplete="off" spellcheck="false"
+             {% if form_folder_kind != 'custom' %}disabled{% endif %}>
+      <p class="panel__hint">Имя папки в почтовом ящике, как его показывает почтовая программа</p>
+    </div>
+
+    <div class="field">
+      <label for="mail_sender_filter">Проверять письма от адресата</label>
+      <input id="mail_sender_filter" name="sender_filter" type="text"
+             value="{{ form_sender_filter }}" placeholder="noreply-site@rosreestr.ru"
+             autocomplete="off" spellcheck="false">
+      <p class="panel__hint">
+        Пока поле заполнено, проверка почты читает только письма этого адреса.
+        Пустое поле — все письма в выбранной папке.
+      </p>
+    </div>
+
+    <div class="field">
+      <label class="checklist__item">
+        <input id="mail_auto_link" name="auto_link" type="checkbox" value="1"
+               data-mail-auto-link {% if form_auto_link %}checked{% endif %}>
+        <span>Привязывать ответ к наследственному делу автоматически</span>
+      </label>
+      <p class="panel__hint">
+        Ответ ищется по кадастровому номеру, затем по ФИО и дате рождения наследодателя.
+        Без этой галки ответ остаётся несвязанным до ручной привязки в разделе.
+      </p>
+    </div>
+
+    <div class="field">
+      <label class="checklist__item">
+        <input id="mail_auto_copy" name="auto_copy_to_case" type="checkbox" value="1"
+               data-mail-auto-copy {% if form_auto_copy %}checked{% endif %}
+               {% if not form_auto_link %}disabled{% endif %}>
+        <span>Скачивать файл ответа в папку наследственного дела</span>
+      </label>
+      <p class="panel__hint">
+        Включается только вместе с автоматической привязкой: архив копируется
+        в папку дела, когда ответ к нему привязан. Совпадающий файл не дублируется.
+      </p>
+    </div>
+
+    <div class="calc__row">
+      <button class="btn btn--primary" type="submit">
+        {% if edit_id %}Сохранить{% else %}Добавить ящик{% endif %}
+      </button>
+      <button class="btn btn--ghost" type="submit" name="skip_check" value="1">
+        Сохранить без проверки
+      </button>
+      {% if edit_id %}
+      <a class="btn btn--ghost" href="{{ mail_url }}">Отменить правку</a>
+      {% endif %}
+      <span class="panel__hint">
+        При сохранении портал подключается к ящику и открывает папку — ошибка
+        в пароле или имени папки видна сразу. «Сохранить без проверки» —
+        на время недоступности почтового сервера.
+      </span>
+    </div>
+  </form>
+</section>
+

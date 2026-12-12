@@ -1,0 +1,260 @@
+"""Импорт ответов Росреестра и выборки для API и HTML-раздела.
+
+Сервис связывает адаптеры (IMAP, разбор XML), файловое хранилище и БД:
+сохраняет архив, пишет строку ``rosreestr_responses``, затем пробует
+автоматически связать документ с делом. Ошибка разбора не отменяет импорт:
+архив остаётся в разделе с причиной в поле ``error``, сотрудник видит его
+в списке и может связать вручную.
+
+Транзакцией владеет сервис; про HTTP и Jinja2 он не знает.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.adapters import mail_receiver
+from app.adapters.mail_receiver import MailAttachment
+from app.adapters.rosreestr_parser import ParseError, ParsedDocument, parse_attachment
+from app.core.errors import RosreestrNotFound
+from app.models.rosreestr import Property, RosreestrResponse
+from app.repositories import rosreestr_repository as repository
+from app.schemas.rosreestr import RosreestrListParams, RosreestrSyncResult
+from app.services import (
+    mail_settings,
+    rosreestr_files,
+    rosreestr_link_service,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _first_property(
+    parsed: ParsedDocument,
+) -> tuple[str | None, str | None, str | None]:
+    """Первый объект документа для списка и поиска: номер, тип и адрес.
+
+    Доля в сводных полях ответа не хранится: при привязке к делу она берётся
+    из сохранённого архива (см. ``rosreestr_link_service``).
+    """
+    if not parsed.properties:
+        return None, None, None
+    first = parsed.properties[0]
+    return first.cadastral_number, first.object_type, first.address
+
+
+async def import_attachment(
+    db: AsyncSession, attachment: MailAttachment
+) -> tuple[RosreestrResponse, bool]:
+    """Сохраняет вложение и создаёт ответ; True — строка создана впервые.
+
+    Повторный импорт того же письма возвращает существующую строку и False.
+    Ошибка разбора XML записывается в ``error``, архив при этом остаётся:
+    документ можно разобрать вручную или связать по кадастровому номеру.
+    """
+    existing = await repository.get_by_message_id(
+        db, attachment.message_id[:500]
+    )
+    if existing is not None:
+        return existing, False
+
+    parsed: ParsedDocument | None = None
+    errors: list[str] = []
+    try:
+        parsed = await asyncio.to_thread(
+            parse_attachment, attachment.file_name, attachment.data
+        )
+    except ParseError as exc:
+        errors.append(str(exc))
+
+    stored_path: str | None = None
+    try:
+        path = await asyncio.to_thread(
+            rosreestr_files.save_archive, attachment.data, attachment.file_name
+        )
+        stored_path = str(path)
+    except OSError as exc:
+        logger.warning("Не удалось сохранить архив ответа: %s", exc)
+        errors.append(f"не удалось сохранить файл: {exc.strerror or exc}")
+
+    cadastral_number = object_type = address = None
+    if parsed is not None:
+        cadastral_number, object_type, address = _first_property(parsed)
+        if parsed.warnings:
+            logger.info(
+                "Разбор «%s»: %s", attachment.file_name, "; ".join(parsed.warnings)
+            )
+
+    response = await repository.add_response(
+        db,
+        {
+            "message_id": attachment.message_id[:500],
+            "subject": attachment.subject or None,
+            "sender": attachment.sender or None,
+            "received_at": attachment.received_at,
+            "file_name": attachment.file_name[:500],
+            "stored_path": stored_path,
+            "doc_type": parsed.doc_type if parsed is not None else None,
+            "root_tag": parsed.root_tag if parsed is not None else None,
+            "display_name": parsed.display_name if parsed is not None else None,
+            "person_fio": parsed.person_fio if parsed is not None else None,
+            "person_birth_date": (
+                parsed.person_birth_date if parsed is not None else None
+            ),
+            "cadastral_number": cadastral_number,
+            "object_type": object_type,
+            "address": address,
+            "error": "; ".join(errors) or None,
+        },
+    )
+    await db.commit()
+
+    if parsed is not None:
+        try:
+            await rosreestr_link_service.autolink_response(
+                db, response, parsed.properties
+            )
+        except Exception:  # noqa: BLE001 — импорт уже сохранён
+            await db.rollback()
+            logger.exception("Автопривязка ответа %s не удалась", response.id)
+            refreshed = await repository.get_response(db, response.id)
+            if refreshed is not None:
+                response = refreshed
+    return response, True
+
+
+async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
+    """Проверяет почту и импортирует вложения; ошибки писем — в ответе.
+
+    Ящик берётся из настроек раздела: сохранённый основной или, пока его нет,
+    из mail.env. Проверка IMAP блокирующая, поэтому идёт в пуле потоков.
+    Сбой одного вложения не отменяет остальные: причина попадает в ``errors``.
+    """
+    account = await asyncio.to_thread(mail_settings.effective_account)
+    mailbox = mail_receiver.Mailbox(
+        host=account.host,
+        port=account.port,
+        user=account.login,
+        password=account.password,
+        folder=account.folder,
+        sender_filter=account.sender_filter,
+    )
+    try:
+        fetched = await asyncio.to_thread(
+            mail_receiver.fetch_attachments, mailbox
+        )
+    except mail_receiver.MailError as exc:
+        return RosreestrSyncResult(errors=[str(exc)])
+    if not fetched.configured:
+        return RosreestrSyncResult(
+            configured=False,
+            errors=[mail_settings.NOT_CONFIGURED_MESSAGE],
+        )
+
+    added = skipped = linked = 0
+    errors = list(fetched.errors)
+    for attachment in fetched.attachments:
+        try:
+            response, created = await import_attachment(db, attachment)
+        except Exception as exc:  # noqa: BLE001 — пакетная операция продолжается
+            await db.rollback()
+            logger.exception("Импорт «%s» не удался", attachment.file_name)
+            errors.append(f"«{attachment.file_name}»: {exc}")
+            continue
+        if created:
+            added += 1
+            if response.case_id is not None:
+                linked += 1
+        else:
+            skipped += 1
+    return RosreestrSyncResult(
+        configured=True,
+        scanned=fetched.scanned,
+        added=added,
+        skipped=skipped,
+        linked=linked,
+        errors=errors,
+    )
+
+
+async def list_responses(
+    db: AsyncSession, params: RosreestrListParams
+) -> tuple[list[RosreestrResponse], int, dict[int, str]]:
+    """Порция ответов, общее число и номера связанных дел для списка."""
+    items = await repository.list_responses(
+        db, limit=params.limit, offset=params.offset, **params.filters()
+    )
+    total = await repository.count_responses(db, **params.filters())
+    numbers = await repository.case_numbers(
+        db, [item.case_id for item in items if item.case_id is not None]
+    )
+    return items, total, numbers
+
+
+async def get_response(
+    db: AsyncSession, response_id: int
+) -> RosreestrResponse:
+    """Ответ или RosreestrNotFound (404 ROSREESTR_NOT_FOUND)."""
+    response = await repository.get_response(db, response_id)
+    if response is None:
+        raise RosreestrNotFound()
+    return response
+
+
+async def get_details(
+    db: AsyncSession, response_id: int
+) -> tuple[RosreestrResponse, list[Property]]:
+    """Ответ и созданные им объекты недвижимости."""
+    response = await get_response(db, response_id)
+    properties = await repository.list_properties_by_response(db, response.id)
+    return response, properties
+
+
+async def delete_response(db: AsyncSession, response_id: int) -> None:
+    """Удаляет ответ вместе с сохранённым архивом; нет ответа — 404.
+
+    Объекты недвижимости, созданные ответом, остаются в наследственном деле:
+    у них очищается только ``source_response_id`` (ON DELETE SET NULL). Так
+    история объектов дела не теряется, а сам ответ и его файл исчезают.
+    Файл удаляется после коммита: если запись уже удалена, осиротевший файл
+    безопаснее оставить, чем получить строку без архива.
+    """
+    response = await get_response(db, response_id)
+    stored_path = response.stored_path
+    await repository.delete_response(db, response)
+    await db.commit()
+    if stored_path:
+        await asyncio.to_thread(rosreestr_files.remove_file, stored_path)
+
+
+async def list_for_case(
+    db: AsyncSession, case_id: int
+) -> list[RosreestrResponse]:
+    """Ответы, связанные с наследственным делом."""
+    return await repository.list_for_case(db, case_id)
+
+
+async def list_properties(
+    db: AsyncSession, case_id: int
+) -> list[Property]:
+    """Объекты недвижимости наследственного дела."""
+    return await repository.list_properties(db, case_id)
+
+
+async def delete_property(
+    db: AsyncSession, case_id: int, property_id: int
+) -> None:
+    """Удаляет объект недвижимости из карточки наследственного дела.
+
+    Фильтр по ``case_id`` не даёт удалить строку чужого дела. Повторная
+    отправка формы уже удалённого объекта — тот же результат без ошибки.
+    """
+    await repository.delete_property(db, case_id, property_id)
+    await db.commit()
+
+
+def file_path(response: RosreestrResponse):
+    """Путь к сохранённому архиву ответа или None (файл удалён/утерян)."""
+    return rosreestr_files.resolve_path(response.stored_path)

@@ -1,7 +1,14 @@
-"""Схемы (Pydantic) модуля «Настройки»: тарифы и шаблоны карточек «Задач»."""
+"""Схемы (Pydantic) модуля «Настройки»: тарифы, шаблоны карточек и почта.
+
+Пределы полей ящика Росреестра берутся из ``app.services.mail_settings``:
+форма и файл настроек проверяют одни и те же значения, поэтому разойтись
+они не могут.
+"""
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
+
+from app.services import mail_settings
 
 # Границы поля «Вид имущества»
 MAX_ASSET_TYPE = 200
@@ -85,4 +92,157 @@ class CardTemplateInput(BaseModel):
             raise ValueError(
                 f"Пунктов проверки слишком много (максимум {MAX_TEMPLATE_CHECKS})"
             )
+
+
+class MailAccountInput(BaseModel):
+    """Данные формы ящика Росреестра: сервер, вход, папка и обработка ответов.
+
+    ``sender_filter`` — поле «Проверять письма от адресата»: заполненное поле
+    ограничивает чтение почты письмами этого адреса, пустое — читаются все
+    письма в папке. Новый ящик открывается со значением по умолчанию
+    (``noreply-site@rosreestr.ru``).
+
+    Вторая настройка обработки (копия архива в папку дела) действует только
+    вместе с первой (автоматическая привязка к делу): без привязки архиву
+    некуда попасть. Поэтому отметка второй галки без первой не сохраняется.
+    """
+
+    host: str = ""
+    port: int = mail_settings.DEFAULT_PORT
+    login: str = ""
+    password: str = ""
+    folder_kind: str = mail_settings.FOLDER_INBOX
+    folder: str = ""
+    sender_filter: str = mail_settings.DEFAULT_SENDER_FILTER
+    auto_link: bool = False
+    auto_copy_to_case: bool = False
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        """Сервер IMAP: имя хоста или адрес без пробелов внутри."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Сервер почты обязателен")
+        if len(cleaned) > mail_settings.MAX_HOST_LEN:
+            raise ValueError(
+                "Адрес сервера слишком длинный "
+                f"(максимум {mail_settings.MAX_HOST_LEN} символов)"
+            )
+        if " " in cleaned:
+            raise ValueError("В адресе сервера не должно быть пробелов")
+        return cleaned
+
+    @field_validator("port", mode="before")
+    @classmethod
+    def prepare_port(cls, value: Any) -> Any:
+        """Принимает порт из формы: пустое значение и мусор — ошибка."""
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError("Порт обязателен")
+            try:
+                return int(cleaned)
+            except ValueError as exc:
+                raise ValueError("Порт должен быть целым числом") from exc
+        return value
+
+    @field_validator("port")
+    @classmethod
+    def validate_port(cls, value: int) -> int:
+        """Порт — целое число в допустимых пределах."""
+        if not mail_settings.MIN_PORT <= value <= mail_settings.MAX_PORT:
+            raise ValueError(
+                f"Порт должен быть от {mail_settings.MIN_PORT} "
+                f"до {mail_settings.MAX_PORT}"
+            )
+        return value
+
+    @field_validator("login")
+    @classmethod
+    def validate_login(cls, value: str) -> str:
+        """Логин почтового ящика обязателен."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Логин обязателен")
+        if len(cleaned) > mail_settings.MAX_LOGIN_LEN:
+            raise ValueError(
+                "Логин слишком длинный "
+                f"(максимум {mail_settings.MAX_LOGIN_LEN} символов)"
+            )
+        return cleaned
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        """Пароль не обрезается: пробелы по краям могут быть его частью."""
+        if len(value) > mail_settings.MAX_PASSWORD_LEN:
+            raise ValueError(
+                "Пароль слишком длинный "
+                f"(максимум {mail_settings.MAX_PASSWORD_LEN} символов)"
+            )
+        return value
+
+    @field_validator("folder_kind")
+    @classmethod
+    def validate_folder_kind(cls, value: str) -> str:
+        """Вид папки: входящие или своя; неизвестное значение — входящие."""
+        cleaned = value.strip().casefold()
+        if cleaned not in mail_settings.FOLDER_KINDS:
+            return mail_settings.FOLDER_INBOX
+        return cleaned
+
+    @field_validator("folder")
+    @classmethod
+    def validate_folder(cls, value: str) -> str:
+        """Имя своей папки: без кавычки — она ломает выбор папки в IMAP."""
+        cleaned = value.strip()
+        if len(cleaned) > mail_settings.MAX_FOLDER_LEN:
+            raise ValueError(
+                "Имя папки слишком длинное "
+                f"(максимум {mail_settings.MAX_FOLDER_LEN} символов)"
+            )
+        if '"' in cleaned:
+            raise ValueError("В имени папки нельзя использовать кавычку")
+        return cleaned
+
+    @field_validator("sender_filter")
+    @classmethod
+    def validate_sender_filter(cls, value: str) -> str:
+        """Адрес отправителя: пусто — все письма, иначе почтовый адрес.
+
+        Фильтр попадает в команду ``SEARCH FROM`` IMAP, поэтому одиночная
+        кавычка и пробелы в адресе ломали бы запрос к папке.
+        """
+        cleaned = value.strip()
+        if len(cleaned) > mail_settings.MAX_SENDER_FILTER_LEN:
+            raise ValueError(
+                "Адрес отправителя слишком длинный "
+                f"(максимум {mail_settings.MAX_SENDER_FILTER_LEN} символов)"
+            )
+        if not cleaned:
+            return ""
+        if '"' in cleaned or any(char.isspace() for char in cleaned):
+            raise ValueError("Адрес отправителя не должен содержать кавычек и пробелов")
+        if "@" not in cleaned:
+            raise ValueError("Адрес отправителя должен содержать «@»")
+        return cleaned
+
+    @model_validator(mode="after")
+    def normalize_flags(self) -> "MailAccountInput":
+        """Согласует папку и настройки обработки ответов.
+
+        Для «входящих» имя папки не нужно; для своей папки оно обязательно.
+        Отметка «скачивать в папку дела» без автоматической привязки
+        снимается: без привязки архиву некуда попасть.
+        """
+        if self.folder_kind == mail_settings.FOLDER_CUSTOM:
+            if not self.folder:
+                raise ValueError("Укажите папку с письмами Росреестра")
+        else:
+            self.folder = ""
+        if not self.auto_link:
+            self.auto_copy_to_case = False
+        return self
+
         return cleaned

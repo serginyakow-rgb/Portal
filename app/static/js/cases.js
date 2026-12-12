@@ -1,8 +1,9 @@
-/* Карточка наследственного дела (/cases/{id}): подтверждение удаления.
-   Своё окно вместо window.confirm(): у браузерного сверху печатается служебная
-   строка «Подтвердите действие на сайте 127.0.0.1», а правила проекта требуют
-   свой диалог. Без скрипта карточка остаётся обычной формой — удаление
-   начинается сразу после нажатия кнопки. */
+/* Карточка наследственного дела (/cases/{id}) и карточка ответа Росреестра:
+   подтверждение удаления/отвязки. Своё окно вместо window.confirm(): у
+   браузерного сверху печатается служебная строка «Подтвердите действие на
+   сайте 127.0.0.1», а правила проекта требуют свой диалог. Без скрипта
+   карточка остаётся обычной формой — действие начинается сразу после нажатия
+   кнопки. */
 (function () {
   "use strict";
 
@@ -14,6 +15,9 @@
   var textNode = dialog.querySelector("[data-case-confirm-text]");
   var cancelButton = dialog.querySelector("[data-case-confirm-cancel]");
   var acceptButton = dialog.querySelector("[data-case-confirm-accept]");
+  // Надпись кнопки по умолчанию: у карточки дела это «Удалить», у ответа
+  // Росреестра — «Отвязать»; формы с data-confirm-action подменяют её
+  var defaultAcceptText = acceptButton ? acceptButton.textContent : "";
   // Форма удаления, ожидающая подтверждения
   var pendingForm = null;
 
@@ -76,6 +80,13 @@
     pendingForm = form;
     if (textNode) {
       textNode.textContent = message;
+    }
+    // У одной карточки бывает несколько действий: подпись кнопки берём
+    // у нажатой кнопки/формы, иначе оставляем исходную
+    var action = (submitter && submitter.getAttribute("data-confirm-action"))
+      || form.getAttribute("data-confirm-action");
+    if (acceptButton) {
+      acceptButton.textContent = action || defaultAcceptText;
     }
     dialog.showModal();
   });

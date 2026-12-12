@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_warn, status_done %}
+
+{# Ответы из Росреестра: письма с ZIP-архивами, их тип, первый объект и
+   связанное дело. Проверка почты и автопривязка — POST-формы в шапке;
+   результат приходит в адресе страницы (PRG). Панель фильтров обновляет
+   список сама (data-autosubmit — app.js), кнопка «Найти» остаётся для
+   клавиатуры. #}
+
+{% block content %}
+{% set has_filters = filters.doc_type or filters.status or filters.search %}
+
+<section class="panel panel--registry">
+  <div class="panel__head">
+    <h1 class="panel__title">Ответы из Росреестра</h1>
+    <span class="panel__hint">Всего: {{ total }}</span>
+    <div class="registry-actions">
+      <form method="post" action="/rosreestr/sync">
+        <button class="btn btn--primary" type="submit">Проверить почту</button>
+      </form>
+      <form method="post" action="/rosreestr/autolink">
+        <button class="btn btn--ghost" type="submit"
+                {% if not autolink_enabled %}disabled title="Автоматическая привязка выключена в настройках портала"{% endif %}>Автопривязка</button>
+      </form>
+    </div>
+  </div>
+
+  {% if sync_result %}
+  {{ status_done("Почта проверена: писем " ~ sync_result.scanned ~ ", добавлено "
+     ~ sync_result.added ~ ", пропущено " ~ sync_result.skipped ~ ", связано "
+     ~ sync_result.linked) }}
+  {% if sync_result.errors %}
+  {{ status_warn("Ошибок при проверке почты: " ~ sync_result.errors) }}
+  {% endif %}
+  {% endif %}
+
+  {% if autolink_result %}
+  {{ status_done("Автопривязка: связано " ~ autolink_result.linked ~ " из "
+     ~ autolink_result.checked ~ " несвязанных ответов") }}
+  {% endif %}
+
+  {% if autolink_disabled %}
+  {{ status_warn("Автоматическая привязка выключена в настройках портала: ответы связываются вручную. Включить её можно в разделе «Настройки → Ответы из Росреестра».") }}
+  {% endif %}
+
+  {% if deleted %}
+  {{ status_done("Ответ Росреестра удалён вместе с сохранённым архивом.") }}
+  {% endif %}
+
+  {% if error %}
+  {{ status_warn(error) }}
+  {% endif %}
+
+  <form class="calc__form registry-filters" method="get" action="/rosreestr/">
+    <div class="field">
+      <label for="filter-search">Поиск</label>
+      <input id="filter-search" name="search" type="search" autocomplete="off"
+             value="{{ filters.search }}"
+             placeholder="Документ, ФИО, кадастровый номер"
+             data-autosubmit>
+    </div>
+    <div class="field">
+      <label for="filter-doc-type">Тип документа</label>
+      <select id="filter-doc-type" name="doc_type" data-autosubmit>
+        <option value="">Все типы</option>
+        {% for doc_type in doc_types %}
+        <option value="{{ doc_type }}" {% if filters.doc_type == doc_type %}selected{% endif %}>{{ doc_type }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="filter-status">Статус</label>
+      <select id="filter-status" name="status" data-autosubmit>
+        <option value="">Все ответы</option>
+        <option value="linked" {% if filters.status == 'linked' %}selected{% endif %}>Связано с делом</option>
+        <option value="unlinked" {% if filters.status == 'unlinked' %}selected{% endif %}>Не связано</option>
+      </select>
+    </div>
+    <div class="calc__row registry-filters__actions">
+      <div class="registry-filters__buttons">
+        <a class="btn btn--ghost" href="/rosreestr/">Сбросить фильтр</a>
+        <button class="btn btn--primary" type="submit">Найти</button>
+      </div>
+      {% if pages > 1 %}
+      {% set query = ('&' ~ list_query) if list_query else '' %}
+      <nav class="registry-pager" aria-label="Страницы ответов">
+        {% if page > 1 %}
+        <a class="btn btn--ghost" href="/rosreestr/?page={{ page - 1 }}{{ query }}">Назад</a>
+        {% endif %}
+        <span class="panel__hint">Стр. {{ page }} из {{ pages }}</span>
+        {% if page < pages %}
+        <a class="btn btn--ghost" href="/rosreestr/?page={{ page + 1 }}{{ query }}">Вперёд</a>
+        {% endif %}
+      </nav>
+      {% endif %}
+    </div>
+  </form>
+
+  <div class="table-wrap">
+    <table class="table table--registry table--rosreestr">
+      <thead>
+        <tr>
+          <th>Получено</th>
+          <th>Документ</th>
+          <th>Объект</th>
+          <th>Дело</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td class="mono">{{ item.received_at.strftime('%d.%m.%Y %H:%M') }}</td>
+          <td>
+            <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
+            {% if item.error %}<span class="status status--warn">Ошибка разбора</span>{% endif %}
+          </td>
+          <td>
+            {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% endif %}
+            {% if item.object_type %}<div class="panel__hint">{{ item.object_type }}</div>{% endif %}
+            {% if item.address %}
+            <div class="panel__hint" title="{{ item.address }}">{{ item.address|truncate(80, True, '…') }}</div>
+            {% endif %}
+            {% if not item.cadastral_number and not item.object_type and not item.address %}—{% endif %}
+          </td>
+          <td>
+            {% if item.case_id %}
+            <a class="table__link" href="/cases/{{ item.case_id }}">{{ numbers.get(item.case_id) or ('Дело #' ~ item.case_id) }}</a>
+            {% if item.link_source %}
+            <div class="panel__hint">{{ link_sources.get(item.link_source, item.link_source) }}</div>
+            {% endif %}
+            {% else %}
+            <span class="status status--muted">Не связано</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="4">
+            {% if has_filters %}
+            По заданным условиям ответов не найдено.
+            {% else %}
+            Ответов пока нет — нажмите «Проверить почту».
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

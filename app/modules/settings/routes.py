@@ -6,6 +6,7 @@
 import logging
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -14,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from app.adapters import mail_receiver
 from app.core import folder_dialog
 from app.core.database import get_db
 from app.core.templating import render
@@ -37,6 +39,7 @@ from app.modules.settings.schemas import (
     MAX_TEMPLATE_CHECKS,
     CardTemplateInput,
     InheritanceTariffInput,
+    MailAccountInput,
 )
 from app.modules.settings.service import (
     create_card_template,
@@ -50,6 +53,7 @@ from app.modules.settings.service import (
     update_card_template,
     update_inheritance_tariff,
 )
+from app.services import mail_settings
 
 router = APIRouter(tags=["settings"])
 
@@ -67,6 +71,10 @@ SETTINGS_INHERITANCE_TARIFF = "inheritance_tariff"
 SETTINGS_INHERITANCE_CASES = "inheritance_cases"
 SETTINGS_GOOGLE_CALENDAR = "google_calendar"
 SETTINGS_CARD_TEMPLATES = "card_templates"
+SETTINGS_ROSREESTR_MAIL = "rosreestr_mail"
+
+# Адрес раздела «Ответы из Росреестра» (ящик, папка и обработка ответов)
+ROSREESTR_MAIL_URL = "/settings/rosreestr-mail"
 
 # Адреса действий раздела «Связь с Google Календарём»
 GOOGLE_CALENDAR_URL = "/settings/google-calendar"
@@ -115,6 +123,18 @@ def _render_settings(
     google_uploaded: bool = False,
     google_deleted: bool = False,
     google_disconnected: bool = False,
+    mail_accounts: list[mail_settings.MailAccountView] | None = None,
+    mail_edit_account: mail_settings.MailAccountView | None = None,
+    mail_form: dict[str, Any] | None = None,
+    mail_active: mail_settings.MailAccount | None = None,
+    mail_env_available: bool = False,
+    mail_url: str = ROSREESTR_MAIL_URL,
+    mail_created: bool = False,
+    mail_updated: bool = False,
+    mail_deleted: bool = False,
+    mail_activated: bool = False,
+    mail_seeded: bool = False,
+    mail_checked: bool = False,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """Рендерит страницу настроек с выбранным разделом справа от меню."""
@@ -159,6 +179,18 @@ def _render_settings(
         google_uploaded=google_uploaded,
         google_deleted=google_deleted,
         google_disconnected=google_disconnected,
+        mail_accounts=mail_accounts or [],
+        mail_edit_account=mail_edit_account,
+        mail_form=mail_form or {},
+        mail_active=mail_active,
+        mail_env_available=mail_env_available,
+        mail_url=mail_url,
+        mail_created=mail_created,
+        mail_updated=mail_updated,
+        mail_deleted=mail_deleted,
+        mail_activated=mail_activated,
+        mail_seeded=mail_seeded,
+        mail_checked=mail_checked,
         status_code=status_code,
     )
 
@@ -1224,3 +1256,520 @@ async def settings_google_calendar_test_event(
             status_code=status.HTTP_400_BAD_REQUEST,
         )
     return RedirectResponse(GOOGLE_CALENDAR_URL, status_code=status.HTTP_303_SEE_OTHER)
+
+
+
+def _mail_form_values(
+    account: mail_settings.MailAccountView | None = None,
+) -> dict[str, Any]:
+    """Значения полей формы: сохранённый ящик или значения нового ящика.
+
+    Новый ящик открывается с включёнными настройками обработки ответов: так
+    портал ведёт себя как до появления файла настроек, а выключить их можно
+    снятой галкой. Поле «Проверять письма от адресата» тоже заполнено
+    значением по умолчанию.
+    """
+    if account is None:
+        return {
+            "host": "",
+            "port": str(mail_settings.DEFAULT_PORT),
+            "login": "",
+            "folder_kind": mail_settings.FOLDER_INBOX,
+            "folder": "",
+            "sender_filter": mail_settings.DEFAULT_SENDER_FILTER,
+            "auto_link": True,
+            "auto_copy_to_case": True,
+        }
+    return {
+        "host": account.host,
+        "port": str(account.port),
+        "login": account.login,
+        "folder_kind": account.folder_kind,
+        "folder": (
+            account.folder
+            if account.folder_kind == mail_settings.FOLDER_CUSTOM
+            else ""
+        ),
+        "sender_filter": account.sender_filter,
+        "auto_link": account.auto_link,
+        "auto_copy_to_case": account.auto_copy_to_case,
+    }
+
+
+def _mail_form_from_post(
+    *,
+    host: str,
+    port: str,
+    login: str,
+    folder_kind: str,
+    folder: str,
+    sender_filter: str,
+    auto_link: str,
+    auto_copy_to_case: str,
+) -> dict[str, Any]:
+    """Введённые значения формы — чтобы вернуть их после ошибки проверки.
+
+    Пароль в черновик не попадает: страница настроек его не показывает,
+    иначе он остался бы в исходном коде открытой страницы.
+    """
+    kind = folder_kind.strip().casefold()
+    return {
+        "host": host,
+        "port": port,
+        "login": login,
+        "folder_kind": (
+            kind if kind in mail_settings.FOLDER_KINDS else mail_settings.FOLDER_INBOX
+        ),
+        "folder": folder,
+        "sender_filter": sender_filter,
+        "auto_link": bool(auto_link.strip()),
+        "auto_copy_to_case": bool(auto_copy_to_case.strip()),
+    }
+
+
+def _mail_account_input(
+    *,
+    host: str,
+    port: str,
+    login: str,
+    password: str,
+    folder_kind: str,
+    folder: str,
+    sender_filter: str,
+    auto_link: str,
+    auto_copy_to_case: str,
+) -> MailAccountInput:
+    """Данные формы ящика: чек-боксы приходят строкой «1» или не приходят вовсе."""
+    return MailAccountInput(
+        host=host,
+        port=port,
+        login=login,
+        password=password,
+        folder_kind=folder_kind,
+        folder=folder,
+        sender_filter=sender_filter,
+        auto_link=bool(auto_link.strip()),
+        auto_copy_to_case=bool(auto_copy_to_case.strip()),
+    )
+
+
+def _mailbox_for_check(
+    data: MailAccountInput, password: str
+) -> mail_receiver.Mailbox:
+    """Ящик для проверки доступа к папке при сохранении настроек.
+
+    Пароль передаётся отдельно: при правке пустое поле пароля означает
+    «не менять», и проверка должна идти с сохранённым паролем. Папка
+    «Входящие» в форме пустая — в IMAP ей соответствует ``INBOX``.
+    """
+    return mail_receiver.Mailbox(
+        host=data.host,
+        port=data.port,
+        user=data.login,
+        password=password,
+        folder=data.folder or mail_settings.INBOX_FOLDER,
+    )
+
+
+async def _mail_access_error(mailbox: mail_receiver.Mailbox) -> str | None:
+    """Проверяет доступ к ящику и папке: None — доступ есть, иначе причина.
+
+    Проверка блокирующая (IMAP), поэтому выполняется в пуле потоков:
+    страница ждёт ответ, но остальные запросы портала не останавливаются.
+    Текст причины показывается нотариусу; пароль в него не попадает.
+    """
+    try:
+        status = await run_in_threadpool(mail_receiver.check_mailbox, mailbox)
+    except mail_receiver.MailError as exc:
+        return str(exc)
+    logger.info(
+        "Проверка почты: папка «%s» доступна, писем: %s",
+        status.folder,
+        status.messages,
+    )
+    return None
+
+
+async def _render_rosreestr_mail_section(
+    request: Request,
+    user: User,
+    *,
+    edit_id: str = "",
+    form: dict[str, Any] | None = None,
+    error: str | None = None,
+    created: bool = False,
+    updated: bool = False,
+    deleted: bool = False,
+    activated: bool = False,
+    seeded: bool = False,
+    checked: bool = False,
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    """Рендерит раздел «Ответы из Росреестра» с текущим списком ящиков.
+
+    ``form`` — введённые значения после ошибки проверки; без него поля
+    заполняются сохранённым ящиком, открытым на правку (``edit_id``).
+    ``checked`` — сохранение прошло проверку доступа к папке. Подписи
+    checkbox читает шаблон, а действующий ящик (сохранённый или из mail.env)
+    страница показывает строкой статуса.
+    """
+    accounts = await run_in_threadpool(mail_settings.list_accounts)
+    edit_account = (
+        next((item for item in accounts if item.id == edit_id), None)
+        if edit_id
+        else None
+    )
+    return _render_settings(
+        request,
+        user,
+        settings_section=SETTINGS_ROSREESTR_MAIL,
+        mail_accounts=accounts,
+        mail_edit_account=edit_account,
+        mail_form=form or _mail_form_values(edit_account),
+        mail_active=await run_in_threadpool(mail_settings.effective_account),
+        mail_env_available=await run_in_threadpool(mail_settings.env_available),
+        mail_url=ROSREESTR_MAIL_URL,
+        mail_created=created,
+        mail_updated=updated,
+        mail_deleted=deleted,
+        mail_activated=activated,
+        mail_seeded=seeded,
+        mail_checked=checked,
+        error=error,
+        status_code=status_code,
+    )
+
+
+@router.get(ROSREESTR_MAIL_URL, response_class=HTMLResponse, response_model=None)
+async def settings_rosreestr_mail_page(
+    request: Request,
+    user: AdminUser,
+    created: bool = False,
+    updated: bool = False,
+    deleted: bool = False,
+    activated: bool = False,
+    seeded: bool = False,
+    checked: bool = False,
+    edit: str = "",
+    error: str | None = None,
+) -> HTMLResponse:
+    """Раздел «Ответы из Росреестра»: ящик, папка с письмами и обработка.
+
+    Ссылка «Изменить» несёт ``?edit=<id>``: форма заполняется сохранённым
+    ящиком, пароль при этом остаётся пустым («не менять»). ``checked``
+    приходит после сохранения, которое прошло проверку доступа к папке;
+    ``error`` — после действий с ящиком, которые завершились отказом.
+    """
+    return await _render_rosreestr_mail_section(
+        request,
+        user,
+        edit_id=edit,
+        created=created,
+        updated=updated,
+        deleted=deleted,
+        activated=activated,
+        seeded=seeded,
+        checked=checked,
+        error=error,
+    )
+
+
+@router.post(ROSREESTR_MAIL_URL, response_class=HTMLResponse, response_model=None)
+async def settings_rosreestr_mail_create(
+    request: Request,
+    user: AdminUser,
+    host: Annotated[str, Form()] = "",
+    port: Annotated[str, Form()] = str(mail_settings.DEFAULT_PORT),
+    login: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
+    folder_kind: Annotated[str, Form()] = mail_settings.FOLDER_INBOX,
+    folder: Annotated[str, Form()] = "",
+    # FastAPI подставляет значение по умолчанию и для пустого поля формы,
+    # поэтому адрес по умолчанию задаёт сама форма (``_mail_form_values``),
+    # а пустая строка здесь означает «читать все письма».
+    sender_filter: Annotated[str, Form()] = "",
+    auto_link: Annotated[str, Form()] = "",
+    auto_copy_to_case: Annotated[str, Form()] = "",
+    skip_check: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    """Добавляет почтовый ящик Росреестра и возвращается в раздел.
+
+    Перед сохранением портал проверяет доступ к папке: вход в ящик и
+    открытие папки только на чтение. Без доступа ящик не сохраняется —
+    иначе ошибка в пароле или имени папки всплыла бы позже, при проверке
+    почты. ``skip_check`` — кнопка «Сохранить без проверки»: ею пользуются,
+    когда почтовый сервер временно недоступен.
+    """
+    form = _mail_form_from_post(
+        host=host,
+        port=port,
+        login=login,
+        folder_kind=folder_kind,
+        folder=folder,
+        sender_filter=sender_filter,
+        auto_link=auto_link,
+        auto_copy_to_case=auto_copy_to_case,
+    )
+    try:
+        data = _mail_account_input(
+            host=host,
+            port=port,
+            login=login,
+            password=password,
+            folder_kind=folder_kind,
+            folder=folder,
+            sender_filter=sender_filter,
+            auto_link=auto_link,
+            auto_copy_to_case=auto_copy_to_case,
+        )
+    except ValidationError as exc:
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            form=form,
+            error=_validation_message(exc),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not data.password:
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            form=form,
+            error="Пароль обязателен: без него портал не подключится к ящику",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not skip_check.strip():
+        check_error = await _mail_access_error(
+            _mailbox_for_check(data, data.password)
+        )
+        if check_error:
+            return await _render_rosreestr_mail_section(
+                request,
+                user,
+                form=form,
+                error=(
+                    f"Проверка не пройдена: {check_error}. "
+                    "Ящик не сохранён — исправьте данные или нажмите "
+                    "«Сохранить без проверки»."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+    try:
+        await run_in_threadpool(
+            mail_settings.add_account,
+            host=data.host,
+            port=data.port,
+            login=data.login,
+            password=data.password,
+            folder_kind=data.folder_kind,
+            folder=data.folder,
+            sender_filter=data.sender_filter,
+            auto_link=data.auto_link,
+            auto_copy_to_case=data.auto_copy_to_case,
+        )
+    except OSError:
+        logger.exception("Не удалось сохранить настройки почты Росреестра")
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            form=form,
+            error=(
+                "Не удалось сохранить настройку: проверьте права на папку "
+                "портала"
+            ),
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    query = "created=1" if skip_check.strip() else "created=1&checked=1"
+    return RedirectResponse(
+        f"{ROSREESTR_MAIL_URL}?{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(
+    f"{ROSREESTR_MAIL_URL}/{{account_id}}/update",
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_rosreestr_mail_update(
+    request: Request,
+    user: AdminUser,
+    account_id: str,
+    host: Annotated[str, Form()] = "",
+    port: Annotated[str, Form()] = str(mail_settings.DEFAULT_PORT),
+    login: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
+    folder_kind: Annotated[str, Form()] = mail_settings.FOLDER_INBOX,
+    folder: Annotated[str, Form()] = "",
+    # Пустая строка — «читать все письма»: FastAPI подставляет значение по
+    # умолчанию и для пустого поля формы, поэтому адрес по умолчанию задаёт
+    # сама форма при открытии ящика на правку.
+    sender_filter: Annotated[str, Form()] = "",
+    auto_link: Annotated[str, Form()] = "",
+    auto_copy_to_case: Annotated[str, Form()] = "",
+    skip_check: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    """Сохраняет правку ящика; пустой пароль оставляет сохранённый.
+
+    Перед сохранением проверяется доступ к папке — с сохранённым паролем,
+    если поле пароля пустое. Без доступа настройки не меняются: иначе
+    действующий ящик можно было бы сломать опечаткой в имени папки.
+    ``skip_check`` — кнопка «Сохранить без проверки» на время недоступности
+    почтового сервера.
+    """
+    target = await run_in_threadpool(mail_settings.get_account, account_id)
+    if target is None:
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            error="Ящик для изменения не найден",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+    form = _mail_form_from_post(
+        host=host,
+        port=port,
+        login=login,
+        folder_kind=folder_kind,
+        folder=folder,
+        sender_filter=sender_filter,
+        auto_link=auto_link,
+        auto_copy_to_case=auto_copy_to_case,
+    )
+    try:
+        data = _mail_account_input(
+            host=host,
+            port=port,
+            login=login,
+            password=password,
+            folder_kind=folder_kind,
+            folder=folder,
+            sender_filter=sender_filter,
+            auto_link=auto_link,
+            auto_copy_to_case=auto_copy_to_case,
+        )
+    except ValidationError as exc:
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            edit_id=account_id,
+            form=form,
+            error=_validation_message(exc),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Пустое поле пароля означает «не менять»: проверка идёт с сохранённым
+    password = data.password or target.password
+    if not skip_check.strip():
+        check_error = await _mail_access_error(_mailbox_for_check(data, password))
+        if check_error:
+            return await _render_rosreestr_mail_section(
+                request,
+                user,
+                edit_id=account_id,
+                form=form,
+                error=(
+                    f"Проверка не пройдена: {check_error}. "
+                    "Изменения не сохранены — исправьте данные или нажмите "
+                    "«Сохранить без проверки»."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+    try:
+        saved = await run_in_threadpool(
+            mail_settings.update_account,
+            account_id,
+            host=data.host,
+            port=data.port,
+            login=data.login,
+            password=data.password,
+            folder_kind=data.folder_kind,
+            folder=data.folder,
+            sender_filter=data.sender_filter,
+            auto_link=data.auto_link,
+            auto_copy_to_case=data.auto_copy_to_case,
+        )
+    except OSError:
+        logger.exception("Не удалось сохранить настройки почты Росреестра")
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            edit_id=account_id,
+            form=form,
+            error=(
+                "Не удалось сохранить настройку: проверьте права на папку "
+                "портала"
+            ),
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    if not saved:
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            error="Ящик для изменения не найден",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    query = "updated=1" if skip_check.strip() else "updated=1&checked=1"
+    return RedirectResponse(
+        f"{ROSREESTR_MAIL_URL}?{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(f"{ROSREESTR_MAIL_URL}/{{account_id}}/delete", response_model=None)
+async def settings_rosreestr_mail_delete(
+    user: AdminUser, account_id: str
+) -> RedirectResponse:
+    """Удаляет ящик из настроек: письма в нём портал больше не читает."""
+    removed = await run_in_threadpool(mail_settings.delete_account, account_id)
+    query = "deleted=1" if removed else urlencode({"error": "Ящик уже удалён"})
+    return RedirectResponse(
+        f"{ROSREESTR_MAIL_URL}?{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(f"{ROSREESTR_MAIL_URL}/{{account_id}}/active", response_model=None)
+async def settings_rosreestr_mail_activate(
+    user: AdminUser, account_id: str
+) -> RedirectResponse:
+    """Делает ящик основным: его читает кнопка «Проверить почту»."""
+    activated = await run_in_threadpool(mail_settings.set_active, account_id)
+    query = "activated=1" if activated else urlencode({"error": "Ящик не найден"})
+    return RedirectResponse(
+        f"{ROSREESTR_MAIL_URL}?{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(
+    f"{ROSREESTR_MAIL_URL}/from-env",
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_rosreestr_mail_from_env(
+    request: Request,
+    user: AdminUser,
+) -> HTMLResponse | RedirectResponse:
+    """Переносит ящик из mail.env в настройки портала — для правки в разделе."""
+    account_id = await run_in_threadpool(mail_settings.seed_from_env)
+    if account_id is None:
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            error=(
+                "mail.env не заполнен: переносить нечего — заполните поля "
+                "формы вручную"
+            ),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(
+        f"{ROSREESTR_MAIL_URL}?seeded=1",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+

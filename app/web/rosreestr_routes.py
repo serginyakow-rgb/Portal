@@ -1,0 +1,395 @@
+"""HTML-раздел «Ответы из Росреестра»: список, карточка и действия.
+
+Страницы наследуют портальный base.html и работают на тех же сервисах, что
+JSON-API. Браузерные формы умеют только GET и POST, поэтому проверка почты,
+автопривязка, связывание и отвязка — POST-маршруты с редиректом (PRG):
+итог приходит в адресе страницы, как статусы раздела настроек.
+
+Раздел открыт только сотрудникам: каждый маршрут объявляет CurrentUser,
+поэтому анонимный запрос обработчик 401 уводит на страницу входа.
+"""
+import math
+from typing import Annotated, Any
+from urllib.parse import quote, urlencode
+
+from fastapi import APIRouter, Depends, Form, Query, Request, Response, status
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+
+from app.adapters.rosreestr_rules import DOCUMENT_TYPES
+from app.core.database import get_db
+from app.core.errors import RosreestrLinkError, RosreestrNotFound
+from app.core.templating import render
+from app.models.rosreestr import RosreestrResponse
+from app.modules.auth.dependencies import CurrentUser
+from app.modules.auth.models import User
+from app.repositories import case_repository
+from app.schemas.rosreestr import (
+    LINK_SOURCE_LABELS,
+    RESPONSE_STATUSES,
+    RosreestrListParams,
+)
+from app.services import (
+    mail_settings,
+    rosreestr_link_service,
+    rosreestr_response_service,
+)
+
+router = APIRouter(tags=["rosreestr-web"])
+
+# Значение active_menu для подсветки пункта «Ответы из Росреестра»
+MENU_ROSREESTR = "rosreestr"
+
+# Столько ответов показывается на странице списка
+PAGE_SIZE = 20
+
+DbSession = Annotated[AsyncSession, Depends(get_db)]
+
+
+def _page_number(value: str) -> int:
+    """Номер страницы из адреса: пустое и некорректное значение — первая."""
+    cleaned = (value or "").strip()
+    if not cleaned.isdigit():
+        return 1
+    return max(1, int(cleaned))
+
+
+def _int_param(value: str | None) -> int:
+    """Число из адреса; пустое или мусорное значение считается нулём."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _render_list(
+    request: Request,
+    user: User,
+    *,
+    items: list[RosreestrResponse],
+    total: int,
+    page: int,
+    pages: int,
+    params: RosreestrListParams,
+    numbers: dict[int, str],
+    sync_result: dict[str, Any] | None = None,
+    autolink_result: dict[str, Any] | None = None,
+    autolink_enabled: bool = True,
+    autolink_disabled: bool = False,
+    deleted: bool = False,
+    error: str | None = None,
+) -> HTMLResponse:
+    """Страница списка: фильтры, таблица и итоги действий."""
+    return render(
+        request,
+        "rosreestr/list.html",
+        user=user,
+        active_menu=MENU_ROSREESTR,
+        items=items,
+        total=total,
+        page=page,
+        pages=pages,
+        filters={
+            "doc_type": params.doc_type or "",
+            "status": params.status or "",
+            "search": params.search or "",
+            "limit": params.limit,
+        },
+        numbers=numbers,
+        list_query=_list_query(params),
+        doc_types=DOCUMENT_TYPES,
+        link_sources=LINK_SOURCE_LABELS,
+        sync_result=sync_result,
+        autolink_result=autolink_result,
+        autolink_enabled=autolink_enabled,
+        autolink_disabled=autolink_disabled,
+        deleted=deleted,
+        error=error,
+    )
+
+
+@router.get("/rosreestr/", response_class=HTMLResponse)
+async def rosreestr_list(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    page: str = "",
+    doc_type: str = "",
+    status_value: Annotated[str, Query(alias="status")] = "",
+    search: str = "",
+    synced: str = "",
+    deleted: str = "",
+    scanned: str = "",
+    added: str = "",
+    skipped: str = "",
+    linked: str = "",
+    errors: str = "",
+    autolinked: str = "",
+    checked: str = "",
+    autolink_disabled: str = "",
+    error: str | None = None,
+) -> HTMLResponse:
+    """Список ответов: фильтры типа и статуса, поиск и пагинация.
+
+    Параметры ``synced``/``autolinked`` приходят после POST-действий и
+    показывают строку итога; значения читаются строкой, потому что пустые
+    поля адреса не должны давать 422. ``autolink_disabled`` — попытка
+    автопривязки при выключенной настройке.
+    """
+    page_number = _page_number(page)
+    params = RosreestrListParams(
+        limit=PAGE_SIZE,
+        offset=(page_number - 1) * PAGE_SIZE,
+        doc_type=doc_type if doc_type in DOCUMENT_TYPES else None,
+        status=status_value if status_value in RESPONSE_STATUSES else None,
+        search=search,
+    )
+    items, total, numbers = await rosreestr_response_service.list_responses(
+        db, params
+    )
+    pages = max(1, math.ceil(total / PAGE_SIZE))
+    sync_result = (
+        {
+            "scanned": _int_param(scanned),
+            "added": _int_param(added),
+            "skipped": _int_param(skipped),
+            "linked": _int_param(linked),
+            "errors": _int_param(errors),
+        }
+        if synced
+        else None
+    )
+    autolink_result = (
+        {"linked": _int_param(autolinked), "checked": _int_param(checked)}
+        if autolinked
+        else None
+    )
+    return _render_list(
+        request,
+        user,
+        items=items,
+        total=total,
+        page=page_number,
+        pages=pages,
+        params=params,
+        numbers=numbers,
+        sync_result=sync_result,
+        autolink_result=autolink_result,
+        autolink_enabled=await run_in_threadpool(mail_settings.autolink_enabled),
+        autolink_disabled=bool(autolink_disabled),
+        deleted=bool(deleted),
+        error=error,
+    )
+
+
+@router.post("/rosreestr/sync", response_class=HTMLResponse)
+async def rosreestr_sync(db: DbSession, user: CurrentUser) -> RedirectResponse:
+    """Проверяет почту и возвращает список с итогом импорта."""
+    result = await rosreestr_response_service.sync_mailbox(db)
+    query = {
+        "synced": "1",
+        "scanned": result.scanned,
+        "added": result.added,
+        "skipped": result.skipped,
+        "linked": result.linked,
+        "errors": len(result.errors),
+    }
+    if result.errors:
+        query["error"] = result.errors[0][:300]
+    return RedirectResponse(
+        f"/rosreestr/?{urlencode(query)}", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+def _render_not_found(request: Request, user: User) -> HTMLResponse:
+    """Страница «Ответ не найден» — 404 в каркасе портала."""
+    return render(
+        request,
+        "rosreestr/not_found.html",
+        user=user,
+        active_menu=MENU_ROSREESTR,
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def _redirect_detail(response_id: int, query: str) -> RedirectResponse:
+    """Возвращает на карточку ответа с итогом действия."""
+    return RedirectResponse(
+        f"/rosreestr/{response_id}?{query}", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.get("/rosreestr/{response_id:int}", response_class=HTMLResponse)
+async def rosreestr_detail(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    response_id: int,
+    linked: str = "",
+    unlinked: str = "",
+    removed: str = "",
+    file_copied: str = "",
+    file_error: str | None = None,
+    error: str | None = None,
+) -> HTMLResponse:
+    """Карточка ответа: реквизиты, объекты, привязка и кандидаты по ФИО."""
+    try:
+        response, properties = await rosreestr_response_service.get_details(
+            db, response_id
+        )
+    except RosreestrNotFound:
+        return _render_not_found(request, user)
+    case = (
+        await case_repository.get_case(db, response.case_id)
+        if response.case_id is not None
+        else None
+    )
+    candidates = (
+        await rosreestr_link_service.candidate_cases(db, response)
+        if response.case_id is None
+        else []
+    )
+    return render(
+        request,
+        "rosreestr/detail.html",
+        user=user,
+        active_menu=MENU_ROSREESTR,
+        response=response,
+        properties=properties,
+        case=case,
+        candidates=candidates,
+        link_sources=LINK_SOURCE_LABELS,
+        linked=bool(linked),
+        unlinked=bool(unlinked),
+        removed=_int_param(removed),
+        file_copied=file_copied,
+        file_error=file_error,
+        error=error,
+    )
+
+
+@router.post("/rosreestr/{response_id:int}/link", response_class=HTMLResponse)
+async def rosreestr_link(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    response_id: int,
+    case_id: Annotated[str, Form()] = "",
+    case_number: Annotated[str, Form()] = "",
+) -> Response:
+    """Ручная привязка: кнопка кандидата (case_id) или номер дела.
+
+    Номер ищется в реестре целиком: так сотрудник может связать ответ с
+    делом, которое не попало в подсказку по ФИО.
+    """
+    try:
+        response = await rosreestr_response_service.get_response(db, response_id)
+    except RosreestrNotFound:
+        return _render_not_found(request, user)
+    target_id = _int_param(case_id)
+    if not target_id:
+        number = case_number.strip()
+        if not number:
+            return _redirect_detail(
+                response_id, f"error={quote('Укажите номер дела или выберите из списка')}"
+            )
+        case = await case_repository.get_case_by_number(db, number)
+        if case is None:
+            return _redirect_detail(
+                response_id, f"error={quote(f'Дело № {number} не найдено')}"
+            )
+        target_id = case.id
+    try:
+        outcome = await rosreestr_link_service.link_manual(db, response, target_id)
+    except RosreestrLinkError as exc:
+        return _redirect_detail(response_id, f"error={quote(exc.detail)}")
+    query: dict[str, str] = {"linked": "1"}
+    if outcome.file_path is not None:
+        query["file_copied"] = str(outcome.file_path)
+    elif outcome.file_error:
+        query["file_error"] = outcome.file_error
+    return _redirect_detail(response_id, urlencode(query))
+
+
+@router.post("/rosreestr/{response_id:int}/unlink", response_class=HTMLResponse)
+async def rosreestr_unlink(
+    db: DbSession, user: CurrentUser, response_id: int
+) -> RedirectResponse:
+    """Отвязка: удаляет созданные ответом объекты; архив остаётся у ответа."""
+    try:
+        response = await rosreestr_response_service.get_response(db, response_id)
+    except RosreestrNotFound:
+        return RedirectResponse("/rosreestr/", status_code=status.HTTP_303_SEE_OTHER)
+    removed = await rosreestr_link_service.unlink_response(db, response)
+    return _redirect_detail(response_id, f"unlinked=1&removed={removed}")
+
+
+@router.post("/rosreestr/{response_id:int}/delete", response_class=HTMLResponse)
+async def rosreestr_delete(
+    db: DbSession, user: CurrentUser, response_id: int
+) -> RedirectResponse:
+    """Удаляет ответ и его архив и возвращает список с итогом.
+
+    Повторная отправка формы (ответ уже удалён) ошибкой не считается:
+    результат для сотрудника тот же — записи больше нет.
+    """
+    try:
+        await rosreestr_response_service.delete_response(db, response_id)
+    except RosreestrNotFound:
+        pass
+    return RedirectResponse(
+        "/rosreestr/?deleted=1", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.get("/rosreestr/{response_id:int}/download")
+async def rosreestr_download(
+    db: DbSession, user: CurrentUser, response_id: int
+) -> Response:
+    """Отдаёт сохранённый ZIP/XML; удалённый файл — сообщение в карточке."""
+    try:
+        response = await rosreestr_response_service.get_response(db, response_id)
+    except RosreestrNotFound:
+        return RedirectResponse("/rosreestr/", status_code=status.HTTP_303_SEE_OTHER)
+    path = rosreestr_response_service.file_path(response)
+    if path is None:
+        return _redirect_detail(
+            response_id,
+            f"error={quote('Файл ответа не найден: возможно, он удалён')}",
+        )
+    media_type = (
+        "application/zip"
+        if path.suffix.lower() == ".zip"
+        else "application/xml"
+    )
+    return FileResponse(path, media_type=media_type, filename=response.file_name)
+
+
+@router.post("/rosreestr/autolink", response_class=HTMLResponse)
+async def rosreestr_autolink(db: DbSession, user: CurrentUser) -> RedirectResponse:
+    """Пробует связать все несвязанные ответы и возвращает список.
+
+    Если автоматическая привязка выключена в настройках портала, кнопка
+    ничего не связывает: сотрудник возвращается к списку с предупреждением,
+    а ответы остаются для ручной привязки.
+    """
+    if not await run_in_threadpool(mail_settings.autolink_enabled):
+        return RedirectResponse(
+            "/rosreestr/?autolink_disabled=1", status_code=status.HTTP_303_SEE_OTHER
+        )
+    result = await rosreestr_link_service.autolink_all(db)
+    query = urlencode({"autolinked": result.linked, "checked": result.checked})
+    return RedirectResponse(
+        f"/rosreestr/?{query}", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+def _list_query(params: RosreestrListParams) -> str:
+    """Строка фильтров списка без номера страницы."""
+    values = {
+        "doc_type": params.doc_type or "",
+        "status": params.status or "",
+        "search": params.search or "",
+    }
+    return urlencode({key: value for key, value in values.items() if value})

@@ -254,6 +254,306 @@
   (позиция блока до `<table`), `check_pages.py` — все 12 адресов 200.
 
 
+## Ответы из Росреестра (12.12.2026)
+
+Раздел принимает ZIP/XML ответов Росреестра из почтового ящика, разбирает
+XML и связывает выгрузку с наследственным делом — автоматически по ФИО или
+кадастровому номеру, либо вручную номером дела.
+
+Росреестр присылает документы не только вложением, но и ссылкой на
+`lk.rosreestr.ru/filestorage/download` в HTML-письме. Раньше такие письма
+помечались прочитанными без импорта; теперь ссылка скачивается, архив
+разбирается как обычный ответ, а при ошибке скачивания письмо остаётся
+непрочитанным и повторяется при следующей проверке.
+
+### Хранение и настройки
+- `app/models/rosreestr.py` — две таблицы в схеме `notary_probate`:
+  `rosreestr_responses` (письмо, файл, путь к архиву, тип документа, корневой
+  тег, наследодатель, первый объект, `case_id` с `ON DELETE SET NULL`,
+  `link_source`, `error`) и `properties` (объект недвижимости дела:
+  кадастровый номер, тип, адрес, доля, `source`, `source_response_id` с
+  `SET NULL`). `message_id` уникален — повторный импорт письма пропускается.
+- `alembic/versions/0007_rosreestr_responses.py` — миграция обеих таблиц и
+  индексов (`received_at`, `case_id`, `doc_type`, `properties.case_id`,
+  `properties.cadastral_number`); `down_revision = "0006_case_folder"`.
+- `app/core/config.py` — `MAIL_HOST`, `MAIL_PORT` (993), `MAIL_USER`,
+  `MAIL_PASSWORD`, `MAIL_FOLDER` (INBOX), `MAIL_POLL_INTERVAL_MINUTES` (30),
+  `STORAGE_DIR` (`config/rosreestr`); второй файл настроек `mail.env`
+  подключён к `Settings` (`env_file=(".env", "mail.env")`). `mail.env`,
+  папка архивов и обучающая выборка `Test/` (133 ZIP с персональными
+  данными) — в `.gitignore`, значения-образцы — в `.env.example`.
+  В рабочем ящике mail.ru папка Росреестра — вложенная: `Work/Rosreestr`
+  (разделитель `/`; вариант `Work.Rosreestr` сервер отвергает как
+  несуществующую папку).
+- `app/adapters/rosreestr_rules.py` — 9 корневых тегов → 5 типов
+  (`Кадастр`, `Выписка`, `Выписка рег. прав.`, `Справка о содержании
+  документов`, `Cправка о правах отд. л.`); первая буква последнего типа —
+  латинская `C`, как в исходных правилах. Резервные правила по путям и
+  `display_name`: заголовок типа + адрес или «Фамилия И.О.».
+- `app/adapters/rosreestr_parser.py` — ZIP (защита от path traversal, лимиты
+  размера и числа файлов) и «голый» XML; ФИО/дата рождения из
+  `details_request/right_holder` или `right_records/.../individual`; объекты
+  из `room_record|land_record|build_record|construction_record`, доля из
+  `share_description` или `shares/share/{numerator,denominator}`.
+- `app/adapters/mail_receiver.py` — IMAP, только UNSEEN, вложения `.zip`/
+  `.xml` и документы по ссылке `lk.rosreestr.ru/filestorage/download`
+  (чужие адреса игнорируются) до 64 МиБ; скачивание — системным `curl.exe`
+  с браузерными заголовками (Python-TLS сервер отклоняет), `httpx` —
+  резерв; письмо импортируется целиком и помечается прочитанным только после
+  успешного скачивания всех ссылок. Имя скачанного файла — по шаблону правил:
+  `<тип документа>_<дата ISO>_<объект>.zip` (дата из `Vedomstvo-<дата>` в
+  имени XML, иначе из письма), поэтому `display_name` даёт «Справка о правах
+  Фамилия И.О.» или «Выписка ЕГРН <адрес>». Если XML не разобрать — имя из
+  `Content-Disposition`, иначе тема письма и номер КУВД; идентификатор —
+  Message-ID (иначе UID) с индексом файла.
+
+### Логика и интерфейс
+- `app/services/rosreestr_files.py` — UUID-имена архивов, проверка, что путь
+  остаётся внутри `STORAGE_DIR`.
+- `app/services/rosreestr_response_service.py` — импорт вложения (ошибка
+  разбора не отменяет сохранение: архив остаётся, причина — в `error`),
+  проверка почты, выборки, удаление ответа (строка и архив удаляются, объекты
+  недвижимости остаются в деле — у них очищается `source_response_id`);
+  `rosreestr_link_service.py` — автопривязка
+  (кадастр важнее ФИО), ручная привязка, отвязка (удаляет только строки
+  `properties` этого ответа; сама строка ответа и архив остаются историей),
+  `autolink_all`.
+- `app/services/rosreestr_scheduler.py` — APScheduler раз в
+  `MAIL_POLL_INTERVAL_MINUTES`; выключается при нулевом интервале, пустой
+  почте или отсутствии пакета (ленивый импорт). `app/main.py` — старт/стоп
+  в lifespan.
+- `app/api/v1/rosreestr.py` — `GET /api/v1/rosreestr` (фильтры, поиск,
+  пагинация), `POST .../sync`, `POST .../autolink`, `GET .../{id}`,
+  `POST .../{id}/link`, `POST .../{id}/unlink`, `GET .../{id}/download`,
+  `DELETE .../{id}` (удаляет ответ и архив); доступ — `CurrentUser`.
+- `app/web/rosreestr_routes.py` — HTML-раздел `/rosreestr/`: список с
+  фильтрами и итогом действий (PRG), карточка, привязка номером дела или
+  кандидатом по ФИО, отвязка и удаление с подтверждением, скачивание архива.
+- Шаблоны `rosreestr/{list,detail,not_found}.html`, пункт меню в
+  `base.html`, значок `icon_rosreestr` в `_macros.html`, вкладка
+  «Росреестр» в карточке дела (`cases/detail.html`, `web/routes.py`).
+
+### Привязка ответа: без дубля объекта и с копией архива (12.12.2026)
+- `app/services/rosreestr_link_service.py` — `LinkOutcome` (`response`,
+  `file_path`, `file_error`); `link_response` и `link_manual` возвращают итог.
+  Объект добавляется, только если кадастрового номера ещё нет **среди всех
+  объектов дела** (номер сравнивается без учёта регистра и лишних пробелов),
+  поэтому повторный ответ по той же недвижимости не создаёт вторую строку.
+- `app/services/rosreestr_files.py` — `copy_to_case_folder()` копирует архив
+  ответа в `case.case_folder`: имя из письма очищается от каталогов и
+  запрещённых Windows символов, запись идёт через временный файл и
+  `os.replace`, поэтому обрыв не оставляет недописанный ZIP/XML. Тот же файл
+  по содержимому не копируется второй раз, при занятом имени другим
+  документом появляется суффикс ` (2)`. Ошибка копирования не отменяет
+  привязку: она возвращается в `file_error`.
+- `app/web/rosreestr_routes.py` и `app/templates/rosreestr/detail.html` —
+  после привязки карточка показывает зелёное сообщение с полным путём копии
+  либо предупреждение «Файл ответа не скопирован…» (папка не создана, путь
+  устарел, нет прав).
+- `tests/test_rosreestr.py` — 39 тестов: добавлены проверки, что ручная
+  привязка не дублирует уже существующий объект дела, архив копируется в
+  папку дела, повторная привязка не создаёт второй файл, одинаковые имена
+  получают суффикс.
+
+### Отвязка ответа сохраняет архив (12.12.2026)
+- `app/services/rosreestr_link_service.py` — `unlink_response()` удаляет
+  только объекты `properties`, созданные ответом, и сбрасывает `case_id` /
+  `link_source`. Сохранённый архив и `stored_path` не очищаются, поэтому
+  запись ответа остаётся историей, а файл доступен для скачивания и после
+  отвязки.
+- `app/templates/rosreestr/detail.html` — подтверждение и сообщение об
+  отвязке больше не обещают удаление архива; кнопка «Скачать архив»
+  остаётся в карточке, так как `stored_path` заполнен.
+- `app/api/v1/rosreestr.py`, `app/web/rosreestr_routes.py`,
+  `app/models/rosreestr.py` — docstring’и приведены к новому поведению.
+- `tests/test_rosreestr.py` — после отвязки проверяются существование файла,
+  сохранённый `stored_path`, скачивание через API (200, `PK`) и наличие
+  ссылки «Скачать архив» в HTML-карточке.
+- Портал перезапущен на `127.0.0.1:8010`: вход отдаёт 200, раздел без сессии
+  перенаправляет на форму входа (303).
+
+### Повторная привязка сохраняет долю наследодателя (12.12.2026)
+- Причина: у `rosreestr_responses` нет поля `share` — в сводных полях хранится
+  только первый объект (`cadastral_number`, `object_type`, `address`). После
+  отвязки строки `properties` удалялись, и ручная/автоматическая привязка
+  собирала объект из этих полей без доли.
+- `app/services/rosreestr_link_service.py` — `_properties_for_link()` сначала
+  берёт уже созданные строки ответа, а после отвязки заново разбирает
+  сохранённый ZIP/XML через `parse_attachment()`. Сводные поля используются
+  только как резерв, если архив не удалось прочитать. Так возвращаются доля и
+  все объекты документа, а не только первый.
+- Разбор выполняется в `asyncio.to_thread`; в поток передаются путь, имя файла
+  и id, а не ORM-объект. `autolink_response()` и `link_manual()` используют
+  общий помощник.
+- `tests/test_rosreestr.py` — 40 тестов: добавлен сценарий «отвязка → ручная
+  привязка → отвязка → Автопривязка», где после обеих повторных привязок
+  проверяется доля `1/2`; доля также проверяется при ручной (`1/3`) и
+  автоматической (`1/2`) привязке.
+- Проверки: `pytest tests/test_rosreestr.py -q` — 40 зелёных (exit 0);
+  `pytest -q` — 152 зелёных (exit 0).
+
+### Тесты
+- `tests/test_rosreestr.py` — 40 тестов: правила и `display_name` (включая
+  латинскую `C`), разбор синтетических ZIP/XML и реальных архивов `Test/`,
+  импорт и идемпотентность, автопривязка по ФИО и кадастру (кадастр
+  приоритетнее), ручная привязка/отвязка с каскадом `properties` (после
+  отвязки архив остаётся и скачивается), удаление ответа из карточки и через
+  API (строка и архив удаляются, объект остаётся в деле с пустым
+  `source_response_id`), сохранение
+  ошибки разбора, API (список, фильтры, поиск, карточка, 404, скачивание),
+  HTML (список, карточка, вкладка дела, формы привязки, проверка почты и
+  автопривязка), доступ без сессии, подмена IMAP; ссылки писем (берутся
+  только с хранилища Росреестра, без повторов), имя скачанного файла по
+  шаблону правил (тип, дата из XML, адрес или ФИО; серверное имя — только
+  запасной вариант), отметка `Seen` только после успешного скачивания,
+  письмо с ошибкой ссылки остаётся непрочитанным и при повторе импортируется
+  целиком.
+- Проверки: `python -m compileall -q app` — без ошибок; `import app.main` —
+  119 маршрутов; разбор всех 43 шаблонов Jinja2 — без ошибок;
+  `pytest tests/test_rosreestr.py` — 39 зелёных, `pytest -q` — 151 зелёный;
+  миграция применена к
+  рабочей PostgreSQL (`alembic current` → `0007_rosreestr_responses (head)`),
+  `alembic check` — «No new upgrade operations detected». Живой прогон
+  12.12.2026: 3 письма со ссылками скачаны (`curl` + браузерный UA) и
+  разобраны, боевой `sync_mailbox` добавил 3 ответа без ошибок, UNSEEN
+  после проверки — 0, портал отвечает 200.
+
+## Настройки почты Росреестра и две галки обработки (12.12.2026)
+
+Ящик раздела настраивается в портале: **Настройки → Ответы из Росреестра**
+(`/settings/rosreestr-mail`, только `admin`). Сохранённые ящики лежат в
+`config/rosreestr/mail.json` (каталог в `.gitignore`: в файле пароль),
+`mail.env` остаётся значениями по умолчанию.
+
+- `app/services/mail_settings.py` — список ящиков, основной ящик,
+  `effective_account()` (сохранённый основной или `MAIL_*` из `mail.env`
+  с обеими галками включёнными), `add_account`/`update_account`/
+  `delete_account`/`set_active`/`seed_from_env`, `is_configured()`,
+  `autolink_enabled()`. Запись атомарная, пароль при пустом поле не меняется.
+- Две галки обработки ответов у каждого ящика:
+  - **«Привязывать ответ к наследственному делу автоматически»** —
+    `rosreestr_link_service.autolink_response()` не связывает ответ, если
+    выключена; кнопка «Автопривязка» в разделе при этом не запускается
+    (`/rosreestr/?autolink_disabled=1`);
+  - **«Скачивать файл ответа в папку наследственного дела»** — передаётся как
+    `link_response(copy_file=…)` и действует при авто- и ручной привязке;
+    без первой галки не сохраняется (сервер снимает, `MailAccountInput`).
+- `app/adapters/mail_receiver.py` — `Mailbox` и
+  `fetch_attachments(mailbox=None)`; сервис проверки почты собирает ящик из
+  настроек, планировщик запускается при `is_configured()`.
+- Имя папки можно писать по-русски: `_modified_utf7()`/`_folder_candidates()`
+  кодируют его для команды `SELECT` в modified UTF-7 (RFC 3501, §5.1.3) —
+  `imaplib` отправляет строковые аргументы как ASCII и падал с
+  `UnicodeEncodeError`. Проверка на `imap.mail.ru` показала: папку
+  «Работа/Rosreestr» сервер открывает только именем в UTF-8 (на UTF-7 отвечает
+  `NO [NONEXISTENT]`), поэтому `_select_folder()` повторяет `SELECT` байтами
+  UTF-8. Недоступная папка и сбой кодировки возвращаются `MailError`
+  (`UnicodeError` тоже ловится): раздел показывает сообщение, а не страницу 500.
+  Группа не-ASCII в UTF-7 начинается с «&» — как в имени, которое сервер
+  отдаёт в `LIST` (`&BCAEMAQxBD4EQgQw-/Rosreestr`).
+  Тесты: `test_modified_utf7_encodes_russian_folder`,
+  `test_modified_utf7_matches_name_from_server`,
+  `test_fetch_selects_russian_folder`, `test_fetch_reports_unavailable_folder`,
+  `test_folder_candidates_try_utf7_then_utf8`, `test_fetch_retries_folder_as_utf8`,
+  `test_create_account_with_russian_folder`,
+  `test_sync_reports_mail_error_instead_of_crashing`.
+- Страница: партиал `_rosreestr_mail_panel.html` (список ящиков, действующий
+  ящик, форма с двумя галками), `js/rosreestr-mail.js` связывает галки и
+  показывает поле «Имя другой папки» только для своей папки; без скрипта
+  сервер проверяет то же правило сам.
+- Тесты: `tests/test_mail_settings.py` — 26 (файл настроек, схема формы,
+  страница, галки в импорте: без автопривязки ответ не связывается, без копии
+  файл не появляется в папке дела, с копией — появляется); в `tests/conftest.py`
+  добавлены автофикстура `mail_settings_dir` и общая `storage`.
+  `pytest tests/test_mail_settings.py tests/test_settings.py
+  tests/test_rosreestr.py -q` — 85 зелёных, полный `pytest -q` — 178 зелёных.
+
+## Проверка папки при сохранении ящика (12.12.2026)
+
+Форма **Настройки → Ответы из Росреестра** больше не сохраняет ящик вслепую:
+перед записью `mail.json` портал входит в ящик и открывает указанную папку
+только на чтение. Если вход не удался (логин/пароль), сервер не отвечает или
+папки нет, раздел показывает причину, а настройки не меняются. Кнопка
+«Сохранить без проверки» (`skip_check=1`) сохраняет ящик, когда проверить
+нельзя — например, почтовый сервер временно недоступен.
+
+- `app/adapters/mail_receiver.py` — `MailFolderStatus(folder, messages)` и
+  блокирующий `check_mailbox(mailbox)`: `IMAP4_SSL` с отдельным таймаутом
+  `MAIL_CHECK_TIMEOUT = 15` (страница ждёт ответа), `login`,
+  `_select_folder(..., readonly=True)`, `logout`. `_select_folder` теперь
+  возвращает число писем в папке (`_folder_count`), потому что то же число
+  показывает проверка почты. `MailError` различает неверный пароль,
+  недоступный сервер и отсутствующую папку; пароль в текст ошибки не попадает.
+- `app/modules/settings/routes.py` — `_mailbox_for_check()` собирает ящик из
+  данных формы, `_mail_access_error()` вызывает проверку через
+  `run_in_threadpool` (IMAP блокирующий). Проверка стоит перед
+  `create_account`/`update_account` и пропускается при `skip_check`; при правке
+  с пустым паролем берётся сохранённый. Отказ — 400 и форма с введёнными
+  значениями; успешная проверка добавляет `checked=1` к редиректу
+  (`?created=1&checked=1`, `?updated=1&checked=1`), и раздел показывает
+  «Проверка пройдена». «Взять ящик из mail.env» проверку не запускает.
+- `app/templates/_rosreestr_mail_panel.html` — блок об успешной проверке,
+  кнопка `name="skip_check" value="1"` «Сохранить без проверки» рядом
+  с основной кнопкой формы, обновлённые подсказки формы и правки.
+- Тесты: `tests/test_mail_settings.py` — фикстура `mail_check_ok` подменяет
+  `check_mailbox` и запоминает переданные ящики; новые
+  `test_create_requires_available_folder` (400, причина в HTML, файл пуст),
+  `test_create_without_check_saves_account` (`skip_check` сохраняет),
+  `test_update_requires_available_folder` (файл не меняется), плюс проверки
+  `checked=1`, пароля и папки в существующих тестах. `tests/test_rosreestr.py` —
+  `test_check_mailbox_opens_folder_readonly` (readonly=True, имя в UTF-7,
+  число писем), `test_check_mailbox_reports_bad_login`,
+  `test_check_mailbox_reports_unavailable_folder`,
+  `test_check_mailbox_reports_unreachable_server`.
+- Проверки: `pytest tests/test_mail_settings.py -q` — 31 зелёный,
+  `pytest tests/test_rosreestr.py -q` — 50 зелёных,
+  `python -m compileall -q app tests` — без ошибок.
+
+## Поле «Проверять письма от адресата» (12.12.2026)
+
+В разделе **Настройки → Ответы из Росреестра** появилось поле «Проверять
+письма от адресата». Новый ящик открывается с адресом
+`noreply-site@rosreestr.ru`; пока поле заполнено, «Проверить почту»
+и планировщик читают только письма этого отправителя, а письмо от другого
+адреса не скачивается и остаётся непрочитанным. Пустое поле — читаются все
+письма папки.
+
+- `app/services/mail_settings.py` — `DEFAULT_SENDER_FILTER` и
+  `MAX_SENDER_FILTER_LEN`, поле `sender_filter` в `MailAccount`
+  и `MailAccountView`, чтение и запись записи, `add_account`/
+  `update_account`. Ящик из `mail.env` тоже получает значение по умолчанию,
+  поэтому форма нового ящика заполнена адресом Росреестра.
+- `app/modules/settings/schemas.py` — `MailAccountInput.sender_filter`
+  и проверка: не длиннее 300 символов, без кавычек и пробелов (фильтр уходит
+  в команду `SEARCH FROM` IMAP), обязательна «@»; пустое значение разрешено.
+- `app/modules/settings/routes.py` — поле проходит через `_mail_form_values`,
+  `_mail_form_from_post` и `_mail_account_input`. В параметрах `Form()`
+  значения по умолчанию нет: FastAPI подставляет его и для пустой строки,
+  поэтому «читать все письма» стереть поле было бы нельзя — адрес по
+  умолчанию даёт сама форма, а пустое поле сохраняется как пустое.
+  `_mailbox_for_check` фильтр не передаёт: проверке доступа к папке он
+  не нужен.
+- `app/services/rosreestr_response_service.py` — передаёт `sender_filter`
+  в `Mailbox` при проверке почты.
+- `app/adapters/mail_receiver.py` — `Mailbox.sender_filter`, `_search_from()`
+  (критерий `FROM "<адрес>"` в `uid("search", ...)`) и `_sender_matches()`
+  (сравнение адреса из `parseaddr`, без учёта регистра). Заголовок `From`
+  проверяется ещё раз: даже если сервер вернул чужое письмо, оно
+  не импортируется и остаётся непрочитанным.
+- `app/templates/_rosreestr_mail_panel.html` — поле
+  `id="mail_sender_filter"` с подсказкой, стоит после папки и перед
+  галками обработки ответов.
+- Тесты: `tests/test_mail_settings.py` — значение по умолчанию у нового
+  ящика и в `mail.env`, сохранение своего и пустого адреса, старая запись
+  без поля, проверки схемы, поле и его значение на странице, передача
+  адреса в `Mailbox` при проверке почты; `tests/test_rosreestr.py` —
+  `FakeImap` запоминает критерии `SEARCH`,
+  `test_sender_matches_ignores_case_and_display_name`,
+  `test_fetch_reads_only_letters_from_sender_filter`,
+  `test_fetch_without_sender_filter_searches_all_unread`.
+- Документация: `README.md` (пункт о поле), `PROJECT_MAP.md` (§4.4).
+
+
 ## Осталось
 - Ничего: миграция `0002_probate_cases` прогнана на реальном PostgreSQL
   (06.12.2026, переносная сборка 17.5 в `%LOCALAPPDATA%\PortalPostgreSQL`;

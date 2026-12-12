@@ -316,9 +316,9 @@ Portal/
 | Файл | Назначение |
 | --- | --- |
 | `models.py` | `InheritanceTariff` (таблица `inheritance_tariffs`: `asset_type`, `rate`); `CardTemplate` (таблица `card_templates`: `title`, `checks` JSON) |
-| `schemas.py` | `InheritanceTariffInput`: вид имущества до 200 символов, тариф — целое больше нуля; `CardTemplateInput`: название до 200 символов и до 10 пунктов проверки (`MAX_TEMPLATE_CHECKS`) |
+| `schemas.py` | `InheritanceTariffInput`: вид имущества до 200 символов, тариф — целое больше нуля; `CardTemplateInput`: название до 200 символов и до 10 пунктов проверки (`MAX_TEMPLATE_CHECKS`); `MailAccountInput`: ящик Росреестра — сервер, порт 1–65535, логин, пароль, папка (`inbox`/`custom`, без кавычки в имени) и две настройки обработки ответов (вторая без первой снимается) |
 | `service.py` | список, чтение, создание, правка и удаление строк справочника; `list_card_templates()`, `get_card_template()`, `create_card_template()`, `update_card_template()`, `delete_card_template()` — шаблоны карточек раздела «Задачи» |
-| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, наследственные дела (путь к базе, папка по умолчанию), шаблоны карточек, Google Календарь |
+| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, наследственные дела (путь к базе, папка по умолчанию), шаблоны карточек, Google Календарь, почта Росреестра (`/settings/rosreestr-mail`) |
 
 Особенности:
 
@@ -326,7 +326,8 @@ Portal/
 - страница `settings/index.html` — общее меню разделов слева (`?section`), справа
   подключается партиал `_users_panel.html`, `_backup_panel.html`,
   `_inheritance_tariff_panel.html`, `_inheritance_cases_panel.html`,
-  `_card_templates_panel.html` или `_google_calendar_panel.html`;
+  `_card_templates_panel.html`, `_google_calendar_panel.html` или
+  `_rosreestr_mail_panel.html`;
 - значки пунктов меню настроек повторяют главное меню: «Региональный тариф
   для наследства» — `icon_calculator` (как «Калькуляторы»), «Наследственные
   дела» — `icon_probate_cases` (как одноимённый раздел), «Шаблоны карточек
@@ -390,7 +391,45 @@ Portal/
   настройку. Окно открывается в сохранённой папке, а пока её нет — в папке
   файла базы. Загрузка файла через браузер (`type="file"`, `multipart/form-data`)
   из раздела убрана: копия обновляется только из файла по пути;
-- раздел «Резервное копирование» живёт в отдельном модуле — см. §4.6.
+- раздел «Резервное копирование» живёт в отдельном модуле — см. §4.6;
+- раздел **«Ответы из Росреестра»** (`/settings/rosreestr-mail`) хранит ящики
+  в `config/rosreestr/mail.json` через `services/mail_settings.py` (каталог
+  исключён из git: в файле пароль). У каждого ящика сервер, порт, логин, пароль,
+  папка с письмами, поле `sender_filter` — «Проверять письма от адресата»
+  (по умолчанию `noreply-site@rosreestr.ru`; заполненное поле ограничивает
+  чтение письмами этого отправителя, пустое — все письма папки) — и две
+  настройки обработки ответов: `auto_link` —
+  «Привязывать ответ к наследственному делу автоматически» (проверяется в
+  `rosreestr_link_service.autolink_response`) и `auto_copy_to_case` —
+  «Скачивать файл ответа в папку наследственного дела» (передаётся в
+  `link_response(copy_file=…)` при авто- и ручной привязке). Вторая настройка
+  без первой не сохраняется: без автопривязки архиву некуда попасть в папку
+  дела. Один ящик отмечен основным — его читают кнопка «Проверить почту» и
+  планировщик; пока сохранённых ящиков нет, действуют `MAIL_*` из `mail.env`
+  с обеими настройками включёнными, а кнопка «Взять ящик из mail.env»
+  переносит их в настройки портала. Пароль в форме не показывается: пустое
+  поле при правке означает «не менять». Связку галок на странице держит
+  `js/rosreestr-mail.js`, но сервер проверяет то же правило сам. Поле
+  «Проверять письма от адресата» (`sender_filter`, по умолчанию
+  `noreply-site@rosreestr.ru`) уходит в `fetch_attachments`: `Mailbox`
+  добавляет к поиску критерий `FROM "<адрес>"`, а заголовок `From` проверяет
+  ещё раз через `parseaddr` (регистр не важен) — письмо от другого адреса
+  не импортируется и остаётся непрочитанным. Пустое поле — читаются все
+  письма папки. Имя папки
+  может быть на русском: `adapters/mail_receiver.py` кодирует его в modified
+  UTF-7 (RFC 3501, §5.1.3), потому что `imaplib` отправляет строковые
+  аргументы команд как ASCII. Если сервер отверг UTF-7 (проверено на
+  `imap.mail.ru`: `NO [NONEXISTENT]` при имени в UTF-7 и `OK` при UTF-8),
+  `_select_folder` повторяет `SELECT` байтами UTF-8 — `imaplib` пропускает
+  их без перекодировки. Недоступная папка возвращается сообщением `MailError`,
+  а не страницей 500. Сохранение ящика проверяется там же (`check_mailbox`):
+  портал входит в ящик и открывает папку только на чтение
+  (`_select_folder(..., readonly=True)`), поэтому проверка не помечает письма
+  прочитанными и ничего не скачивает. Причина отказа (логин/пароль, сервер
+  не отвечает, папки нет) показывается в разделе, а ящик не сохраняется;
+  кнопка `skip_check` («Сохранить без проверки») обходит проверку, когда
+  сервер временно недоступен. При правке с пустым паролем проверка идёт
+  с сохранённым паролем.
 
 ### 4.5. `app/modules/google_calendar` — связь с Google Календарём
 
@@ -701,6 +740,12 @@ Middleware `tasks_menu_badge` работает на каждый `GET` стра�
 | POST | `/settings/card-templates` | admin | `settings_card_templates_create` | сохранение шаблона из окна «Добавить шаблон», `303` на `?created=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
 | POST | `/settings/card-templates/{template_id}/update` | admin | `settings_card_templates_update` | сохранение правки из окна «Редактирование шаблона», `303` на `?updated=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
 | POST | `/settings/card-templates/{template_id}/delete` | admin | `settings_card_templates_delete` | удаление шаблона (подтверждение спрашивает `#template-confirm`), `303` на `?deleted=1` |
+| GET | `/settings/rosreestr-mail` | admin | `settings_rosreestr_mail_page` | `_rosreestr_mail_panel.html`: список ящиков, действующий ящик, форма; `?edit=<id>` — форма правки заполнена, `?created=1`/`?updated=1`/`?deleted=1`/`?activated=1`/`?seeded=1` — баннеры, `?error=` — предупреждение |
+| POST | `/settings/rosreestr-mail` | admin | `settings_rosreestr_mail_create` | добавление ящика (сервер, порт, логин, пароль, папка, две галки), `303` на `?created=1`; ошибка проверки или пустой пароль — `400` с формой |
+| POST | `/settings/rosreestr-mail/{account_id}/update` | admin | `settings_rosreestr_mail_update` | правка ящика; пустой пароль не меняет сохранённый, `303` на `?updated=1`, неизвестный ящик — `404` |
+| POST | `/settings/rosreestr-mail/{account_id}/delete` | admin | `settings_rosreestr_mail_delete` | удаление ящика, `303` на `?deleted=1` |
+| POST | `/settings/rosreestr-mail/{account_id}/active` | admin | `settings_rosreestr_mail_activate` | сделать ящик основным, `303` на `?activated=1` |
+| POST | `/settings/rosreestr-mail/from-env` | admin | `settings_rosreestr_mail_from_env` | перенос ящика из `mail.env` в `mail.json`, `303` на `?seeded=1`; пустой `mail.env` — `400` с подсказкой |
 | GET | `/settings/google-calendar` | admin | `settings_google_calendar_page` | `_google_calendar_panel.html`; флаги `?uploaded=`, `?deleted=`, `?disconnected=` |
 | POST | `/settings/google-calendar/credentials` | admin | `settings_google_calendar_upload_credentials` | приём файла ключа (multipart), `303` на `?uploaded=1` или `400` с текстом ошибки |
 | POST | `/settings/google-calendar/credentials/delete` | admin | `settings_google_calendar_delete_credentials` | удаление ключа вместе с токеном, `303` на `?deleted=1` |
@@ -1291,10 +1336,11 @@ Memo-поля читаются с исправлением `mdb_memo`: `access-p
 | `tasks/_board.html` | нет: партиал столбцов для `index.html` и для фрагмента `/tasks/board`, скрипты подключает страница |
 | `tasks/form.html` | `tasks.js` |
 | `tasks/contacts.html` | `tasks.js` — только окно подтверждения удаления для формы с `data-confirm` (доска на странице не нужна) |
-| `settings/index.html` | `google-calendar.js` — только когда открыт раздел «Связь с Google Календарём»; `backup.js?v=1` — только в разделе «Резервное копирование»; `card-templates.js?v=3` — только в разделе «Шаблоны карточек для раздела «Задачи» |
+| `settings/index.html` | `google-calendar.js` — только когда открыт раздел «Связь с Google Календарём»; `backup.js?v=1` — только в разделе «Резервное копирование»; `card-templates.js?v=3` — только в разделе «Шаблоны карточек для раздела «Задачи»; `rosreestr-mail.js?v=1` — только в разделе «Ответы из Росреестра» |
 | `_google_calendar_panel.html` | нет: партиал внутри `settings/index.html`, скрипт подключает страница |
 | `_backup_panel.html` | нет: партиал внутри `settings/index.html` (вместе с окном `#backup-confirm`), `backup.js` подключает страница |
 | `_card_templates_panel.html` | нет: партиал внутри `settings/index.html` (вместе с окнами `#card-template-modal`, `#card-template-edit-modal` и `#template-confirm`), `card-templates.js` подключает страница |
+| `_rosreestr_mail_panel.html` | нет: партиал внутри `settings/index.html`, `rosreestr-mail.js` подключает страница |
 
 Назначение клиентских файлов:
 
@@ -1313,13 +1359,15 @@ Memo-поля читаются с исправлением `mdb_memo`: `access-p
 | `google-calendar.js` | опрос `/settings/google-calendar/connect/status`, ожидание входа в Google, перезагрузка страницы после подключения |
 | `backup.js` | подтверждение восстановления копии своим окном `<dialog id="backup-confirm">` для форм с `data-confirm` (вместо `window.confirm()`) |
 | `card-templates.js` | окна раздела «Шаблоны карточек»: «Добавить шаблон» (`#card-template-modal`) открывает кнопка с `data-modal-open`, «Редактирование шаблона» (`#card-template-edit-modal`) — ссылка «Изменить» с `data-template-edit`: скрипт заполняет окно из `data-template` (JSON названия и пунктов), ставит адреса сохранения и удаления из `data-template-form` и `data-template-delete-url` и открывает окно без перезагрузки страницы; удаление подтверждает своё окно `#template-confirm` для форм с `data-confirm` (кнопка «Удалить» отправляет форму на адрес из `formaction`); закрытие — `data-modal-close`, Escape и клик по подложке, фокус в поле названия; при `data-open-on-load` окно (добавления после ошибки проверки или правки по ссылке `?edit=`) открывается сразу после загрузки; кнопка-глаз с `data-template-view` показывает пункты шаблона только на чтение в правом столбце страницы — скрипт собирает список из того же `data-template` в блоке `data-template-view-panel` (чек-боксы отмечены и заблокированы), без окна и без перезагрузки страницы |
+| `rosreestr-mail.js` | раздел «Ответы из Росреестра»: вторая галка «Скачивать файл ответа в папку наследственного дела» включается только при отмеченной первой (снятие первой снимает и блокирует вторую — то же правило сервер проверяет при сохранении); поле «Имя другой папки» показывается и отправляется только для варианта «Другая папка» |
 | `app.js` | зарезервирован под общую логику портала |
 
 Версия статики задаётся параметром `?v=`: `base.html` подключает
 `css/styles.css?v=25`, доска `tasks/index.html` — `js/sync.js?v=2` и
 `js/tasks.js?v=20` (он же `?v=20` в формах `tasks`), все четыре шаблона
 `templates_db` — `js/templates_db.js?v=17`, раздел «Резервное копирование» —
-`js/backup.js?v=1`, раздел «Шаблоны карточек» — `js/card-templates.js?v=3`.
+`js/backup.js?v=1`, раздел «Шаблоны карточек» — `js/card-templates.js?v=3`,
+раздел «Ответы из Росреестра» — `js/rosreestr-mail.js?v=1`.
 Номер поднимают при правке файла, иначе браузер сотрудника
 может взять копию из кеша; сейчас версии в шаблонах совпадают.
 

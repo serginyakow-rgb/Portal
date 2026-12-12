@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
 from app.api.v1.cases import router as cases_api_router
+from app.api.v1.rosreestr import router as rosreestr_api_router
 from app.core.config import get_settings
 from app.core.database import async_session_maker, engine, upgrade_postgres_schema
 from app.core.errors import register_error_handlers
@@ -36,6 +37,10 @@ from app.modules.templates_db.routes import router as templates_db_router
 
 # Модель реестра наследственных дел: импорт регистрирует таблицу в Base.metadata
 from app.models import case as case_models  # noqa: F401 (таблица notary_probate.cases)
+# Ответы Росреестра: таблицы rosreestr_responses и properties
+from app.models import rosreestr as rosreestr_models  # noqa: F401
+from app.services.rosreestr_scheduler import start_scheduler, stop_scheduler
+from app.web.rosreestr_routes import router as rosreestr_web_router
 from app.web.routes import router as cases_web_router
 
 
@@ -67,8 +72,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     await _prepare_backup_dir()
     await run_in_threadpool(upgrade_postgres_schema)
-    yield
-    await engine.dispose()
+    # Автопроверка почты Росреестра: интервал из mail.env; без настроек — None
+    scheduler = start_scheduler()
+    try:
+        yield
+    finally:
+        stop_scheduler(scheduler)
+        await engine.dispose()
 
 
 class NoCacheStaticFiles(StaticFiles):
@@ -170,6 +180,11 @@ app.include_router(templates_db_router, prefix="/templates-db")
 # (/cases/) на портальном base.html
 app.include_router(cases_api_router, prefix="/api/v1")
 app.include_router(cases_web_router)
+
+# Раздел «Ответы из Росреестра»: JSON-API (/api/v1/rosreestr) и страницы
+# (/rosreestr/) — список ответов и карточка документа
+app.include_router(rosreestr_api_router, prefix="/api/v1")
+app.include_router(rosreestr_web_router)
 
 
 @app.get("/")

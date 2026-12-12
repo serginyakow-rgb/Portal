@@ -55,6 +55,7 @@ from app.schemas.case import (
     CaseUpdate,
 )
 from app.services import case_service
+from app.services import rosreestr_response_service
 
 router = APIRouter(tags=["probate-cases-web"])
 
@@ -596,7 +597,13 @@ async def cases_detail(
         case = await case_service.get_case(db, case_id)
     except CaseNotFound:
         return _render_not_found(request, user)
-    tab_name = "requests" if tab == "requests" else "details"
+    tab_name = (
+        "requests"
+        if tab == "requests"
+        else "rosreestr"
+        if tab == "rosreestr"
+        else "details"
+    )
     folder_name = folder_name_error = None
     if tab_name == "requests":
         try:
@@ -608,6 +615,17 @@ async def cases_detail(
             )
         except FolderError as exc:
             folder_name_error = str(exc)
+    # Вкладка «Росреестр»: ответы, связанные с делом, и их объекты
+    responses = (
+        await rosreestr_response_service.list_for_case(db, case.id)
+        if tab_name == "rosreestr"
+        else []
+    )
+    properties = (
+        await rosreestr_response_service.list_properties(db, case.id)
+        if tab_name == "rosreestr"
+        else []
+    )
     return render(
         request,
         "cases/detail.html",
@@ -615,6 +633,8 @@ async def cases_detail(
         active_menu=MENU_PROBATE_CASES,
         case=case,
         tab=tab_name,
+        responses=responses,
+        properties=properties,
         folder_name=folder_name,
         folder_name_error=folder_name_error,
         folder_base=inheritance_export.get_default_directory(),
@@ -833,4 +853,24 @@ async def cases_delete(
         # Дело уже удалено (повторная отправка формы) — результат тот же
         pass
     return RedirectResponse("/cases/", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post(
+    "/cases/{case_id:int}/properties/{property_id:int}/delete",
+    response_class=HTMLResponse,
+)
+async def cases_delete_property(
+    db: DbSession, user: CurrentUser, case_id: int, property_id: int
+) -> RedirectResponse:
+    """Удаляет объект недвижимости из карточки дела безвозвратно.
+
+    Строка ищется одновременно по id объекта и id дела: подменив адрес,
+    нельзя удалить объект другого дела. Повторная отправка формы — тот же
+    результат без ошибки.
+    """
+    await rosreestr_response_service.delete_property(db, case_id, property_id)
+    return RedirectResponse(
+        f"/cases/{case_id}?tab=rosreestr",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
 

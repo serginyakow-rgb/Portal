@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block title %}Ответ не найден — Нотариальная контора{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <div class="panel__head">
+    <h1 class="panel__title">Ответ не найден</h1>
+  </div>
+  <p class="panel__hint">
+    Возможно, запись удалена или ссылка устарела. Вернитесь к списку ответов.
+  </p>
+  <div class="calc__row">
+    <a class="btn btn--primary" href="/rosreestr/">К списку ответов</a>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,1477 @@
+"""Тесты раздела «Ответы из Росреестра».
+
+Проверяются правила классификации (9 схем → 5 типов), разбор синтетических
+ZIP/XML, реальные архивы из папки Test (если она есть), импорт в тестовую
+базу, автопривязка по ФИО и кадастровому номеру, ручная привязка/отвязка,
+JSON-API и HTML-страницы. Почта в тестах не поднимается: IMAP подменяется.
+"""
+import email
+import io
+import zipfile
+from datetime import date, datetime, timezone
+from email.message import EmailMessage
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.adapters import mail_receiver
+from app.adapters.mail_receiver import MailAttachment, MailFetchResult
+from app.adapters.rosreestr_parser import ParseError, parse_attachment
+from app.adapters.rosreestr_rules import (
+    DOC_TYPE_PERSON_RIGHTS,
+    DOC_TYPE_RIGHTS_EXTRACT,
+    DOCUMENT_TYPES,
+    ROOT_TAG_MAP,
+    display_name,
+)
+from app.models.case import Case
+from app.models.rosreestr import Property
+from app.repositories import rosreestr_repository as repository
+from app.services import rosreestr_files, rosreestr_response_service
+
+API = "/api/v1/rosreestr"
+TEST_ARCHIVES = Path("Test")
+
+# Синтетическая справка о правах: ФИО строкой, объект и доля внутри записи
+SPRAVKA_XML = """<?xml version="1.0" encoding="utf-8"?>
+<extract_rights_individ_available_real_estate_objects>
+  <details_request>
+    <right_holder>Иванов Иван Иванович; дата рождения: 01.02.1980; Паспорт 8000 № 000000</right_holder>
+  </details_request>
+  <base_data>
+    <room_records>
+      <room_record>
+        <object><common_data>
+          <type><value>Помещение</value></type>
+          <cad_number>02:59:000000:1</cad_number>
+        </common_data></object>
+        <address_room><address><address>
+          <readable_address>Республика Башкортостан, г. Салават, ул. Ленина, д. 1, кв. 2</readable_address>
+        </address></address></address_room>
+        <right_record><right_data>
+          <share_description>1/2</share_description>
+        </right_data></right_record>
+      </room_record>
+    </room_records>
+  </base_data>
+</extract_rights_individ_available_real_estate_objects>
+"""
+
+# Синтетическая выписка о правах: ФИО полями, доля в right_records
+VYPISKA_XML = """<?xml version="1.0" encoding="utf-8"?>
+<extract_base_params_room>
+  <details_request/>
+  <room_record>
+    <object><common_data>
+      <type><value>room_record</value></type>
+      <cad_number>02:59:000000:2</cad_number>
+    </common_data></object>
+    <params><type><value>Квартира</value></type></params>
+    <address_room><address><address>
+      <readable_address>Республика Башкортостан, г. Салават, ул. Мира, д. 3, кв. 4</readable_address>
+    </address></address></address_room>
+  </room_record>
+  <right_records>
+    <right_record>
+      <right_data>
+        <right_type><value>Общая долевая собственность</value></right_type>
+        <shares><share><numerator>1</numerator><denominator>3</denominator></share></shares>
+      </right_data>
+      <right_holders><right_holder><individual>
+        <surname>Петров</surname><name>Пётр</name><patronymic>Петрович</patronymic>
+        <birth_date>1970-05-06</birth_date>
+      </individual></right_holder></right_holders>
+    </right_record>
+  </right_records>
+</extract_base_params_room>
+"""
+
+
+@pytest.fixture
+def storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Временная папка архивов вместо config/rosreestr рабочего портала."""
+    target = tmp_path / "rosreestr"
+    monkeypatch.setattr(rosreestr_files, "STORAGE_DIR", target)
+    return target
+
+
+def zip_bytes(files: dict[str, bytes]) -> bytes:
+    """ZIP с указанными элементами — конверт выгрузки Росреестра."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def attachment(
+    file_name: str, data: bytes, message_id: str = "test-message-1"
+) -> MailAttachment:
+    """Вложение письма для импорта в тестовую базу."""
+    return MailAttachment(
+        message_id=message_id,
+        subject="Ответ Росреестра",
+        sender="rosreestr@example.test",
+        received_at=datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
+        file_name=file_name,
+        data=data,
+    )
+
+
+async def import_xml(
+    db: AsyncSession,
+    xml: str,
+    file_name: str = "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip",
+    message_id: str = "test-message-1",
+) -> tuple[object, bool]:
+    """Импортирует синтетический XML (в ZIP, как приходит из почты)."""
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    return await rosreestr_response_service.import_attachment(
+        db, attachment(file_name, data, message_id)
+    )
+
+
+async def create_case(client: AsyncClient, **overrides) -> dict:
+    """Создаёт дело через API и возвращает тело ответа."""
+    payload = {
+        "case_number": "12/2026",
+        "deceased_last_name": "Иванов",
+        "deceased_first_name": "Иван",
+        "deceased_middle_name": "Иванович",
+        "deceased_birth_date": "1980-02-01",
+    }
+    payload.update(overrides)
+    response = await client.post("/api/v1/cases", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+
+# --------------------------------------------------- Правила и парсер ---
+
+
+def test_document_type_map_and_latin_c() -> None:
+    """9 корней дают 5 типов; в «Cправка…» первая буква латинская (U+0043)."""
+    assert set(ROOT_TAG_MAP.values()) == set(DOCUMENT_TYPES)
+    assert len(ROOT_TAG_MAP) == 9
+    assert ord(DOC_TYPE_PERSON_RIGHTS[0]) == 0x43
+    assert (
+        ROOT_TAG_MAP["extract_rights_individ_available_real_estate_objects"]
+        == DOC_TYPE_PERSON_RIGHTS
+    )
+
+
+@pytest.mark.parametrize(
+    ("file_name", "doc_type", "expected"),
+    (
+        (
+            "Кадастр_2025-09-18_Помещение_ул. Ленина, д. 37, кв. 80.zip",
+            "Кадастр",
+            "Справка о стоимости ул. Ленина, д. 37, кв. 80",
+        ),
+        (
+            "Выписка рег. прав._2025-11-26_Зем. уч._ул. Абсалямова, д. 10(1).zip",
+            "Выписка рег. прав.",
+            "Выписка ЕГРН о правах ул. Абсалямова, д. 10",
+        ),
+        (
+            "Cправка о правах отд. л._2025-09-11_Миньков Владимир Александрович.zip",
+            "Cправка о правах отд. л.",
+            "Справка о правах Миньков В.А.",
+        ),
+        ("scan_001.zip", None, "scan_001.zip"),
+    ),
+)
+def test_display_name_rules(
+    file_name: str, doc_type: str | None, expected: str
+) -> None:
+    """Отображаемое имя: заголовок типа плюс адрес или «Фамилия И.О.»."""
+    assert display_name(file_name, doc_type) == expected
+
+
+def test_parse_person_rights() -> None:
+    """Справка о правах: ФИО строкой, дата рождения, объект и доля."""
+    parsed = parse_attachment(
+        "spravka.zip", zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    )
+    assert parsed.doc_type == DOC_TYPE_PERSON_RIGHTS
+    assert parsed.method == "root_tag"
+    assert parsed.person_fio == "Иванов Иван Иванович"
+    assert parsed.person_birth_date == date(1980, 2, 1)
+    assert len(parsed.properties) == 1
+    item = parsed.properties[0]
+    assert item.cadastral_number == "02:59:000000:1"
+    assert item.object_type == "Помещение"
+    assert item.share == "1/2"
+    assert "ул. Ленина" in (item.address or "")
+
+
+def test_parse_extract_with_share() -> None:
+    """Выписка: ФИО полями, тип помещения и доля из right_records."""
+    parsed = parse_attachment(
+        "vypiska.zip", zip_bytes({"report.xml": VYPISKA_XML.encode("utf-8")})
+    )
+    assert parsed.doc_type == "Выписка рег. прав."
+    assert parsed.person_fio == "Петров Пётр Петрович"
+    assert parsed.person_birth_date == date(1970, 5, 6)
+    item = parsed.properties[0]
+    assert item.object_type == "Квартира"
+    assert item.share == "1/3"
+
+
+def test_parse_zip_errors_and_warnings() -> None:
+    """ZIP без XML — ошибка; несколько XML — предупреждение и первый по имени."""
+    with pytest.raises(ParseError, match="нет XML"):
+        parse_attachment("empty.zip", zip_bytes({"readme.txt": b"x"}))
+    with pytest.raises(ParseError, match="пустой"):
+        parse_attachment("empty.zip", b"")
+    parsed = parse_attachment(
+        "two.zip",
+        zip_bytes(
+            {
+                "b.xml": SPRAVKA_XML.encode("utf-8"),
+                "a.xml": SPRAVKA_XML.encode("utf-8"),
+            }
+        ),
+    )
+    assert parsed.member == "a.xml"
+    assert any("несколько XML" in warning for warning in parsed.warnings)
+
+
+def test_parse_unknown_root() -> None:
+    """Неизвестный корень — не ошибка: тип None и предупреждение."""
+    parsed = parse_attachment(
+        "unknown.zip", b"<unknown_root><foo>bar</foo></unknown_root>"
+    )
+    assert parsed.doc_type is None
+    assert parsed.method == "none"
+    assert any("не определён" in warning for warning in parsed.warnings)
+
+
+def test_real_archives_are_recognized() -> None:
+    """Реальные архивы Test: все 9 схем распознаются, объекты извлекаются."""
+    if not TEST_ARCHIVES.is_dir():
+        pytest.skip("папки Test с архивами нет")
+    seen: set[str] = set()
+    for path in sorted(TEST_ARCHIVES.glob("*.zip")):
+        parsed = parse_attachment(path.name, path.read_bytes())
+        assert parsed.doc_type is not None, path.name
+        assert parsed.root_tag in ROOT_TAG_MAP, path.name
+        assert parsed.properties, path.name
+        seen.add(parsed.root_tag)
+        if len(seen) == 9:
+            break
+    assert len(seen) == 9
+
+
+
+# ------------------------------------------------------- API и HTML ---
+
+
+async def test_section_requires_login(anon_client: AsyncClient) -> None:
+    """Без сессии страницы и API раздела ведут на форму входа."""
+    for method, url in (
+        ("GET", "/rosreestr/"),
+        ("GET", "/rosreestr/1"),
+        ("POST", "/rosreestr/sync"),
+        ("POST", "/rosreestr/autolink"),
+        ("GET", API),
+        ("POST", f"{API}/sync"),
+        ("POST", "/rosreestr/1/delete"),
+        ("DELETE", f"{API}/1"),
+    ):
+        response = await anon_client.request(method, url)
+        assert response.status_code == 303, (method, url, response.text)
+        assert response.headers["location"] == "/auth/login", (method, url)
+
+
+async def test_import_autolinks_by_fio_and_api(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Импорт справки связывает её с делом по ФИО; API отдаёт карточку."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        response, created = await import_xml(db, SPRAVKA_XML)
+        assert created is True
+        assert response.case_id == case["id"]
+        assert response.link_source == "auto_fio"
+        assert response.doc_type == DOC_TYPE_PERSON_RIGHTS
+        assert response.display_name == "Справка о правах Иванов И.И."
+        assert Path(response.stored_path or "").is_file()
+        properties = await repository.list_properties_by_response(db, response.id)
+        assert len(properties) == 1
+        assert properties[0].share == "1/2"
+        response_id = response.id
+
+    detail = await client.get(f"{API}/{response_id}")
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["case_number"] == "12/2026"
+    assert body["properties"][0]["cadastral_number"] == "02:59:000000:1"
+
+    listed = (await client.get(API)).json()
+    assert listed["total"] == 1
+    assert listed["items"][0]["case_number"] == "12/2026"
+
+    filtered = (await client.get(f"{API}?status=unlinked")).json()
+    assert filtered["total"] == 0
+    found = (await client.get(f"{API}?search=02:59:000000:1")).json()
+    assert found["total"] == 1
+
+    download = await client.get(f"{API}/{response_id}/download")
+    assert download.status_code == 200
+    assert download.content[:2] == b"PK"
+
+
+async def test_import_is_idempotent(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """Повторный импорт того же письма не создаёт вторую строку."""
+    async with session_maker() as db:
+        first, created = await import_xml(db, SPRAVKA_XML)
+        second, created_again = await import_xml(db, SPRAVKA_XML)
+        assert created is True
+        assert created_again is False
+        assert first.id == second.id
+        assert await repository.count_responses(db) == 1
+
+
+async def test_missing_response_404(client: AsyncClient) -> None:
+    """Неизвестный id — 404 в едином формате."""
+    response = await client.get(f"{API}/999999")
+    assert response.status_code == 404
+    assert response.json()["code"] == "ROSREESTR_NOT_FOUND"
+
+
+async def test_manual_link_and_unlink(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Ручная привязка переносит объекты, отвязка удаляет их, архив остаётся."""
+    case = await create_case(
+        client,
+        case_number="99/2026",
+        deceased_last_name="Сидоров",
+        deceased_first_name="Сидор",
+        deceased_middle_name="Сидорович",
+        deceased_birth_date="1990-01-01",
+    )
+    async with session_maker() as db:
+        response, _ = await import_xml(db, VYPISKA_XML)
+        assert response.case_id is None
+        response_id = response.id
+        stored_path = Path(response.stored_path or "")
+        assert stored_path.is_file()
+
+    linked = await client.post(
+        f"{API}/{response_id}/link", json={"case_id": case["id"]}
+    )
+    assert linked.status_code == 200
+    body = linked.json()
+    assert body["case_id"] == case["id"]
+    assert body["link_source"] == "manual"
+    assert len(body["properties"]) == 1
+    assert body["properties"][0]["share"] == "1/3"
+    async with session_maker() as db:
+        properties = await repository.list_properties(db, case["id"])
+        assert len(properties) == 1
+        assert properties[0].share == "1/3"
+
+    unlinked = await client.post(f"{API}/{response_id}/unlink")
+    assert unlinked.status_code == 200
+    body = unlinked.json()
+    assert body["case_id"] is None
+    assert body["properties"] == []
+    # Архив не удаляется и остаётся привязанным к записи ответа
+    assert stored_path.is_file()
+    download = await client.get(f"{API}/{response_id}/download")
+    assert download.status_code == 200
+    assert download.content[:2] == b"PK"
+    async with session_maker() as db:
+        assert await repository.list_properties(db, case["id"]) == []
+        stored = await repository.get_response(db, response_id)
+        assert stored is not None
+        assert stored.stored_path == str(stored_path)
+
+    # В карточке после отвязки кнопка скачивания остаётся на месте
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert f'href="/rosreestr/{response_id}/download"' in detail.text
+    assert "Скачать архив" in detail.text
+
+
+async def test_delete_response_removes_row_and_archive(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Кнопка «Удалить» убирает ответ и архив, объект остаётся в деле."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        response_id = response.id
+        stored_path = Path(response.stored_path or "")
+        assert stored_path.is_file()
+
+    page = await client.get(f"/rosreestr/{response_id}")
+    assert page.status_code == 200
+    assert f'action="/rosreestr/{response_id}/delete"' in page.text
+    assert 'data-confirm-action="Удалить"' in page.text
+
+    deleted = await client.post(f"/rosreestr/{response_id}/delete")
+    assert deleted.status_code == 303
+    assert deleted.headers["location"] == "/rosreestr/?deleted=1"
+    assert not stored_path.exists()
+
+    async with session_maker() as db:
+        assert await repository.get_response(db, response_id) is None
+        # Объект из ответа остался в деле, источник очищен (SET NULL)
+        properties = await repository.list_properties(db, case["id"])
+        assert len(properties) == 1
+        assert properties[0].source_response_id is None
+
+    page = await client.get("/rosreestr/?deleted=1")
+    assert page.status_code == 200
+    assert "Ответ Росреестра удалён" in page.text
+
+    # Повторная отправка формы уже удалённого ответа — тот же итог
+    again = await client.post(f"/rosreestr/{response_id}/delete")
+    assert again.status_code == 303
+    assert again.headers["location"] == "/rosreestr/?deleted=1"
+
+
+async def test_html_delete_property_from_case_card(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Кнопка-корзина на вкладке «Росреестр» удаляет объект дела навсегда."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        response_id = response.id
+        properties = await repository.list_properties(db, case["id"])
+        assert len(properties) == 1
+        property_id = properties[0].id
+
+    page = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert page.status_code == 200
+    assert (
+        f'action="/cases/{case["id"]}/properties/{property_id}/delete"'
+        in page.text
+    )
+    assert "Удалить объект из дела" in page.text
+
+    deleted = await client.post(
+        f"/cases/{case['id']}/properties/{property_id}/delete"
+    )
+    assert deleted.status_code == 303
+    assert (
+        deleted.headers["location"]
+        == f"/cases/{case['id']}?tab=rosreestr"
+    )
+
+    async with session_maker() as db:
+        assert await repository.list_properties(db, case["id"]) == []
+        # Удаляется только объект: сам ответ Росреестра остаётся
+        assert await repository.get_response(db, response_id) is not None
+
+    # Повторная отправка формы уже удалённого объекта — тот же результат
+    again = await client.post(
+        f"/cases/{case['id']}/properties/{property_id}/delete"
+    )
+    assert again.status_code == 303
+
+
+async def test_api_delete_response(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """DELETE /api/v1/rosreestr/{id}: 204 и запись исчезает, повтор — 404."""
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        response_id = response.id
+
+    deleted = await client.delete(f"{API}/{response_id}")
+    assert deleted.status_code == 204
+    async with session_maker() as db:
+        assert await repository.get_response(db, response_id) is None
+
+    missing = await client.delete(f"{API}/{response_id}")
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "ROSREESTR_NOT_FOUND"
+
+
+async def test_autolink_prefers_cadastral_number(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Кадастровый номер важнее ФИО: второй ответ идёт в дело первого."""
+    first_case = await create_case(client)
+    async with session_maker() as db:
+        first, _ = await import_xml(db, SPRAVKA_XML, message_id="m1")
+        assert first.case_id == first_case["id"]
+
+    # У второго дела ФИО и дата рождения Петрова, но объект тот же
+    await create_case(
+        client,
+        case_number="77/2026",
+        deceased_last_name="Петров",
+        deceased_first_name="Пётр",
+        deceased_middle_name="Петрович",
+        deceased_birth_date="1970-05-06",
+    )
+    same_object = VYPISKA_XML.replace("02:59:000000:2", "02:59:000000:1")
+    async with session_maker() as db:
+        second, _ = await import_xml(db, same_object, message_id="m2")
+        assert second.case_id == first_case["id"]
+        assert second.link_source == "auto_cadastral"
+        # Повторный ответ по тому же кадастровому номеру не дублирует объект
+        properties = await repository.list_properties(db, first_case["id"])
+        assert [item.cadastral_number for item in properties] == ["02:59:000000:1"]
+
+
+async def test_autolink_all_after_case_created(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Ответ, пришедший раньше дела, связывается кнопкой «Автопривязка»."""
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        assert response.case_id is None
+        response_id = response.id
+    case = await create_case(client)
+    result = await client.post(f"{API}/autolink")
+    assert result.status_code == 200
+    assert result.json() == {"checked": 1, "linked": 1}
+    async with session_maker() as db:
+        properties = await repository.list_properties(db, case["id"])
+        assert len(properties) == 1
+        assert properties[0].share == "1/2"
+        assert properties[0].source_response_id == response_id
+
+
+async def test_relink_after_unlink_restores_share(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """После отвязки ручная и авто-привязка снова берут долю из архива."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        response_id = response.id
+        properties = await repository.list_properties_by_response(db, response.id)
+        assert properties[0].share == "1/2"
+
+    await client.post(f"{API}/{response_id}/unlink")
+    manual = await client.post(
+        f"{API}/{response_id}/link", json={"case_id": case["id"]}
+    )
+    assert manual.status_code == 200
+    manual_property = manual.json()["properties"][0]
+    assert manual_property["share"] == "1/2"
+    assert manual_property["source"] == "manual"
+
+    await client.post(f"{API}/{response_id}/unlink")
+    autolink = await client.post(f"{API}/autolink")
+    assert autolink.status_code == 200
+    assert autolink.json() == {"checked": 1, "linked": 1}
+    async with session_maker() as db:
+        properties = await repository.list_properties(db, case["id"])
+        assert len(properties) == 1
+        assert properties[0].share == "1/2"
+        assert properties[0].source == "auto_fio"
+
+
+async def test_manual_link_keeps_existing_case_property(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Ручная привязка не добавляет объект с уже имеющимся кадастровым номером."""
+    case = await create_case(
+        client,
+        case_number="99/2026",
+        deceased_last_name="Сидоров",
+        deceased_first_name="Сидор",
+        deceased_middle_name="Сидорович",
+        deceased_birth_date="1990-01-01",
+    )
+    async with session_maker() as db:
+        response, _ = await import_xml(db, VYPISKA_XML)
+        assert response.case_id is None
+        response_id = response.id
+        await repository.add_property(
+            db,
+            {
+                "case_id": case["id"],
+                "cadastral_number": "02:59:000000:2",
+                "object_type": "Квартира",
+                "source": "manual",
+            },
+        )
+        await db.commit()
+
+    linked = await client.post(
+        f"{API}/{response_id}/link", json={"case_id": case["id"]}
+    )
+    assert linked.status_code == 200
+    assert linked.json()["properties"] == []
+
+    async with session_maker() as db:
+        properties = await repository.list_properties(db, case["id"])
+        assert len(properties) == 1
+        assert properties[0].cadastral_number == "02:59:000000:2"
+        assert properties[0].source == "manual"
+        assert properties[0].source_response_id is None
+
+
+def html_letter(
+    html: str,
+    message_id: str = "<letter@rosreestr.ru>",
+    sender: str = "Росреестр <noreply-site@rosreestr.ru>",
+) -> bytes:
+    """Письмо Росреестра с HTML-частью: plain-текст и ссылка на документ."""
+    message = EmailMessage()
+    message["Subject"] = "Уведомление о завершении обработки обращения"
+    message["From"] = sender
+    message["To"] = "notary@example.test"
+    message["Date"] = "Fri, 11 Dec 2026 14:06:51 +0300"
+    message["Message-ID"] = message_id
+    message.set_content("Чтобы скачать документ, перейдите по ссылке.")
+    message.add_alternative(html, subtype="html")
+    return message.as_bytes()
+
+
+def test_collect_links_only_rosreestr_downloads() -> None:
+    """Из письма берутся только ссылки файлового хранилища Росреестра."""
+    raw = html_letter(
+        '<p>Скачать: <a href="https://lk.rosreestr.ru/filestorage/download'
+        '?token=abc&amp;id=1">документ</a></p>'
+        '<p><a href="https://example.com/filestorage/download?token=evil">'
+        "чужое</a></p>"
+        '<p><a href="https://lk.rosreestr.ru/other?token=abc">не файл</a></p>'
+        '<p><a href="https://lk.rosreestr.ru/filestorage/download'
+        '?token=abc&amp;id=1">повтор</a></p>'
+    )
+    links = mail_receiver._collect_links(email.message_from_bytes(raw))
+    assert links == ["https://lk.rosreestr.ru/filestorage/download?token=abc&id=1"]
+
+
+def test_download_file_name_uses_subject_for_generic_name() -> None:
+    """Если XML не разобран, result.zip заменяется темой письма и КУВД."""
+    name = mail_receiver._download_file_name(
+        'attachment; filename="result.zip"',
+        "Уведомление о завершении обработки обращения",
+        "<p>Заявление № <b>КУВД-001/2026-87129860</b></p>",
+        b"PK\x03\x04",
+    )
+    assert name.startswith("Уведомление о завершении обработки обращения")
+    assert "КУВД-001-2026-87129860" in name
+    assert name.endswith(".zip")
+
+
+def test_download_file_name_keeps_server_name() -> None:
+    """Серверное имя остаётся, когда XML не разобран (запасной вариант)."""
+    name = mail_receiver._download_file_name(
+        'attachment; filename="Выписка_ЕГРН.zip"',
+        "Уведомление",
+        "",
+        b"PK\x03\x04",
+    )
+    assert name == "Выписка_ЕГРН.zip"
+
+
+def test_download_file_name_follows_person_rights_rule() -> None:
+    """Имя — по шаблону правил: тип, дата ISO и ФИО (раздел 11)."""
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    name = mail_receiver._download_file_name(
+        'attachment; filename="result.zip"',
+        "Уведомление о завершении обработки обращения",
+        "",
+        data,
+        datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
+    )
+    assert name == (
+        "Cправка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip"
+    )
+    assert display_name(name, DOC_TYPE_PERSON_RIGHTS) == (
+        "Справка о правах Иванов И.И."
+    )
+
+
+def test_download_file_name_follows_extract_rule() -> None:
+    """В хвосте имени — тип и адрес первого объекта, как в примерах правил."""
+    data = zip_bytes({"report.xml": VYPISKA_XML.encode("utf-8")})
+    name = mail_receiver._download_file_name(
+        'attachment; filename="result.zip"',
+        "Уведомление",
+        "",
+        data,
+        datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
+    )
+    assert name == (
+        "Выписка рег. прав._2026-01-15_Квартира_"
+        "Республика Башкортостан, г. Салават, ул. Мира, д. 3, кв. 4.zip"
+    )
+    assert display_name(name, DOC_TYPE_RIGHTS_EXTRACT) == (
+        "Выписка ЕГРН о правах Республика Башкортостан, г. Салават, "
+        "ул. Мира, д. 3, кв. 4"
+    )
+
+
+def test_download_file_name_uses_member_date() -> None:
+    """Дата выдачи из имени XML важнее даты письма (раздел 1 правил)."""
+    data = zip_bytes(
+        {
+            "report-1234-Vedomstvo-2025-09-11-398296-02-01[0].xml": (
+                SPRAVKA_XML.encode("utf-8")
+            )
+        }
+    )
+    name = mail_receiver._download_file_name(
+        'attachment; filename="result.zip"',
+        "Уведомление",
+        "",
+        data,
+        datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
+    )
+    assert name == (
+        "Cправка о правах отд. л._2025-09-11_Иванов Иван Иванович.zip"
+    )
+
+
+def test_download_link_names_file_by_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Имя файла из ссылки строится по XML, а не по теме письма."""
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    monkeypatch.setattr(mail_receiver.shutil, "which", lambda name: "curl")
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_with_curl",
+        lambda curl, url: (data, 'attachment; filename="result.zip"'),
+    )
+    name, payload = mail_receiver._download_link(
+        "https://lk.rosreestr.ru/filestorage/download?token=abc",
+        "Уведомление о завершении обработки обращения",
+        "",
+        datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
+    )
+    assert payload == data
+    assert name == (
+        "Cправка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip"
+    )
+
+
+class FakeImap:
+    """Минимальный IMAP: отдаёт письма по UID и помнит отметки прочтения.
+
+    ``select`` повторяет поведение настоящего imaplib: строковый аргумент
+    команды кодируется как ASCII (русское имя без перекодировки даёт
+    UnicodeEncodeError), а байтовый пропускается как есть. Так тесты ловят
+    возврат прежней ошибки и проверяют откат на UTF-8.
+    """
+
+    letters: dict[bytes, bytes] = {}
+    stored: list[bytes] = []
+    selected: list[str | bytes] = []
+    searches: list[tuple[object, ...]] = []
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        pass
+
+    def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+        return "OK", [b""]
+
+    def select(
+        self, folder: str | bytes, readonly: bool = False
+    ) -> tuple[str, list[bytes]]:
+        if isinstance(folder, str):
+            bytes(folder, "ascii")
+        self.selected.append(folder)
+        return "OK", [b"1"]
+
+    def uid(self, command: str, *args: object):
+        if command == "search":
+            self.searches.append((command, *args))
+            return "OK", [b" ".join(self.letters)]
+        if command == "fetch":
+            raw = self.letters[args[0]]  # type: ignore[index]
+            return "OK", [(b"1 (BODY[] {%d}" % len(raw), raw), b")"]
+        if command == "store":
+            self.stored.append(args[0])  # type: ignore[arg-type]
+            return "OK", [b""]
+        raise AssertionError(f"неожиданная команда IMAP: {command}")
+
+    def logout(self) -> tuple[str, list[bytes]]:
+        return "BYE", [b""]
+
+
+def imap_settings() -> SimpleNamespace:
+    """Настройки почты для подменённого IMAP-сервера."""
+    return SimpleNamespace(
+        MAIL_HOST="imap.example.test",
+        MAIL_PORT=993,
+        MAIL_USER="notary@example.test",
+        MAIL_PASSWORD="secret",
+        MAIL_FOLDER="INBOX",
+    )
+
+
+def test_fetch_downloads_link_and_marks_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ссылка из письма скачивается, после чего письмо помечается прочитанным."""
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    raw = html_letter(
+        '<a href="https://lk.rosreestr.ru/filestorage/download?token=abc">'
+        "скачать</a>",
+        "<m1@rosreestr.ru>",
+    )
+    FakeImap.letters = {b"7": raw}
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: ("Уведомление.zip", data),
+    )
+    result = mail_receiver.fetch_attachments()
+    assert result.scanned == 1
+    assert result.errors == ()
+    assert len(result.attachments) == 1
+    assert result.attachments[0].file_name == "Уведомление.zip"
+    assert result.attachments[0].message_id == "<m1@rosreestr.ru>#0"
+    assert result.attachments[0].data == data
+    assert FakeImap.stored == [b"7"]
+
+
+def test_fetch_keeps_letter_unread_when_link_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Неудачное скачивание оставляет письмо непрочитанным для повтора."""
+    raw = html_letter(
+        '<a href="https://lk.rosreestr.ru/filestorage/download?token=abc">'
+        "скачать</a>",
+        "<m2@rosreestr.ru>",
+    )
+    FakeImap.letters = {b"8": raw}
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+
+    def fail(
+        url: str, subject: str, body: str, received_at: object = None
+    ) -> tuple[str, bytes]:
+        raise mail_receiver.DownloadError("сервер ответил HTTP 403")
+
+    monkeypatch.setattr(mail_receiver, "_download_link", fail)
+    result = mail_receiver.fetch_attachments()
+    assert result.attachments == ()
+    assert any("HTTP 403" in error for error in result.errors)
+    assert FakeImap.stored == []
+
+
+def test_fetch_retries_whole_letter_after_partial_link_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Частичный сбой ссылок не отдаёт файлы: повтор импортирует письмо целиком."""
+    raw = html_letter(
+        '<a href="https://lk.rosreestr.ru/filestorage/download?token=a">A</a>'
+        '<a href="https://lk.rosreestr.ru/filestorage/download?token=b">B</a>',
+        "<m3@rosreestr.ru>",
+    )
+    FakeImap.letters = {b"9": raw}
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+
+    def flaky(
+        url: str, subject: str, body: str, received_at: object = None
+    ) -> tuple[str, bytes]:
+        if url.endswith("token=b"):
+            raise mail_receiver.DownloadError("сервер ответил HTTP 403")
+        return "A.zip", b"PK\x03\x04a"
+
+    monkeypatch.setattr(mail_receiver, "_download_link", flaky)
+    first = mail_receiver.fetch_attachments()
+    assert first.attachments == ()
+    assert any("HTTP 403" in error for error in first.errors)
+    assert FakeImap.stored == []
+
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: (
+            "A.zip" if url.endswith("token=a") else "B.zip",
+            b"PK\x03\x04",
+        ),
+    )
+    second = mail_receiver.fetch_attachments()
+    assert [item.file_name for item in second.attachments] == ["A.zip", "B.zip"]
+    assert [item.message_id for item in second.attachments] == [
+        "<m3@rosreestr.ru>#0",
+        "<m3@rosreestr.ru>#1",
+    ]
+    assert FakeImap.stored == [b"9"]
+
+
+def test_modified_utf7_encodes_russian_folder() -> None:
+    """Русское имя папки переводится в modified UTF-7 (RFC 3501, раздел 5.1.3)."""
+    assert mail_receiver._modified_utf7("INBOX") == "INBOX"
+    assert mail_receiver._modified_utf7("Росреестр") == (
+        "&BCAEPgRBBEAENQQ1BEEEQgRA-"
+    )
+    assert mail_receiver._modified_utf7("Входящие") == (
+        "&BBIERQQ+BDQETwRJBDgENQ-"
+    )
+    assert mail_receiver._modified_utf7("Росреестр/Ответы") == (
+        "&BCAEPgRBBEAENQQ1BEEEQgRA-/&BB4EQgQyBDUEQgRL-"
+    )
+    # «&» в имени папки — литеральный амперсанд, в UTF-7 он пишется как «&-»
+    assert mail_receiver._modified_utf7("A&B") == "A&-B"
+
+
+def test_modified_utf7_matches_name_from_server() -> None:
+    """Имя кодируется так же, как его отдаёт ``LIST`` imap.mail.ru.
+
+    Сервер вернул ``&BCAEMAQxBD4EQgQw-/Rosreestr`` — с «&» в начале группы,
+    поэтому и в команде ``SELECT`` группа начинается с «&», а не с «+».
+    """
+    assert mail_receiver._modified_utf7("Работа/Rosreestr") == (
+        "&BCAEMAQxBD4EQgQw-/Rosreestr"
+    )
+
+
+def test_fetch_selects_russian_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Папка «Росреестр» выбирается без UnicodeEncodeError: уходит UTF-7."""
+    FakeImap.letters = {b"11": html_letter("<p>Ответ Росреестра</p>", "<m11@x>")}
+    FakeImap.stored = []
+    FakeImap.selected = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    box = mail_receiver.Mailbox(
+        host="imap.example.test",
+        port=993,
+        user="notary@example.test",
+        password="secret",
+        folder="Росреестр",
+    )
+    result = mail_receiver.fetch_attachments(box)
+    assert result.scanned == 1
+    assert result.errors == ()
+    assert FakeImap.selected == ['"&BCAEPgRBBEAENQQ1BEEEQgRA-"']
+
+
+def test_fetch_reports_unavailable_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Недоступная папка — понятное сообщение MailError, а не падение."""
+
+    class NoFolder(FakeImap):
+        def select(
+            self, folder: str | bytes, readonly: bool = False
+        ) -> tuple[str, list[bytes]]:
+            super().select(folder, readonly)
+            return "NO", [b"[NONEXISTENT] Folder not exists"]
+
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", NoFolder)
+    box = mail_receiver.Mailbox(
+        host="imap.example.test",
+        port=993,
+        user="notary@example.test",
+        password="secret",
+        folder="Росреестр",
+    )
+    with pytest.raises(mail_receiver.MailError) as error:
+        mail_receiver.fetch_attachments(box)
+    assert "папка «Росреестр» недоступна" in str(error.value)
+
+
+def test_folder_candidates_try_utf7_then_utf8() -> None:
+    """Кандидаты SELECT: сначала UTF-7, затем UTF-8; ASCII-имя — одна попытка."""
+    assert mail_receiver._folder_candidates("INBOX") == ('"INBOX"',)
+    assert mail_receiver._folder_candidates("Работа/Rosreestr") == (
+        '"&BCAEMAQxBD4EQgQw-/Rosreestr"',
+        b'"\xd0\xa0\xd0\xb0\xd0\xb1\xd0\xbe\xd1\x82\xd0\xb0/Rosreestr"',
+    )
+
+
+def test_fetch_retries_folder_as_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сервер, отвергший UTF-7, открывает папку именем в UTF-8.
+
+    Так ведёт себя ``imap.mail.ru``: в ``LIST`` имя приходит в UTF-7, а
+    ``SELECT`` с UTF-7 отвечает ``NO [NONEXISTENT]``; папка «Работа/Rosreestr»
+    открывается, только когда имя передано байтами UTF-8.
+    """
+
+    class Utf8OnlyImap(FakeImap):
+        """UTF-7 (строка) — отказ, UTF-8 (байты) — успех."""
+
+        def select(
+            self, folder: str | bytes, readonly: bool = False
+        ) -> tuple[str, list[bytes]]:
+            status, data = super().select(folder, readonly)
+            if isinstance(folder, str):
+                return "NO", [b"[NONEXISTENT] Folder not exists"]
+            return status, data
+
+    FakeImap.letters = {b"12": html_letter("<p>Ответ Росреестра</p>", "<m12@x>")}
+    FakeImap.stored = []
+    FakeImap.selected = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", Utf8OnlyImap)
+    box = mail_receiver.Mailbox(
+        host="imap.example.test",
+        port=993,
+        user="notary@example.test",
+        password="secret",
+        folder="Работа/Rosreestr",
+    )
+    result = mail_receiver.fetch_attachments(box)
+    assert result.scanned == 1
+    assert result.errors == ()
+    assert FakeImap.selected == [
+        '"&BCAEMAQxBD4EQgQw-/Rosreestr"',
+        b'"\xd0\xa0\xd0\xb0\xd0\xb1\xd0\xbe\xd1\x82\xd0\xb0/Rosreestr"',
+    ]
+
+
+def test_sender_matches_ignores_case_and_display_name() -> None:
+    """Адрес из поля сравнивается с адресом в From, а не с именем отправителя."""
+    assert mail_receiver._sender_matches(
+        "Росреестр <Noreply-Site@Rosreestr.ru>", "noreply-site@rosreestr.ru"
+    )
+    assert not mail_receiver._sender_matches(
+        "Другой <other@example.ru>", "noreply-site@rosreestr.ru"
+    )
+    # Пустой фильтр — подходит любое письмо
+    assert mail_receiver._sender_matches("Другой <other@example.ru>", "")
+
+
+def test_fetch_reads_only_letters_from_sender_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверяются письма только от адресата: чужое не импортируется и не читается.
+
+    Сервер получает критерий ``FROM``, а заголовок From проверяется ещё раз:
+    даже если сервер вернул чужое письмо, в раздел оно не попадёт и останется
+    непрочитанным.
+    """
+    own = html_letter(
+        '<a href="https://lk.rosreestr.ru/filestorage/download?token=own">'
+        "скачать</a>",
+        "<own@rosreestr.ru>",
+    )
+    alien = html_letter(
+        '<a href="https://lk.rosreestr.ru/filestorage/download?token=alien">'
+        "скачать</a>",
+        "<alien@example.test>",
+        sender="Рассылка <spam@example.test>",
+    )
+    FakeImap.letters = {b"21": own, b"22": alien}
+    FakeImap.stored = []
+    FakeImap.searches = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: ("Ответ.zip", b"PK\x03\x04"),
+    )
+    box = mail_receiver.Mailbox(
+        host="imap.example.test",
+        port=993,
+        user="notary@example.test",
+        password="secret",
+        folder="INBOX",
+        sender_filter="noreply-site@rosreestr.ru",
+    )
+    result = mail_receiver.fetch_attachments(box)
+    assert result.scanned == 2
+    assert result.errors == ()
+    assert [item.message_id for item in result.attachments] == [
+        "<own@rosreestr.ru>#0"
+    ]
+    assert FakeImap.stored == [b"21"]
+    assert FakeImap.searches == [
+        ("search", None, "UNSEEN", "FROM", '"noreply-site@rosreestr.ru"')
+    ]
+
+
+def test_fetch_without_sender_filter_searches_all_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Пустое поле «Проверять письма от адресата» — читаются все письма папки."""
+    FakeImap.letters = {
+        b"31": html_letter("<p>Ответ</p>", "<any@rosreestr.ru>")
+    }
+    FakeImap.stored = []
+    FakeImap.searches = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    box = mail_receiver.Mailbox(
+        host="imap.example.test",
+        port=993,
+        user="notary@example.test",
+        password="secret",
+        folder="INBOX",
+    )
+    result = mail_receiver.fetch_attachments(box)
+    assert result.errors == ()
+    assert FakeImap.searches == [("search", None, "UNSEEN")]
+
+
+def mailbox_for_check(folder: str = "INBOX") -> mail_receiver.Mailbox:
+    """Ящик для проверки доступа: те же данные, что нотариус вводит в форме."""
+    return mail_receiver.Mailbox(
+        host="imap.example.test",
+        port=993,
+        user="notary@example.test",
+        password="secret",
+        folder=folder,
+    )
+
+
+def test_check_mailbox_opens_folder_readonly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверка доступа открывает папку на чтение и отдаёт число писем."""
+
+    class ReadOnlyImap(FakeImap):
+        """Помнит, с каким признаком «только чтение» открывалась папка."""
+
+        flags: list[bool] = []
+
+        def select(
+            self, folder: str | bytes, readonly: bool = False
+        ) -> tuple[str, list[bytes]]:
+            self.flags.append(readonly)
+            return super().select(folder, readonly)
+
+    ReadOnlyImap.selected = []
+    ReadOnlyImap.flags = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", ReadOnlyImap)
+    status = mail_receiver.check_mailbox(mailbox_for_check("Работа/Rosreestr"))
+    assert status.folder == "Работа/Rosreestr"
+    assert status.messages == 1
+    assert ReadOnlyImap.flags == [True]
+    assert ReadOnlyImap.selected == ['"&BCAEMAQxBD4EQgQw-/Rosreestr"']
+
+
+def test_check_mailbox_reports_bad_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Неверный пароль — понятное сообщение, и в нём нет самого пароля."""
+
+    class BadLogin(FakeImap):
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            raise mail_receiver.imaplib.IMAP4.error(
+                "AUTHENTICATIONFAILED Invalid credentials"
+            )
+
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", BadLogin)
+    with pytest.raises(mail_receiver.MailError) as error:
+        mail_receiver.check_mailbox(mailbox_for_check())
+    text = str(error.value)
+    assert "не удалось войти" in text
+    assert "пароль приложения" in text
+    assert "secret" not in text
+
+
+def test_check_mailbox_reports_unavailable_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Папки нет — сообщение то же, что у проверки почты в разделе."""
+
+    class NoFolder(FakeImap):
+        def select(
+            self, folder: str | bytes, readonly: bool = False
+        ) -> tuple[str, list[bytes]]:
+            super().select(folder, readonly)
+            return "NO", [b"[NONEXISTENT] Folder not exists"]
+
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", NoFolder)
+    with pytest.raises(mail_receiver.MailError) as error:
+        mail_receiver.check_mailbox(mailbox_for_check("Росреестр"))
+    assert "папка «Росреестр» недоступна" in str(error.value)
+
+
+def test_check_mailbox_reports_unreachable_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сервер не отвечает — причина без пароля и понятная нотариусу."""
+    attempted: list[tuple[object, ...]] = []
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        attempted.append(args)
+        raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", refuse)
+    with pytest.raises(mail_receiver.MailError) as error:
+        mail_receiver.check_mailbox(mailbox_for_check())
+    text = str(error.value)
+    assert "не отвечает" in text
+    assert "secret" not in text
+    assert attempted
+
+
+async def test_sync_imports_and_skips_duplicates(
+    storage: Path,
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверка почты импортирует вложение, повторная — пропускает."""
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    item = attachment(
+        "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip",
+        data,
+        message_id="sync-1",
+    )
+    monkeypatch.setattr(
+        mail_receiver,
+        "fetch_attachments",
+        lambda mailbox=None: MailFetchResult(attachments=(item,), scanned=1),
+    )
+    first = (await client.post(f"{API}/sync")).json()
+    assert first["configured"] is True
+    assert first["scanned"] == 1
+    assert first["added"] == 1
+    assert first["skipped"] == 0
+    assert first["linked"] == 0
+
+    second = (await client.post(f"{API}/sync")).json()
+    assert second["added"] == 0
+    assert second["skipped"] == 1
+
+
+async def test_import_broken_file_keeps_error(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """Битый XML сохраняется с причиной: архив остаётся в разделе."""
+    async with session_maker() as db:
+        response, created = await rosreestr_response_service.import_attachment(
+            db, attachment("bad.zip", b"not-a-zip", message_id="bad-1")
+        )
+        assert created is True
+        assert response.doc_type is None
+        assert response.error
+        assert response.stored_path
+        assert Path(response.stored_path).is_file()
+
+
+async def test_unlink_keeps_other_properties(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Отвязка удаляет только строки ответа; ручной объект и архив остаются."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        await repository.add_property(
+            db,
+            {
+                "case_id": case["id"],
+                "cadastral_number": "manual:1",
+                "object_type": "Помещение",
+                "source": "manual",
+            },
+        )
+        await db.commit()
+        response_id = response.id
+    await client.post(f"{API}/{response_id}/unlink")
+    async with session_maker() as db:
+        properties = await repository.list_properties(db, case["id"])
+        assert [item.cadastral_number for item in properties] == ["manual:1"]
+
+
+# ------------------------------------------------------------ HTML ---
+
+
+async def test_html_list_detail_and_case_tab(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Список, карточка ответа и вкладка «Росреестр» карточки дела."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        response_id = response.id
+
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    assert "Ответы из Росреестра" in page.text
+    assert "Справка о правах Иванов И.И." in page.text
+    # Пункт меню ведёт в раздел (base.html)
+    assert 'action="/rosreestr/"' in page.text
+    assert "Связано" not in page.text or "12/2026" in page.text
+
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert "Объекты недвижимости" in detail.text
+    assert "02:59:000000:1" in detail.text
+    assert "Отвязать" in detail.text
+
+    case_tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert case_tab.status_code == 200
+    assert "Справка о правах Иванов И.И." in case_tab.text
+    assert "Объекты недвижимости" in case_tab.text
+    assert 'aria-current="page"' in case_tab.text
+
+
+async def test_html_link_form_by_number(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Форма карточки связывает ответ по номеру дела и возвращает 303."""
+    case = await create_case(
+        client,
+        case_number="55/2026",
+        deceased_last_name="Сидоров",
+        deceased_first_name="Сидор",
+        deceased_middle_name="Сидорович",
+        deceased_birth_date="1990-01-01",
+    )
+    async with session_maker() as db:
+        response, _ = await import_xml(db, VYPISKA_XML)
+        response_id = response.id
+        assert response.case_id is None
+
+    reply = await client.post(
+        f"/rosreestr/{response_id}/link", data={"case_number": "55/2026"}
+    )
+    assert reply.status_code == 303
+    assert reply.headers["location"].startswith(
+        f"/rosreestr/{response_id}?linked=1"
+    )
+    # Папка дела не задана: привязка состоялась, но файл скопировать некуда
+    assert "file_error=" in reply.headers["location"]
+    async with session_maker() as db:
+        linked = await repository.get_response(db, response_id)
+        assert linked is not None
+        assert linked.case_id == case["id"]
+    page = await client.get(reply.headers["location"])
+    assert "не скопирован в папку дела" in page.text
+
+    missing = await client.post(
+        f"/rosreestr/{response_id}/link", data={"case_number": "нет-такого"}
+    )
+    assert missing.status_code == 303
+    assert "error=" in missing.headers["location"]
+
+
+async def test_link_copies_archive_to_case_folder(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    """При привязке архив копируется в папку наследственного дела."""
+    case = await create_case(
+        client,
+        case_number="56/2026",
+        deceased_last_name="Сидоров",
+        deceased_first_name="Сидор",
+        deceased_middle_name="Сидорович",
+        deceased_birth_date="1990-01-01",
+    )
+    folder = tmp_path / "НД 2026-56 Сидоров С.С"
+    folder.mkdir()
+    async with session_maker() as db:
+        row = await db.get(Case, case["id"])
+        assert row is not None
+        row.case_folder = str(folder)
+        await db.commit()
+        response, _ = await import_xml(db, VYPISKA_XML)
+        assert response.case_id is None
+        response_id = response.id
+        file_name = response.file_name
+        source = Path(response.stored_path or "")
+        assert source.is_file()
+
+    reply = await client.post(
+        f"/rosreestr/{response_id}/link", data={"case_id": case["id"]}
+    )
+    assert reply.status_code == 303
+    query = parse_qs(urlparse(reply.headers["location"]).query)
+    assert query["linked"] == ["1"]
+    assert "file_error" not in query
+    copied = Path(query["file_copied"][0])
+    assert copied == folder / file_name
+    assert copied.read_bytes() == source.read_bytes()
+
+    page = await client.get(reply.headers["location"])
+    assert "Файл скопирован в папку дела" in page.text
+    assert str(copied) in page.text
+
+    # Повторная привязка не создаёт второй файл с тем же содержимым
+    again = await client.post(
+        f"/rosreestr/{response_id}/link", data={"case_id": case["id"]}
+    )
+    assert again.status_code == 303
+    assert "file_copied=" in again.headers["location"]
+    assert [item.name for item in folder.iterdir()] == [file_name]
+
+
+def test_copy_to_case_folder_does_not_overwrite(
+    storage: Path, tmp_path: Path
+) -> None:
+    """Одинаковые имена в папке дела получают суффикс, тот же файл — нет дубля."""
+    first = rosreestr_files.save_archive(b"PK\x03\x04first", "report.zip")
+    second = rosreestr_files.save_archive(b"PK\x03\x04second", "report.zip")
+    folder = tmp_path / "case"
+    folder.mkdir()
+
+    target = rosreestr_files.copy_to_case_folder(
+        str(first), str(folder), "..\\..\\report.zip"
+    )
+    assert target == folder / "report.zip"
+    assert target.read_bytes() == b"PK\x03\x04first"
+
+    same = rosreestr_files.copy_to_case_folder(str(first), str(folder), "report.zip")
+    assert same == target
+
+    other = rosreestr_files.copy_to_case_folder(str(second), str(folder), "report.zip")
+    assert other == folder / "report (2).zip"
+    assert other.read_bytes() == b"PK\x03\x04second"
+
+    # Повторная привязка второго ответа находит свою копию по содержимому
+    again = rosreestr_files.copy_to_case_folder(str(second), str(folder), "report.zip")
+    assert again == other
+    assert {item.name for item in folder.iterdir()} == {
+        "report.zip",
+        "report (2).zip",
+    }
+
+
+async def test_html_sync_and_autolink_forms(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Кнопки «Проверить почту» и «Автопривязка» возвращают список с итогом."""
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    item = attachment("spravka.zip", data, message_id="html-sync-1")
+    monkeypatch.setattr(
+        mail_receiver,
+        "fetch_attachments",
+        lambda mailbox=None: MailFetchResult(attachments=(item,), scanned=1),
+    )
+    synced = await client.post("/rosreestr/sync")
+    assert synced.status_code == 303
+    assert "synced=1" in synced.headers["location"]
+    assert "added=1" in synced.headers["location"]
+
+    await create_case(client)
+    autolinked = await client.post("/rosreestr/autolink")
+    assert autolinked.status_code == 303
+    assert "autolinked=1" in autolinked.headers["location"]
+
+

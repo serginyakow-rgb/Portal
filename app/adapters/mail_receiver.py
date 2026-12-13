@@ -100,8 +100,6 @@ NOTIFICATION_SUBJECTS = (
 )
 # Длина имени файла: расширение должно сохраниться при обрезке
 MAX_FILE_NAME_LEN = 180
-# Дата выдачи в имени XML внутри архива: report-…-Vedomstvo-<дата>-<номер>…
-MEMBER_DATE_RE = re.compile(r"Vedomstvo-(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
 URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 FORBIDDEN_NAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -307,7 +305,7 @@ def _template_file_name(data: bytes, received_at: datetime | None) -> str:
 
     Тип документа определяется по XML внутри ZIP (раздел 11
     ``rosreestr_rules.md``), поэтому имя не зависит от темы письма. В хвосте —
-    тип и адрес первого объекта, а для «Cправки о правах отд. л.» — ФИО, как
+    тип и адрес первого объекта, а для справки о правах отд. лица — ФИО, как
     в примерах правил. Пустая строка — содержимое не разобрать или нет
     объекта для имени: тогда используется прежний запасной вариант.
     """
@@ -317,10 +315,9 @@ def _template_file_name(data: bytes, received_at: datetime | None) -> str:
         return ""
     if parsed.doc_type is None:
         return ""
-    member_date = MEMBER_DATE_RE.search(parsed.member)
     issued_on = (
-        member_date.group(1)
-        if member_date
+        parsed.document_date.isoformat()
+        if parsed.document_date is not None
         else (received_at or datetime.now(timezone.utc)).date().isoformat()
     )
     if parsed.doc_type == DOC_TYPE_PERSON_RIGHTS:
@@ -371,6 +368,18 @@ def _download_file_name(
     # Обрезка не должна съедать расширение: оно дописывается после неё
     stem = _sanitize_name(stem)[: MAX_FILE_NAME_LEN - len(extension)]
     return f"{stem}{extension}" if stem else f"response{suffix}"
+
+
+def rename_by_rules(data: bytes, received_at: datetime | None = None) -> str:
+    """Имя файла по правилам раздела 11 для документа без письма.
+
+    Загруженный вручную ZIP/XML называется так же, как файл, скачанный
+    по ссылке из письма: тип документа, дата выдачи и объект берутся
+    из XML внутри архива. Темы письма и ``Content-Disposition`` у загрузки
+    нет, поэтому неразборчивое содержимое получает общее имя
+    «Ответ Росреестра».
+    """
+    return _download_file_name(None, "", "", data, received_at)
 
 
 def _header_value(path: Path, name: str) -> str | None:

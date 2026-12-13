@@ -2,7 +2,7 @@
 
 Страницы наследуют портальный base.html и работают на тех же сервисах, что
 JSON-API. Браузерные формы умеют только GET и POST, поэтому проверка почты,
-автопривязка, связывание и отвязка — POST-маршруты с редиректом (PRG):
+загрузка ZIP/XML, связывание и отвязка — POST-маршруты с редиректом (PRG):
 итог приходит в адресе страницы, как статусы раздела настроек.
 
 Раздел открыт только сотрудникам: каждый маршрут объявляет CurrentUser,
@@ -12,12 +12,22 @@ import math
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
-from fastapi import APIRouter, Depends, Form, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.concurrency import run_in_threadpool
 
-from app.adapters.rosreestr_rules import DOCUMENT_TYPES
+from app.adapters.mail_receiver import MAX_ATTACHMENT_BYTES
+from app.adapters.rosreestr_rules import DISPLAY_TITLES, DOCUMENT_TYPES
 from app.core.database import get_db
 from app.core.errors import RosreestrLinkError, RosreestrNotFound
 from app.core.templating import render
@@ -31,7 +41,6 @@ from app.schemas.rosreestr import (
     RosreestrListParams,
 )
 from app.services import (
-    mail_settings,
     rosreestr_link_service,
     rosreestr_response_service,
 )
@@ -74,9 +83,7 @@ def _render_list(
     params: RosreestrListParams,
     numbers: dict[int, str],
     sync_result: dict[str, Any] | None = None,
-    autolink_result: dict[str, Any] | None = None,
-    autolink_enabled: bool = True,
-    autolink_disabled: bool = False,
+    upload_result: dict[str, Any] | None = None,
     deleted: bool = False,
     error: str | None = None,
 ) -> HTMLResponse:
@@ -99,11 +106,10 @@ def _render_list(
         numbers=numbers,
         list_query=_list_query(params),
         doc_types=DOCUMENT_TYPES,
+        display_titles=DISPLAY_TITLES,
         link_sources=LINK_SOURCE_LABELS,
         sync_result=sync_result,
-        autolink_result=autolink_result,
-        autolink_enabled=autolink_enabled,
-        autolink_disabled=autolink_disabled,
+        upload_result=upload_result,
         deleted=deleted,
         error=error,
     )
@@ -125,17 +131,14 @@ async def rosreestr_list(
     skipped: str = "",
     linked: str = "",
     errors: str = "",
-    autolinked: str = "",
-    checked: str = "",
-    autolink_disabled: str = "",
+    uploaded: str = "",
     error: str | None = None,
 ) -> HTMLResponse:
     """Список ответов: фильтры типа и статуса, поиск и пагинация.
 
-    Параметры ``synced``/``autolinked`` приходят после POST-действий и
+    Параметры ``synced``/``uploaded`` приходят после POST-действий и
     показывают строку итога; значения читаются строкой, потому что пустые
-    поля адреса не должны давать 422. ``autolink_disabled`` — попытка
-    автопривязки при выключенной настройке.
+    поля адреса не должны давать 422.
     """
     page_number = _page_number(page)
     params = RosreestrListParams(
@@ -160,9 +163,14 @@ async def rosreestr_list(
         if synced
         else None
     )
-    autolink_result = (
-        {"linked": _int_param(autolinked), "checked": _int_param(checked)}
-        if autolinked
+    upload_result = (
+        {
+            "added": _int_param(added),
+            "skipped": _int_param(skipped),
+            "linked": _int_param(linked),
+            "errors": _int_param(errors),
+        }
+        if uploaded
         else None
     )
     return _render_list(
@@ -175,9 +183,7 @@ async def rosreestr_list(
         params=params,
         numbers=numbers,
         sync_result=sync_result,
-        autolink_result=autolink_result,
-        autolink_enabled=await run_in_threadpool(mail_settings.autolink_enabled),
-        autolink_disabled=bool(autolink_disabled),
+        upload_result=upload_result,
         deleted=bool(deleted),
         error=error,
     )
@@ -190,6 +196,50 @@ async def rosreestr_sync(db: DbSession, user: CurrentUser) -> RedirectResponse:
     query = {
         "synced": "1",
         "scanned": result.scanned,
+        "added": result.added,
+        "skipped": result.skipped,
+        "linked": result.linked,
+        "errors": len(result.errors),
+    }
+    if result.errors:
+        query["error"] = result.errors[0][:300]
+    return RedirectResponse(
+        f"/rosreestr/?{urlencode(query)}", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/rosreestr/upload", response_class=HTMLResponse)
+async def rosreestr_upload(
+    db: DbSession,
+    user: CurrentUser,
+    files: Annotated[list[UploadFile] | None, File()] = None,
+) -> RedirectResponse:
+    """Принимает выбранные ZIP/XML и обрабатывает их как вложения писем.
+
+    Кнопка «Загрузить ZIP» в списке открывает окно выбора файлов (кнопка —
+    это ``label`` скрытого поля), а выбор файлов отправляет форму сам
+    (``data-autosubmit`` в ``app.js``). Дальше файлы идут тем же путём,
+    что документы из почты: разбор XML, сохранение архива, запись ответа
+    и автопривязка к делу — это делает
+    ``rosreestr_response_service.import_files``. Размер и расширения
+    проверяет сервис, здесь — только чтение байтов с пределом, чтобы
+    перевес было видно до памяти.
+    """
+    chosen: list[tuple[str, bytes]] = []
+    for item in files or []:
+        if not item.filename:
+            continue
+        # Читаем на байт больше предела: так сервис увидит перевес размера
+        data = await item.read(MAX_ATTACHMENT_BYTES + 1)
+        chosen.append((item.filename, data))
+    if not chosen:
+        return RedirectResponse(
+            f"/rosreestr/?error={quote('Файлы не выбраны')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    result = await rosreestr_response_service.import_files(db, chosen)
+    query: dict[str, Any] = {
+        "uploaded": "1",
         "added": result.added,
         "skipped": result.skipped,
         "linked": result.linked,
@@ -259,6 +309,7 @@ async def rosreestr_detail(
         properties=properties,
         case=case,
         candidates=candidates,
+        display_titles=DISPLAY_TITLES,
         link_sources=LINK_SOURCE_LABELS,
         linked=bool(linked),
         unlinked=bool(unlinked),
@@ -364,25 +415,6 @@ async def rosreestr_download(
         else "application/xml"
     )
     return FileResponse(path, media_type=media_type, filename=response.file_name)
-
-
-@router.post("/rosreestr/autolink", response_class=HTMLResponse)
-async def rosreestr_autolink(db: DbSession, user: CurrentUser) -> RedirectResponse:
-    """Пробует связать все несвязанные ответы и возвращает список.
-
-    Если автоматическая привязка выключена в настройках портала, кнопка
-    ничего не связывает: сотрудник возвращается к списку с предупреждением,
-    а ответы остаются для ручной привязки.
-    """
-    if not await run_in_threadpool(mail_settings.autolink_enabled):
-        return RedirectResponse(
-            "/rosreestr/?autolink_disabled=1", status_code=status.HTTP_303_SEE_OTHER
-        )
-    result = await rosreestr_link_service.autolink_all(db)
-    query = urlencode({"autolinked": result.linked, "checked": result.checked})
-    return RedirectResponse(
-        f"/rosreestr/?{query}", status_code=status.HTTP_303_SEE_OTHER
-    )
 
 
 def _list_query(params: RosreestrListParams) -> str:

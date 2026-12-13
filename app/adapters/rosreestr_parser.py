@@ -13,7 +13,12 @@ XML: берётся первый по алфавиту, остальные да�
 * объекты — записи ``room_record`` / ``land_record`` / ``build_record`` /
   ``construction_record`` с ``object/common_data/cad_number``; кадастровый
   номер, тип, адрес (``readable_address``) и доля (``share_description``
-  или ``shares/share``) собираются в одну строку на объект.
+  или ``shares/share``) собираются в одну строку на объект;
+* дата в имени XML внутри архива (``report-…-Vedomstvo-<дата>-…``) —
+  ``document_date``: по ней строится имя файла по правилам;
+* дата создания файла в архиве (``ZipInfo.date_time``, свойства «Создан») —
+  ``archive_date``: ею заполняется поле «Получено». Если ZIP её не хранит,
+  берётся дата из имени XML, затем дата письма / момент загрузки.
 
 Парсер ничего не пишет в БД и не знает про HTTP: его результат — неизменяемые
 dataclass-объекты.
@@ -47,6 +52,8 @@ RECORD_TYPES: dict[str, str] = {
 ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 RU_DATE_RE = re.compile(r"(\d{2})\.(\d{2})\.(\d{4})")
 BIRTH_RE = re.compile(r"дата рождения:\s*(\d{2}\.\d{2}\.\d{4})", re.IGNORECASE)
+# Дата выдачи в имени XML внутри архива: report-…-Vedomstvo-<дата>-<номер>…
+MEMBER_DATE_RE = re.compile(r"Vedomstvo-(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
 
 
 class ParseError(Exception):
@@ -72,6 +79,10 @@ class ParsedDocument:
     root_tag: str
     display_name: str
     member: str = ""
+    # Дата документа из имени XML (``Vedomstvo-<дата>``); «голый» XML — None
+    document_date: date | None = None
+    # Дата создания файла в архиве (свойства ZIP-записи); «голый» XML — None
+    archive_date: date | None = None
     person_fio: str | None = None
     person_birth_date: date | None = None
     properties: tuple[ParsedProperty, ...] = ()
@@ -142,6 +153,24 @@ def _parse_date(value: str) -> date | None:
             return None
     return None
 
+
+def _member_date(member: str) -> date | None:
+    """Дата документа из имени XML в архиве; нет отметки ``Vedomstvo`` — None."""
+    match = MEMBER_DATE_RE.search(member or "")
+    return _parse_date(match.group(1)) if match else None
+
+
+def _archive_date(info: zipfile.ZipInfo) -> date | None:
+    """Дата создания файла в архиве — её же показывают свойства («Создан»).
+
+    В ZIP хранится время DOS без часового пояса; нулевое (1980 год) считается
+    отсутствующим, тогда источником остаётся дата из имени XML.
+    """
+    try:
+        value = date(*info.date_time[:3])
+    except (TypeError, ValueError):
+        return None
+    return value if value.year >= 1990 else None
 
 
 def _fio_key(value: str | None) -> str:
@@ -284,8 +313,12 @@ def _extract_properties(
     return properties
 
 
-def _read_zip_xml(data: bytes) -> tuple[bytes, str, tuple[str, ...]]:
-    """Достаёт первый по алфавиту XML из ZIP; остальные дают предупреждение."""
+def _read_zip_xml(data: bytes) -> tuple[bytes, str, date | None, tuple[str, ...]]:
+    """Достаёт первый по алфавиту XML из ZIP; остальные дают предупреждение.
+
+    Кроме содержимого и имени возвращается дата создания файла в архиве
+    (``date_time`` записи ZIP — свойства «Создан»): она заполняет «Получено».
+    """
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -311,7 +344,12 @@ def _read_zip_xml(data: bytes) -> tuple[bytes, str, tuple[str, ...]]:
                 f"взят первый: {member.filename}"
             )
         try:
-            return archive.read(member), member.filename, tuple(warnings)
+            return (
+                archive.read(member),
+                member.filename,
+                _archive_date(member),
+                tuple(warnings),
+            )
         except (OSError, RuntimeError) as exc:
             raise ParseError(f"не удалось прочитать XML из ZIP: {exc}") from exc
 
@@ -331,8 +369,9 @@ def parse_attachment(file_name: str, data: bytes) -> ParsedDocument:
 
     warnings: list[str] = []
     member = ""
+    archive_date: date | None = None
     if data[:2] == b"PK":
-        xml, member, zip_warnings = _read_zip_xml(data)
+        xml, member, archive_date, zip_warnings = _read_zip_xml(data)
         warnings.extend(zip_warnings)
     else:
         xml = data
@@ -355,6 +394,8 @@ def parse_attachment(file_name: str, data: bytes) -> ParsedDocument:
         root_tag=root_tag,
         display_name=display_name(name, doc_type),
         member=member,
+        document_date=_member_date(member),
+        archive_date=archive_date,
         person_fio=person_fio,
         person_birth_date=person_birth_date,
         properties=tuple(_extract_properties(root, person_fio)),

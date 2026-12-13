@@ -176,7 +176,7 @@
         <tbody>
           {% for item in responses %}
           <tr>
-            <td class="mono">{{ item.received_at.strftime('%d.%m.%Y %H:%M') }}</td>
+            <td class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</td>
             <td>
               <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
             </td>

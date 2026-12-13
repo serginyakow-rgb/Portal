@@ -22,6 +22,9 @@ from app.adapters import mail_receiver
 from app.adapters.mail_receiver import MailAttachment, MailFetchResult
 from app.adapters.rosreestr_parser import ParseError, parse_attachment
 from app.adapters.rosreestr_rules import (
+    DISPLAY_TITLES,
+    DOC_TYPE_CADASTRAL,
+    DOC_TYPE_EXTRACT,
     DOC_TYPE_PERSON_RIGHTS,
     DOC_TYPE_RIGHTS_EXTRACT,
     DOCUMENT_TYPES,
@@ -99,12 +102,20 @@ def storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return target
 
 
-def zip_bytes(files: dict[str, bytes]) -> bytes:
-    """ZIP с указанными элементами — конверт выгрузки Росреестра."""
+def zip_bytes(
+    files: dict[str, bytes],
+    date_time: tuple[int, int, int, int, int, int] | None = None,
+) -> bytes:
+    """ZIP с указанными элементами — конверт выгрузки Росреестра.
+
+    ``date_time`` — дата файла в архиве (свойства «Создан»); без неё zipfile
+    ставит текущий момент.
+    """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name, content in files.items():
-            archive.writestr(name, content)
+            info = zipfile.ZipInfo(name, date_time=date_time) if date_time else name
+            archive.writestr(info, content)
     return buffer.getvalue()
 
 
@@ -154,14 +165,38 @@ async def create_case(client: AsyncClient, **overrides) -> dict:
 # --------------------------------------------------- Правила и парсер ---
 
 
-def test_document_type_map_and_latin_c() -> None:
-    """9 корней дают 5 типов; в «Cправка…» первая буква латинская (U+0043)."""
+def test_document_type_map_and_cyrillic_c() -> None:
+    """9 корней дают 5 типов; «Справка…» начинается с кириллической С."""
     assert set(ROOT_TAG_MAP.values()) == set(DOCUMENT_TYPES)
     assert len(ROOT_TAG_MAP) == 9
-    assert ord(DOC_TYPE_PERSON_RIGHTS[0]) == 0x43
+    assert ord(DOC_TYPE_PERSON_RIGHTS[0]) == 0x421
+    assert DOCUMENT_TYPES == (
+        "Выписка",
+        "Выписка рег. прав.",
+        "Справка о правах отд. л.",
+        "Кадастр",
+        "Справка о содержании документов",
+    )
     assert (
         ROOT_TAG_MAP["extract_rights_individ_available_real_estate_objects"]
         == DOC_TYPE_PERSON_RIGHTS
+    )
+
+
+def test_display_titles_are_standard_and_ordered() -> None:
+    """Подписи типов стандартные, без латиницы, в порядке фильтра."""
+    assert tuple(DISPLAY_TITLES) == DOCUMENT_TYPES
+    assert [DISPLAY_TITLES[doc_type] for doc_type in DOCUMENT_TYPES] == [
+        "Выписка из ЕГРН об объекте",
+        "Выписка из ЕГРН о правах",
+        "Справка о правах отд. лица",
+        "Справка о стоимости",
+        "Справка о содержании документов",
+    ]
+    assert not any(
+        char.isascii() and char.isalpha()
+        for title in DISPLAY_TITLES.values()
+        for char in title
     )
 
 
@@ -170,18 +205,25 @@ def test_document_type_map_and_latin_c() -> None:
     (
         (
             "Кадастр_2025-09-18_Помещение_ул. Ленина, д. 37, кв. 80.zip",
-            "Кадастр",
+            DOC_TYPE_CADASTRAL,
             "Справка о стоимости ул. Ленина, д. 37, кв. 80",
         ),
         (
-            "Выписка рег. прав._2025-11-26_Зем. уч._ул. Абсалямова, д. 10(1).zip",
-            "Выписка рег. прав.",
-            "Выписка ЕГРН о правах ул. Абсалямова, д. 10",
+            "Выписка_2025-09-18_Помещение_ул. Ленина, д. 37, кв. 80.zip",
+            DOC_TYPE_EXTRACT,
+            "Выписка из ЕГРН об объекте ул. Ленина, д. 37, кв. 80",
         ),
         (
-            "Cправка о правах отд. л._2025-09-11_Миньков Владимир Александрович.zip",
-            "Cправка о правах отд. л.",
-            "Справка о правах Миньков В.А.",
+            "Выписка рег. прав._2025-11-26_Зем. уч._ул. Абсалямова, д. 10(1).zip",
+            DOC_TYPE_RIGHTS_EXTRACT,
+            "Выписка из ЕГРН о правах ул. Абсалямова, д. 10",
+        ),
+        (
+            # Старый архив: первая буква типа в имени файла латинская (U+0043)
+            "\u0043правка о правах отд. л._2025-09-11_Миньков Владимир "
+            "Александрович.zip",
+            DOC_TYPE_PERSON_RIGHTS,
+            "Справка о правах отд. лица Миньков В.А.",
         ),
         ("scan_001.zip", None, "scan_001.zip"),
     ),
@@ -242,6 +284,36 @@ def test_parse_zip_errors_and_warnings() -> None:
     assert any("несколько XML" in warning for warning in parsed.warnings)
 
 
+def test_parse_document_date_from_member_name() -> None:
+    """Дата в имени XML и дата файла в архиве — разные поля ответа."""
+    named = zip_bytes(
+        {
+            "report-1234-Vedomstvo-2025-09-11-398296-02-01[0].xml": (
+                SPRAVKA_XML.encode("utf-8")
+            )
+        },
+        date_time=(2025, 9, 12, 9, 30, 0),
+    )
+    parsed = parse_attachment("spravka.zip", named)
+    assert parsed.document_date == date(2025, 9, 11)
+    assert parsed.archive_date == date(2025, 9, 12)
+
+    # Без отметки Vedomstvo в имени дата файла всё равно известна
+    plain_zip = parse_attachment(
+        "spravka.zip",
+        zip_bytes(
+            {"report.xml": SPRAVKA_XML.encode("utf-8")},
+            date_time=(2025, 9, 11, 11, 7, 6),
+        ),
+    )
+    assert plain_zip.document_date is None
+    assert plain_zip.archive_date == date(2025, 9, 11)
+
+    bare = parse_attachment("report.xml", SPRAVKA_XML.encode("utf-8"))
+    assert bare.document_date is None
+    assert bare.archive_date is None
+
+
 def test_parse_unknown_root() -> None:
     """Неизвестный корень — не ошибка: тип None и предупреждение."""
     parsed = parse_attachment(
@@ -278,7 +350,7 @@ async def test_section_requires_login(anon_client: AsyncClient) -> None:
         ("GET", "/rosreestr/"),
         ("GET", "/rosreestr/1"),
         ("POST", "/rosreestr/sync"),
-        ("POST", "/rosreestr/autolink"),
+        ("POST", "/rosreestr/upload"),
         ("GET", API),
         ("POST", f"{API}/sync"),
         ("POST", "/rosreestr/1/delete"),
@@ -302,7 +374,7 @@ async def test_import_autolinks_by_fio_and_api(
         assert response.case_id == case["id"]
         assert response.link_source == "auto_fio"
         assert response.doc_type == DOC_TYPE_PERSON_RIGHTS
-        assert response.display_name == "Справка о правах Иванов И.И."
+        assert response.display_name == "Справка о правах отд. лица Иванов И.И."
         assert Path(response.stored_path or "").is_file()
         properties = await repository.list_properties_by_response(db, response.id)
         assert len(properties) == 1
@@ -340,6 +412,60 @@ async def test_import_is_idempotent(
         assert created_again is False
         assert first.id == second.id
         assert await repository.count_responses(db) == 1
+
+
+async def test_import_received_at_is_archive_file_date(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """«Получено» из почты — дата создания файла в архиве («Создан»)."""
+    data = zip_bytes(
+        {
+            "report-8831f775-4ecf-41a2-aaa3-b236009d4584-Vedomstvo-2025-09-11-"
+            "398296-02-01[0].xml": SPRAVKA_XML.encode("utf-8")
+        },
+        date_time=(2025, 9, 11, 11, 7, 6),
+    )
+    async with session_maker() as db:
+        response, created = await rosreestr_response_service.import_attachment(
+            db, attachment("rezult.zip", data, message_id="file-date-1")
+        )
+        assert created is True
+        assert response.received_at == datetime(2025, 9, 11, tzinfo=timezone.utc)
+
+        # Без отметки Vedomstvo в имени XML дата файла всё равно заполняет поле
+        plain = zip_bytes(
+            {"report.xml": SPRAVKA_XML.encode("utf-8")},
+            date_time=(2025, 3, 5, 8, 30, 0),
+        )
+        fallback, _ = await rosreestr_response_service.import_attachment(
+            db, attachment("plain.zip", plain, message_id="file-date-2")
+        )
+        assert fallback.received_at == datetime(2025, 3, 5, tzinfo=timezone.utc)
+
+        # Дата файла важнее даты Vedomstvo: так показывают свойства архива
+        shifted = zip_bytes(
+            {
+                "report-1234-Vedomstvo-2025-09-11-398296-02-01[0].xml": (
+                    SPRAVKA_XML.encode("utf-8")
+                )
+            },
+            date_time=(2025, 9, 12, 10, 0, 0),
+        )
+        shifted_response, _ = await rosreestr_response_service.import_attachment(
+            db, attachment("shifted.zip", shifted, message_id="file-date-3")
+        )
+        assert shifted_response.received_at == datetime(
+            2025, 9, 12, tzinfo=timezone.utc
+        )
+
+        # «Голый» XML: даты файла нет — остаётся дата письма
+        bare, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "report.xml", SPRAVKA_XML.encode("utf-8"), message_id="file-date-4"
+            ),
+        )
+        assert bare.received_at == datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
 
 
 async def test_missing_response_404(client: AsyncClient) -> None:
@@ -704,11 +830,9 @@ def test_download_file_name_follows_person_rights_rule() -> None:
         data,
         datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
     )
-    assert name == (
-        "Cправка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip"
-    )
+    assert name == f"{DOC_TYPE_PERSON_RIGHTS}_2026-01-15_Иванов Иван Иванович.zip"
     assert display_name(name, DOC_TYPE_PERSON_RIGHTS) == (
-        "Справка о правах Иванов И.И."
+        "Справка о правах отд. лица Иванов И.И."
     )
 
 
@@ -727,7 +851,7 @@ def test_download_file_name_follows_extract_rule() -> None:
         "Республика Башкортостан, г. Салават, ул. Мира, д. 3, кв. 4.zip"
     )
     assert display_name(name, DOC_TYPE_RIGHTS_EXTRACT) == (
-        "Выписка ЕГРН о правах Республика Башкортостан, г. Салават, "
+        "Выписка из ЕГРН о правах Республика Башкортостан, г. Салават, "
         "ул. Мира, д. 3, кв. 4"
     )
 
@@ -749,7 +873,7 @@ def test_download_file_name_uses_member_date() -> None:
         datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
     )
     assert name == (
-        "Cправка о правах отд. л._2025-09-11_Иванов Иван Иванович.zip"
+        f"{DOC_TYPE_PERSON_RIGHTS}_2025-09-11_Иванов Иван Иванович.zip"
     )
 
 
@@ -770,7 +894,7 @@ def test_download_link_names_file_by_content(monkeypatch: pytest.MonkeyPatch) ->
     )
     assert payload == data
     assert name == (
-        "Cправка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip"
+        f"{DOC_TYPE_PERSON_RIGHTS}_2026-01-15_Иванов Иван Иванович.zip"
     )
 
 
@@ -1346,20 +1470,37 @@ async def test_html_list_detail_and_case_tab(
     page = await client.get("/rosreestr/")
     assert page.status_code == 200
     assert "Ответы из Росреестра" in page.text
-    assert "Справка о правах Иванов И.И." in page.text
+    assert "Справка о правах отд. лица Иванов И.И." in page.text
     # Пункт меню ведёт в раздел (base.html)
     assert 'action="/rosreestr/"' in page.text
     assert "Связано" not in page.text or "12/2026" in page.text
+    # Фильтр «Тип документа»: стандартные подписи в заданном порядке,
+    # в value остаются внутренние ключи
+    filter_html = page.text.split('id="filter-doc-type"', 1)[1].split("</select>")[0]
+    titles = [
+        "Выписка из ЕГРН об объекте",
+        "Выписка из ЕГРН о правах",
+        "Справка о правах отд. лица",
+        "Справка о стоимости",
+        "Справка о содержании документов",
+    ]
+    positions = [filter_html.index(title) for title in titles]
+    assert positions == sorted(positions)
+    assert 'value="Кадастр"' in filter_html
+    assert 'value="Выписка рег. прав."' in filter_html
+    assert "\u0043правка" not in filter_html
 
     detail = await client.get(f"/rosreestr/{response_id}")
     assert detail.status_code == 200
     assert "Объекты недвижимости" in detail.text
     assert "02:59:000000:1" in detail.text
     assert "Отвязать" in detail.text
+    # В карточке тип показан стандартным названием, а не внутренним ключом
+    assert 'value="Справка о правах отд. лица"' in detail.text
 
     case_tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
     assert case_tab.status_code == 200
-    assert "Справка о правах Иванов И.И." in case_tab.text
+    assert "Справка о правах отд. лица Иванов И.И." in case_tab.text
     assert "Объекты недвижимости" in case_tab.text
     assert 'aria-current="page"' in case_tab.text
 
@@ -1490,13 +1631,23 @@ def test_copy_to_case_folder_does_not_overwrite(
     }
 
 
-async def test_html_sync_and_autolink_forms(
+async def test_html_sync_and_upload_forms(
     storage: Path,
     session_maker: async_sessionmaker,
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Кнопки «Проверить почту» и «Автопривязка» возвращают список с итогом."""
+    """«Проверить почту» и «Загрузить ZIP»: почта по кнопке, файлы из формы."""
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    text = page.text
+    assert "Проверить почту" in text
+    assert "Загрузить ZIP" in text
+    # Автопривязка осталась в JSON-API и в импорте, кнопки в разделе нет
+    assert "Автопривязка" not in text
+    assert 'enctype="multipart/form-data"' in text
+    assert 'name="files"' in text
+
     data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
     item = attachment("spravka.zip", data, message_id="html-sync-1")
     monkeypatch.setattr(
@@ -1509,9 +1660,114 @@ async def test_html_sync_and_autolink_forms(
     assert "synced=1" in synced.headers["location"]
     assert "added=1" in synced.headers["location"]
 
+
+async def test_html_upload_imports_and_renames(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Загрузка ZIP идёт тем же путём, что письмо: имя по правилам и связь."""
     await create_case(client)
-    autolinked = await client.post("/rosreestr/autolink")
-    assert autolinked.status_code == 303
-    assert "autolinked=1" in autolinked.headers["location"]
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    uploaded = await client.post(
+        "/rosreestr/upload",
+        files=[("files", ("result.zip", data, "application/zip"))],
+    )
+    assert uploaded.status_code == 303
+    location = uploaded.headers["location"]
+    assert "uploaded=1" in location
+    assert "added=1" in location
+    assert "linked=1" in location
+
+    listed = (await client.get(API)).json()
+    assert listed["total"] == 1
+    item = listed["items"][0]
+    # Имя — по шаблону раздела 11, а не имя файла из окна выбора
+    assert item["file_name"] != "result.zip"
+    assert item["file_name"].startswith("Справка о правах отд. л._")
+    assert item["file_name"].endswith(".zip")
+    assert item["case_number"] == "12/2026"
+
+
+async def test_upload_received_at_is_document_date(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """«Получено» при загрузке — дата создания файла в архиве, как у письма."""
+    data = zip_bytes(
+        {
+            "report-1234-Vedomstvo-2025-09-11-398296-02-01[0].xml": (
+                SPRAVKA_XML.encode("utf-8")
+            )
+        },
+        date_time=(2025, 9, 11, 11, 7, 6),
+    )
+    uploaded = await client.post(
+        "/rosreestr/upload",
+        files=[("files", ("result.zip", data, "application/zip"))],
+    )
+    assert uploaded.status_code == 303
+    assert "added=1" in uploaded.headers["location"]
+
+    item = (await client.get(API)).json()["items"][0]
+    assert item["received_at"].startswith("2025-09-11T00:00:00")
+
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    # В списке поле «Получено» — только дата, без времени
+    assert "11.09.2025" in page.text
+
+
+async def test_html_upload_skips_duplicates(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Один и тот же файл в пачке и при повторе пропускается (dedupe по байтам)."""
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    first = await client.post(
+        "/rosreestr/upload",
+        files=[
+            ("files", ("result.zip", data, "application/zip")),
+            ("files", ("copy.zip", data, "application/zip")),
+        ],
+    )
+    assert first.status_code == 303
+    assert "added=1" in first.headers["location"]
+    assert "skipped=1" in first.headers["location"]
+
+    again = await client.post(
+        "/rosreestr/upload",
+        files=[("files", ("copy.zip", data, "application/zip"))],
+    )
+    assert again.status_code == 303
+    assert "added=0" in again.headers["location"]
+    assert "skipped=1" in again.headers["location"]
+    async with session_maker() as db:
+        assert await repository.count_responses(db) == 1
+
+
+async def test_html_upload_rejects_foreign_file(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Не ZIP/XML не импортируется, а пустой выбор возвращает предупреждение."""
+    rejected = await client.post(
+        "/rosreestr/upload",
+        files=[("files", ("report.txt", b"hello", "text/plain"))],
+    )
+    assert rejected.status_code == 303
+    location = rejected.headers["location"]
+    assert "uploaded=1" in location
+    assert "added=0" in location
+    assert "errors=1" in location
+    async with session_maker() as db:
+        assert await repository.count_responses(db) == 0
+
+    empty = await client.post("/rosreestr/upload")
+    assert empty.status_code == 303
+    assert "error=" in empty.headers["location"]
 
 

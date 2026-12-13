@@ -11,7 +11,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+from collections.abc import Iterable
+from datetime import datetime, timezone
+from pathlib import Path, PureWindowsPath
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +33,10 @@ from app.services import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Сколько файлов сотрудник может выбрать в разделе за один раз: защита
+# от случайного выбора папки целиком
+MAX_UPLOAD_FILES = 20
 
 
 def _first_property(
@@ -53,6 +61,10 @@ async def import_attachment(
     Повторный импорт того же письма возвращает существующую строку и False.
     Ошибка разбора XML записывается в ``error``, архив при этом остаётся:
     документ можно разобрать вручную или связать по кадастровому номеру.
+    «Получено» — дата создания файла в архиве (свойства ZIP-записи, «Создан»;
+    00:00 UTC): она одна для письма и для ручной загрузки. Если ZIP такую
+    дату не хранит, берётся дата из имени XML (``Vedomstvo-<дата>``), затем —
+    прежний источник: дата письма или момент загрузки.
     """
     existing = await repository.get_by_message_id(
         db, attachment.message_id[:500]
@@ -87,13 +99,25 @@ async def import_attachment(
                 "Разбор «%s»: %s", attachment.file_name, "; ".join(parsed.warnings)
             )
 
+    # «Получено» — дата создания файла в архиве, как в свойствах («Создан»);
+    # она одинакова и для письма, и для ручной загрузки. Без неё — дата из
+    # имени XML, затем дата письма / момент загрузки. Времени нет — 00:00 UTC.
+    document_date = parsed.archive_date if parsed is not None else None
+    if document_date is None and parsed is not None:
+        document_date = parsed.document_date
+    received_at = attachment.received_at
+    if document_date is not None:
+        received_at = datetime.combine(
+            document_date, datetime.min.time(), tzinfo=timezone.utc
+        )
+
     response = await repository.add_response(
         db,
         {
             "message_id": attachment.message_id[:500],
             "subject": attachment.subject or None,
             "sender": attachment.sender or None,
-            "received_at": attachment.received_at,
+            "received_at": received_at,
             "file_name": attachment.file_name[:500],
             "stored_path": stored_path,
             "doc_type": parsed.doc_type if parsed is not None else None,
@@ -125,6 +149,44 @@ async def import_attachment(
     return response, True
 
 
+async def _import_batch(
+    db: AsyncSession,
+    attachments: Iterable[MailAttachment],
+    *,
+    scanned: int = 0,
+    errors: Iterable[str] | None = None,
+) -> RosreestrSyncResult:
+    """Импортирует пачку вложений и считает итог.
+
+    Сбой одного файла не отменяет остальные: транзакция откатывается
+    до состояния перед этим файлом, а причина попадает в ``errors``.
+    """
+    added = skipped = linked = 0
+    problems = list(errors or [])
+    for attachment in attachments:
+        try:
+            response, created = await import_attachment(db, attachment)
+        except Exception as exc:  # noqa: BLE001 — пакетная операция продолжается
+            await db.rollback()
+            logger.exception("Импорт «%s» не удался", attachment.file_name)
+            problems.append(f"«{attachment.file_name}»: {exc}")
+            continue
+        if created:
+            added += 1
+            if response.case_id is not None:
+                linked += 1
+        else:
+            skipped += 1
+    return RosreestrSyncResult(
+        configured=True,
+        scanned=scanned,
+        added=added,
+        skipped=skipped,
+        linked=linked,
+        errors=problems,
+    )
+
+
 async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
     """Проверяет почту и импортирует вложения; ошибки писем — в ответе.
 
@@ -153,29 +215,60 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
             errors=[mail_settings.NOT_CONFIGURED_MESSAGE],
         )
 
-    added = skipped = linked = 0
-    errors = list(fetched.errors)
-    for attachment in fetched.attachments:
-        try:
-            response, created = await import_attachment(db, attachment)
-        except Exception as exc:  # noqa: BLE001 — пакетная операция продолжается
-            await db.rollback()
-            logger.exception("Импорт «%s» не удался", attachment.file_name)
-            errors.append(f"«{attachment.file_name}»: {exc}")
+    return await _import_batch(
+        db, fetched.attachments, scanned=fetched.scanned, errors=fetched.errors
+    )
+
+
+async def import_files(
+    db: AsyncSession, files: Iterable[tuple[str, bytes]]
+) -> RosreestrSyncResult:
+    """Импортирует ZIP/XML, выбранные сотрудником на странице раздела.
+
+    Файл проходит тот же путь, что документ по ссылке из письма:
+    :func:`import_attachment` разбирает XML, сохраняет архив, пишет ответ
+    и пробует связать его с делом. Имя заменяется именем по правилам
+    раздела 11 (``mail_receiver.rename_by_rules``), как при скачивании
+    по ссылке. Идентификатор строится по содержимому, поэтому повторная
+    загрузка того же файла пропускается (``skipped``); одинаково названные,
+    но разные документы остаются разными ответами. Поле «Получено» — дата
+    создания файла в архиве (см. :func:`import_attachment`), а не момент
+    загрузки. Чужое расширение, перевес размера и лишние файлы попадают
+    в ``errors`` и не мешают остальным.
+    """
+    attachments: list[MailAttachment] = []
+    errors: list[str] = []
+    received_at = datetime.now(timezone.utc)
+    for file_name, data in files:
+        if len(attachments) >= MAX_UPLOAD_FILES:
+            errors.append(
+                f"за один раз принимается не больше {MAX_UPLOAD_FILES} файлов"
+            )
+            break
+        name = Path(PureWindowsPath(file_name or "").name or "response")
+        if name.suffix.lower() not in mail_receiver.ALLOWED_SUFFIXES:
+            errors.append(f"«{name.name}»: принимаются только ZIP и XML")
             continue
-        if created:
-            added += 1
-            if response.case_id is not None:
-                linked += 1
-        else:
-            skipped += 1
-    return RosreestrSyncResult(
-        configured=True,
-        scanned=fetched.scanned,
-        added=added,
-        skipped=skipped,
-        linked=linked,
-        errors=errors,
+        if len(data) > mail_receiver.MAX_ATTACHMENT_BYTES:
+            errors.append(
+                f"«{name.name}»: файл больше "
+                f"{mail_receiver.MAX_ATTACHMENT_BYTES} байт"
+            )
+            continue
+        attachments.append(
+            MailAttachment(
+                # Хэш содержимого, а не имя файла: повторная загрузка того же
+                # документа пропускается, даже если он назван иначе
+                message_id=f"upload:{hashlib.sha256(data).hexdigest()}",
+                subject="",
+                sender="",
+                received_at=received_at,
+                file_name=mail_receiver.rename_by_rules(data, received_at),
+                data=data,
+            )
+        )
+    return await _import_batch(
+        db, attachments, scanned=len(attachments), errors=errors
     )
 
 

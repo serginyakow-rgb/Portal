@@ -3,7 +3,7 @@
 
 {# Ответы из Росреестра: письма с ZIP-архивами, их тип, первый объект
    (кадастровый номер и вид объекта; адрес не дублируется — он есть в
-   названии документа) и связанное дело. Проверка почты и автопривязка —
+   названии документа) и связанное дело. Проверка почты и загрузка ZIP —
    POST-формы в шапке; результат приходит в адресе страницы (PRG). Панель
    фильтров обновляет список сама (data-autosubmit — app.js), кнопка
    «Найти» остаётся для клавиатуры. #}
@@ -37,9 +37,14 @@
       <form method="post" action="/rosreestr/sync">
         <button class="btn btn--primary" type="submit">Проверить почту</button>
       </form>
-      <form method="post" action="/rosreestr/autolink">
-        <button class="btn btn--ghost" type="submit"
-                {% if not autolink_enabled %}disabled title="Автоматическая привязка выключена в настройках портала"{% endif %}>Автопривязка</button>
+      {# Загрузка с компьютера: кнопка — это label скрытого поля выбора файлов
+         (окно выбора открывается по щелчку), а выбранные файлы отправляют
+         форму сами (data-autosubmit — app.js). Без JS остаётся «Загрузить». #}
+      <form method="post" action="/rosreestr/upload" enctype="multipart/form-data">
+        <input id="rosreestr-files" name="files" type="file" accept=".zip,.xml"
+               multiple hidden data-autosubmit>
+        <label class="btn btn--ghost" for="rosreestr-files">Загрузить ZIP</label>
+        <noscript><button class="btn btn--ghost" type="submit">Загрузить</button></noscript>
       </form>
     </div>
   </div>
@@ -53,13 +58,13 @@
   {% endif %}
   {% endif %}
 
-  {% if autolink_result %}
-  {{ status_done("Автопривязка: связано " ~ autolink_result.linked ~ " из "
-     ~ autolink_result.checked ~ " несвязанных ответов") }}
+  {% if upload_result %}
+  {{ status_done("Файлы обработаны: добавлено " ~ upload_result.added
+     ~ ", пропущено " ~ upload_result.skipped ~ ", связано "
+     ~ upload_result.linked) }}
+  {% if upload_result.errors %}
+  {{ status_warn("Ошибок при загрузке файлов: " ~ upload_result.errors) }}
   {% endif %}
-
-  {% if autolink_disabled %}
-  {{ status_warn("Автоматическая привязка выключена в настройках портала: ответы связываются вручную. Включить её можно в разделе «Настройки → Ответы из Росреестра».") }}
   {% endif %}
 
   {% if deleted %}
@@ -83,7 +88,7 @@
       <select id="filter-doc-type" name="doc_type" data-autosubmit>
         <option value="">Все типы</option>
         {% for doc_type in doc_types %}
-        <option value="{{ doc_type }}" {% if filters.doc_type == doc_type %}selected{% endif %}>{{ doc_type }}</option>
+        <option value="{{ doc_type }}" {% if filters.doc_type == doc_type %}selected{% endif %}>{{ display_titles.get(doc_type, doc_type) }}</option>
         {% endfor %}
       </select>
     </div>
@@ -104,7 +109,7 @@
     </div>
   </form>
 
-  <div class="table-wrap">
+  <div class="table-wrap table-wrap--scroll">
     <table class="table table--registry table--rosreestr">
       <thead>
         <tr>
@@ -117,7 +122,7 @@
       <tbody>
         {% for item in items %}
         <tr>
-          <td class="mono">{{ item.received_at.strftime('%d.%m.%Y %H:%M') }}</td>
+          <td class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</td>
           <td>
             <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
             {% if item.error %}<span class="status status--warn">Ошибка разбора</span>{% endif %}
@@ -144,7 +149,8 @@
             {% if has_filters %}
             По заданным условиям ответов не найдено.
             {% else %}
-            Ответов пока нет — нажмите «Проверить почту».
+            Ответов пока нет — нажмите «Проверить почту» или загрузите ZIP
+            кнопкой «Загрузить ZIP».
             {% endif %}
           </td>
         </tr>

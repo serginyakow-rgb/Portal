@@ -58,7 +58,7 @@
     <div class="case-card__body">
       <div class="case-field case-field--12">
         <span class="case-field__label">Тип документа</span>
-        <input type="text" disabled value="{{ response.doc_type or 'Не определён' }}">
+        <input type="text" disabled value="{{ display_titles.get(response.doc_type or '', response.doc_type or 'Не определён') }}">
       </div>
       <div class="case-row">
         <div class="case-field case-field--grow">
@@ -107,7 +107,7 @@
         <div class="case-field case-field--date">
           <span class="case-field__label">Получено</span>
           <input type="text" disabled
-                 value="{{ response.received_at.strftime('%d.%m.%Y %H:%M') }}">
+                 value="{{ response.received_at.strftime('%d.%m.%Y') }}">
         </div>
       </div>
       {% if response.root_tag %}

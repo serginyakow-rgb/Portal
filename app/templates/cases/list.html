@@ -82,13 +82,13 @@
         <span>Скрыть переданные</span>
       </label>
     </div>
-    {# Строка действий: слева «Сбросить фильтр» и «Найти», справа — переход по
+    {# Строка действий: слева «Найти» и «Сбросить фильтр», справа — переход по
        страницам. Над таблицей он оказывается над столбцом «Открыто» и виден
        без прокрутки списка дел; такой же блок продублирован под таблицей #}
     <div class="calc__row registry-filters__actions">
       <div class="registry-filters__buttons">
-        <a class="btn btn--ghost" href="/cases/">Сбросить фильтр</a>
         <button class="btn btn--primary" type="submit">Найти</button>
+        <a class="btn btn--ghost" href="/cases/">Сбросить фильтр</a>
       </div>
       {{ pager_nav(page, pages, list_query) }}
     </div>

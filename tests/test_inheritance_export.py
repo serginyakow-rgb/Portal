@@ -760,7 +760,7 @@ def use_export_file(
 
 
 async def test_export_requires_login(anon_client: AsyncClient) -> None:
-    """Страница экспорта и запуск переноса закрыты входом в портал."""
+    """Страница импорта и запуск переноса закрыты входом в портал."""
     for method in ("GET", "POST"):
         response = await anon_client.request(method, EXPORT_URL)
         assert response.status_code == 303, (method, response.text)
@@ -778,6 +778,31 @@ async def test_export_page_shows_uploaded_file(
     assert response.status_code == 200
     assert "cases.mdb" in response.text
     assert "За какой год" in response.text
+
+
+async def test_import_page_has_sync_indicator(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Страница «Импорт наследственных дел»: кнопка и спиннер слева от неё.
+
+    Индикатор — тот же, что у «Проверить почту»: место под спиннер
+    зарезервировано в разметке (.sync-loader), поэтому при отправке формы
+    кнопки не сдвигаются; класс is-visible ставит js/form-sync.js.
+    """
+    use_export_file(monkeypatch, row())
+
+    response = await client.get(EXPORT_URL)
+
+    assert response.status_code == 200
+    text = response.text
+    assert "Импорт наследственных дел" in text
+    assert "Выполнить импорт" in text
+    assert "Выполнить экспорт" not in text
+    assert "data-sync-form" in text
+    assert 'class="sync-loader"' in text
+    assert "data-sync-loader" in text
+    assert text.index("data-sync-loader") < text.index("Выполнить импорт")
+    assert "js/form-sync.js" in text
 
 
 async def test_export_page_shows_saved_path(

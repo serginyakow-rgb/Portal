@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import status_done, status_warn %}
 
-{# Экспорт наследственных дел: год переноса и итог.
+{# Импорт наследственных дел: год переноса и итог.
    Данные берутся из файла базы Access, путь к которому нотариус указал в
    настройках (/settings/inheritance-cases); если файл недоступен — из
    резервной копии. Форма спрашивает год открытия дела: дела других лет
@@ -10,7 +10,7 @@
 {% block content %}
 <section class="panel">
   <div class="panel__head">
-    <h1 class="panel__title">Экспорт наследственных дел</h1>
+    <h1 class="panel__title">Импорт наследственных дел</h1>
     <span class="panel__hint">Данные из базы Access, указанной в настройках</span>
   </div>
 
@@ -43,7 +43,11 @@
   {{ status_warn(error) }}
   {% endif %}
 
-  <form class="calc__form cases-export" method="post" action="{{ export_url }}">
+  {# Подпись года, поле и кнопки — одна строка (.cases-export в styles.css);
+     спиннер слева от кнопки появляется на время отправки (js/form-sync.js),
+     место под него зарезервировано в разметке #}
+  <form class="calc__form cases-export" method="post" action="{{ export_url }}"
+        data-sync-form>
     <div class="field">
       <label for="export-year">За какой год *</label>
       <input id="export-year" name="year" type="number" inputmode="numeric"
@@ -51,20 +55,22 @@
     </div>
 
     <div class="calc__row cases-export__actions">
-      <button class="btn btn--primary" type="submit">Выполнить экспорт</button>
+      <span class="sync-loader" data-sync-loader aria-hidden="true"></span>
+      <button class="btn btn--primary" type="submit">Выполнить импорт</button>
       <a class="btn btn--ghost" href="/cases/">К списку дел</a>
-      <span class="panel__hint">
-        Копируются дела, открытые в выбранном году. Уже скопированные дела
-        (совпали номер и ФИО наследодателя) повторно не переносятся.
-      </span>
     </div>
+
+    <p class="panel__hint cases-export__hint">
+      Копируются дела, открытые в выбранном году. Уже скопированные дела
+      (совпали номер и ФИО наследодателя) повторно не переносятся.
+    </p>
   </form>
 </section>
 
 {% if result %}
 <section class="panel">
   <div class="panel__head">
-    <h2 class="panel__title">Итог экспорта за {{ read_result.year }} год</h2>
+    <h2 class="panel__title">Итог импорта за {{ read_result.year }} год</h2>
     <span class="panel__hint">Таблица «Inheritance» базы Access</span>
   </div>
 
@@ -130,4 +136,10 @@
   </div>
 </section>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+{# Индикатор «Выполнить импорт»: спиннер слева от кнопки появляется при
+   отправке формы и пропадает вместе со страницей с итогом (js/form-sync.js) #}
+<script src="{{ url_for('static', path='js/form-sync.js') }}?v=1"></script>
 {% endblock %}

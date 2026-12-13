@@ -166,7 +166,7 @@ Portal/
 │   │   ├── rosreestr/           list.html — ответы из писем, detail.html — карточка
 │   │   │                        документа, письмо и привязка к делу
 │   │   ├── cases/               list.html — реестр дел с кнопкой «Импорт»,
-│   │   │                        export.html — экспорт дел за год из файла .mdb,
+│   │   │                        export.html — импорт дел за год из файла .mdb,
 │   │   │                        detail.html / form.html / not_found.html
 │   │   ├── settings/            index.html — меню разделов настроек
 │   │   ├── tasks/               index.html — доска с окнами создания и правки,
@@ -198,13 +198,13 @@ Portal/
 ├── docs/                        справка: memory_map.md, progress.md, modules/, changelog-archive/
 ├── desktop/                     настольная сборка: launcher.py, build.py, portal.spec, portal.iss
 ├── tests/                       pytest: conftest (база <portal>_test), test_cases, test_settings,
-│                                test_inheritance_export (экспорт из .mdb), test_mail_settings,
+│                                test_inheritance_export (импорт из .mdb), test_mail_settings,
 │                                test_rosreestr
 ├── alembic.ini                  конфиг Alembic (DSN берётся из настроек портала)
 ├── requirements.txt             зафиксированные зависимости
 ├── run.bat                      запуск: venv, зависимости, .env, админ, сервер
 ├── clear_bd.bat                 очистка реестра наследственных дел (clear_cases.py)
-├── README.md                    вход, роли, запуск, экспорт наследственных дел
+├── README.md                    вход, роли, запуск, импорт наследственных дел
 ├── DB_ND.md                     поля базы наследственных дел Access (снимок 10.12.2026)
 ├── SetupCal.md                  инструкция подключения Google Календаря
 ├── config/google_calendar/      ключ OAuth-клиента и токен (не в git)

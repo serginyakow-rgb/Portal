@@ -77,7 +77,7 @@ Portal/
 │  │  ├─ google_calendar/        OAuth + Calendar API
 │  │  └─ inheritance_export/     чтение .mdb Access, патч mdb_memo.py
 │  ├─ templates/                 40 Jinja-шаблонов (base.html, _macros.html)
-│  └─ static/                    css/styles.css, js/ (17 файлов), img/
+│  └─ static/                    css/styles.css, js/ (18 файлов), img/
 ├─ alembic/                      env.py + versions/0001…0006
 ├─ tests/                        conftest.py + 3 файла тестов (112 тестов)
 ├─ scripts/                      create_admin, check_pages, clear_cases,

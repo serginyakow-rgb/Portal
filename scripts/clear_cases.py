@@ -10,7 +10,7 @@
     python scripts/clear_cases.py            # только показать (dry-run)
     python scripts/clear_cases.py --delete   # удалить все дела (с резервной копией)
 
-После очистки откройте портал и нажмите «Экспорт» за нужный год: дела будут
+После очистки откройте портал и нажмите «Импорт» за нужный год: дела будут
 перенесены заново, уже с исправленным чтением кодировки.
 """
 import argparse
@@ -93,7 +93,7 @@ async def clear(delete_rows: bool) -> int:
         await session.commit()
         removed = result.rowcount or 0
 
-    print(f"Удалено дел: {removed}. Нажмите «Экспорт» за нужный год.")
+    print(f"Удалено дел: {removed}. Нажмите «Импорт» за нужный год.")
     await engine.dispose()
     return 0
 

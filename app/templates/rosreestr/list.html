@@ -34,7 +34,12 @@
     <h1 class="panel__title">Ответы из Росреестра</h1>
     <span class="panel__hint">Всего: {{ total }}</span>
     <div class="registry-actions">
-      <form method="post" action="/rosreestr/sync">
+      {# Индикатор проверки почты: спиннер слева от кнопки. Место под него
+         зарезервировано в .sync-loader (visibility: hidden), поэтому нажатие
+         не сдвигает кнопки шапки; класс is-visible ставит js/form-sync.js #}
+      <form class="registry-sync" method="post" action="/rosreestr/sync"
+            data-sync-form>
+        <span class="sync-loader" data-sync-loader aria-hidden="true"></span>
         <button class="btn btn--primary" type="submit">Проверить почту</button>
       </form>
       {# Загрузка с компьютера: кнопка — это label скрытого поля выбора файлов
@@ -102,8 +107,8 @@
     </div>
     <div class="calc__row registry-filters__actions">
       <div class="registry-filters__buttons">
-        <a class="btn btn--ghost" href="/rosreestr/">Сбросить фильтр</a>
         <button class="btn btn--primary" type="submit">Найти</button>
+        <a class="btn btn--ghost" href="/rosreestr/">Сбросить фильтр</a>
       </div>
       {{ pager_nav(page, pages, list_query) }}
     </div>
@@ -166,4 +171,10 @@
   <div class="cards-more">{{ pager_nav(page, pages, list_query) }}</div>
   {% endif %}
 </section>
+{% endblock %}
+
+{% block scripts %}
+{# Индикатор «Проверить почту»: спиннер слева от кнопки появляется при
+   отправке формы и пропадает вместе со страницей после редиректа с итогом #}
+<script src="{{ url_for('static', path='js/form-sync.js') }}?v=1"></script>
 {% endblock %}

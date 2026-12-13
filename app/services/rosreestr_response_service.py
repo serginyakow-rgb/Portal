@@ -193,6 +193,9 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
     Ящик берётся из настроек раздела: сохранённый основной или, пока его нет,
     из mail.env. Проверка IMAP блокирующая, поэтому идёт в пуле потоков.
     Сбой одного вложения не отменяет остальные: причина попадает в ``errors``.
+    Ссылки полностью обработанных писем сохраняются в истории (последние 10):
+    письмо с уже использованной ссылкой пропускается, только помечается
+    прочитанным, а число таких писем прибавляется к ``skipped``.
     """
     account = await asyncio.to_thread(mail_settings.effective_account)
     mailbox = mail_receiver.Mailbox(
@@ -204,8 +207,9 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
         sender_filter=account.sender_filter,
     )
     try:
+        recent = await asyncio.to_thread(mail_settings.recent_links)
         fetched = await asyncio.to_thread(
-            mail_receiver.fetch_attachments, mailbox
+            mail_receiver.fetch_attachments, mailbox, recent
         )
     except mail_receiver.MailError as exc:
         return RosreestrSyncResult(errors=[str(exc)])
@@ -214,10 +218,18 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
             configured=False,
             errors=[mail_settings.NOT_CONFIGURED_MESSAGE],
         )
+    if fetched.used_links:
+        await asyncio.to_thread(
+            mail_settings.remember_links, fetched.used_links
+        )
 
-    return await _import_batch(
+    result = await _import_batch(
         db, fetched.attachments, scanned=fetched.scanned, errors=fetched.errors
     )
+    # Письма с уже использованной ссылкой не импортируются: в итоге проверки
+    # они считаются пропущенными, чтобы это было видно в баннере раздела
+    result.skipped += fetched.duplicates
+    return result
 
 
 async def import_files(

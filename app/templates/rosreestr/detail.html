@@ -3,11 +3,16 @@
 
 {% block title %}Ответ Росреестра — Нотариальная контора{% endblock %}
 
-{# Карточка ответа: реквизиты документа из XML, письмо, связанное дело и
-   объекты недвижимости. Привязка — номером дела или кнопкой кандидата по
-   ФИО; отвязка удаляет только созданные этим ответом объекты, а архив
-   остаётся доступным для скачивания. Удаление убирает саму запись ответа
-   вместе с сохранённым архивом. #}
+{# Карточка ответа: реквизиты документа из XML и связанное наследственное дело.
+   Привязка — номером дела или кнопкой кандидата по ФИО; отвязка удаляет
+   только созданные этим ответом объекты, а архив остаётся доступным для
+   скачивания. Удаление убирает саму запись ответа вместе с сохранённым
+   архивом.
+   Список объектов недвижимости в карточке не показывается: объекты
+   по-прежнему создаются при привязке и видны в карточке дела.
+   Реквизиты письма (тема, отправитель, «Получено») и ФИО с датой рождения
+   наследодателя из XML в карточке не показываются: они по-прежнему
+   сохраняются в базе и используются при привязке к делу. #}
 
 {% block content %}
 <section class="panel panel--case">
@@ -17,13 +22,6 @@
       <a class="btn btn--ghost" href="/rosreestr/">Назад</a>
       {% if response.stored_path %}
       <a class="btn btn--primary" href="/rosreestr/{{ response.id }}/download">Скачать архив</a>
-      {% endif %}
-      {% if response.case_id %}
-      <form method="post" action="/rosreestr/{{ response.id }}/unlink"
-            data-confirm="Отвязать ответ от дела? Созданные им объекты будут удалены; сохранённый архив останется доступным для скачивания."
-            data-confirm-action="Отвязать">
-        <button class="btn btn--ghost btn--danger" type="submit">Отвязать</button>
-      </form>
       {% endif %}
       <form method="post" action="/rosreestr/{{ response.id }}/delete"
             data-confirm="Удалить ответ «{{ response.display_name or response.file_name }}»? Запись и сохранённый архив будут удалены безвозвратно."
@@ -61,17 +59,6 @@
         <input type="text" disabled value="{{ display_titles.get(response.doc_type or '', response.doc_type or 'Не определён') }}">
       </div>
       <div class="case-row">
-        <div class="case-field case-field--grow">
-          <span class="case-field__label">Наследодатель</span>
-          <input type="text" disabled value="{{ response.person_fio or '—' }}">
-        </div>
-        <div class="case-field case-field--date">
-          <span class="case-field__label">Дата рождения</span>
-          <input type="text" disabled
-                 value="{{ response.person_birth_date.strftime('%d.%m.%Y') if response.person_birth_date else '' }}">
-        </div>
-      </div>
-      <div class="case-row">
         <div class="case-field case-field--doc">
           <span class="case-field__label">Кадастровый номер</span>
           <input type="text" disabled class="mono" value="{{ response.cadastral_number or '' }}">
@@ -93,53 +80,33 @@
   </div>
 
   <div class="case-card">
-    <div class="case-card__title">Письмо</div>
-    <div class="case-card__body">
-      <div class="case-field case-field--12">
-        <span class="case-field__label">Тема</span>
-        <input type="text" disabled value="{{ response.subject or '' }}">
-      </div>
-      <div class="case-row">
-        <div class="case-field case-field--grow">
-          <span class="case-field__label">Отправитель</span>
-          <input type="text" disabled value="{{ response.sender or '' }}">
-        </div>
-        <div class="case-field case-field--date">
-          <span class="case-field__label">Получено</span>
-          <input type="text" disabled
-                 value="{{ response.received_at.strftime('%d.%m.%Y') }}">
-        </div>
-      </div>
-      {% if response.root_tag %}
-      <p class="panel__hint">Схема XML: <span class="mono">{{ response.root_tag }}</span></p>
-      {% endif %}
-    </div>
-  </div>
-
-
-  <div class="case-card">
     <div class="case-card__title">Наследственное дело</div>
     <div class="case-card__body">
       {% if case %}
+      {# «Связь» — вторым рядом в блоке «№ дела»; кнопки действий — в той же
+         строке, что и реквизиты дела (последний flex-элемент .case-row) #}
       <div class="case-row">
         <div class="case-field case-field--num">
           <span class="case-field__label">№ дела</span>
           <input type="text" disabled value="{{ case.case_number }}">
-        </div>
-        <div class="case-field case-field--grow">
-          <span class="case-field__label">Наследодатель</span>
-          <input type="text" disabled
-                 value="{{ case.deceased_last_name }} {{ case.deceased_first_name }}{% if case.deceased_middle_name %} {{ case.deceased_middle_name }}{% endif %}">
-        </div>
-        <div class="case-field case-field--status">
           <span class="case-field__label">Связь</span>
           <div class="case-field__statuses">
             <span class="status status--done">{{ link_sources.get(response.link_source, 'установлена') }}</span>
           </div>
         </div>
-      </div>
-      <div class="case-card__actions">
-        <a class="btn btn--primary" href="/cases/{{ case.id }}">Открыть дело</a>
+        <div class="case-field case-field--grow case-field--grow-40">
+          <span class="case-field__label">Наследодатель</span>
+          <input type="text" disabled
+                 value="{{ case.deceased_last_name }} {{ case.deceased_first_name }}{% if case.deceased_middle_name %} {{ case.deceased_middle_name }}{% endif %}">
+        </div>
+        <div class="case-card__actions">
+          <a class="btn btn--primary" href="/cases/{{ case.id }}">Открыть дело</a>
+          <form method="post" action="/rosreestr/{{ response.id }}/unlink"
+                data-confirm="Отвязать ответ от дела? Созданные им объекты будут удалены; сохранённый архив останется доступным для скачивания."
+                data-confirm-action="Отвязать">
+            <button class="btn btn--ghost btn--danger" type="submit">Отвязать</button>
+          </form>
+        </div>
       </div>
       {% else %}
       <form class="case-field case-field--12 case-field--folder"
@@ -165,42 +132,6 @@
       {% endfor %}
       {% endif %}
     </div>
-  </div>
-
-  <div class="case-card">
-    <div class="case-card__title">Объекты недвижимости</div>
-    {% if properties %}
-    <div class="table-wrap">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Кадастровый номер</th>
-            <th>Тип</th>
-            <th>Адрес</th>
-            <th>Доля</th>
-            <th>Источник</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for item in properties %}
-          <tr>
-            <td class="mono">{{ item.cadastral_number or '—' }}</td>
-            <td>{{ item.object_type or '—' }}</td>
-            <td>
-              {% if item.address %}
-              <span title="{{ item.address }}">{{ item.address|truncate(100, True, '…') }}</span>
-              {% else %}—{% endif %}
-            </td>
-            <td class="mono">{{ item.share or '—' }}</td>
-            <td>{{ link_sources.get(item.source, item.source or '—') }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-    <p class="panel__hint">Ответ ещё не связан с делом — объекты появятся после привязки.</p>
-    {% endif %}
   </div>
 
   <p class="case-created">

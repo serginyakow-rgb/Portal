@@ -47,6 +47,7 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.header import decode_header
@@ -157,6 +158,11 @@ class MailFetchResult:
     scanned: int = 0
     errors: tuple[str, ...] = ()
     configured: bool = True
+    # Ссылки, скачанные по полностью обработанным письмам: сервис сохраняет
+    # их в истории, чтобы следующие письма с той же ссылкой не качали файл
+    used_links: tuple[str, ...] = ()
+    # Письма-дубли, пропущенные из-за уже использованной ссылки
+    duplicates: int = 0
 
 
 @dataclass(frozen=True)
@@ -300,6 +306,22 @@ def _sanitize_name(value: str) -> str:
     return cleaned.strip(" .-")[:180]
 
 
+# Адрес в имени файла: страну не пишем, «Республика» сокращаем до «Респ.»
+# («Российская Федерация, Республика Башкортостан, г.о. …» →
+# «Респ.Башкортостан, г.о. …»).
+COUNTRY_IN_ADDRESS_RE = re.compile(
+    r"Российская\s+Федерация\s*[,;]?\s*", re.IGNORECASE
+)
+REPUBLIC_IN_ADDRESS_RE = re.compile(r"Республика\s+", re.IGNORECASE)
+
+
+def _short_address(value: str) -> str:
+    """Адрес для имени файла: без «Российская Федерация», «Республика» → «Респ.»."""
+    text = COUNTRY_IN_ADDRESS_RE.sub("", value or "")
+    text = REPUBLIC_IN_ADDRESS_RE.sub("Респ.", text)
+    return text.strip(" ,;")
+
+
 def _template_file_name(data: bytes, received_at: datetime | None) -> str:
     """Имя по шаблону правил: ``<тип>_<дата ISO>_<объект>`` без расширения.
 
@@ -325,7 +347,9 @@ def _template_file_name(data: bytes, received_at: datetime | None) -> str:
     elif parsed.properties:
         first = parsed.properties[0]
         tail = "_".join(
-            part for part in (first.object_type, first.address) if part
+            part
+            for part in (first.object_type, _short_address(first.address))
+            if part
         )
     else:
         tail = ""
@@ -690,7 +714,10 @@ def check_mailbox(mailbox: Mailbox) -> MailFolderStatus:
     return MailFolderStatus(folder=mailbox.folder, messages=messages)
 
 
-def fetch_attachments(mailbox: Mailbox | None = None) -> MailFetchResult:
+def fetch_attachments(
+    mailbox: Mailbox | None = None,
+    recent_links: Iterable[str] = (),
+) -> MailFetchResult:
     """Читает непрочитанные письма: вложения и документы по ссылкам.
 
     Блокирующая функция: сервис вызывает её в пуле потоков. ``mailbox`` —
@@ -702,6 +729,11 @@ def fetch_attachments(mailbox: Mailbox | None = None) -> MailFetchResult:
     Письма-уведомления («Уведомление о приеме …», «Уведомление об
     изменении плановой даты») не обрабатываются: они только помечаются
     прочитанными, ссылки в них не ищутся и файлы не скачиваются.
+    ``recent_links`` — ссылки, уже скачанные по прежним письмам. Письмо,
+    в котором встретилась такая ссылка, тоже только помечается прочитанным
+    и не импортируется: документ по этой ссылке уже в разделе, а повторное
+    скачивание дало бы дубль. Ссылки письма, обработанного полностью,
+    возвращаются в ``used_links`` — сервис сохраняет их в истории.
     ``MailError`` — почта не настроена или сервер недоступен. Ошибки
     отдельных вложений и ссылок возвращаются в ``errors`` и не отменяют
     импорт остальных. Письмо импортируется целиком и помечается прочитанным,
@@ -715,6 +747,9 @@ def fetch_attachments(mailbox: Mailbox | None = None) -> MailFetchResult:
     attachments: list[MailAttachment] = []
     errors: list[str] = []
     scanned = 0
+    known = {link for link in recent_links if link}
+    used: list[str] = []
+    duplicates = 0
     client: imaplib.IMAP4_SSL | None = None
     try:
         client = imaplib.IMAP4_SSL(
@@ -758,12 +793,20 @@ def fetch_attachments(mailbox: Mailbox | None = None) -> MailFetchResult:
                 # помечается прочитанным, чтобы проверка его больше не брала
                 client.uid("store", uid, "+FLAGS", "\\Seen")
                 continue
+            links = _collect_links(message)
+            if any(link in known for link in links):
+                # Документ по этой ссылке уже скачивался — по прежней проверке
+                # или по другому письму в этой же: письмо-дубль только
+                # помечается прочитанным, файлы повторно не скачиваются
+                client.uid("store", uid, "+FLAGS", "\\Seen")
+                duplicates += 1
+                continue
             received_at = _received_at(message)
             body = _body_text(message)
             files, part_errors = _collect_attachments(message)
             errors.extend(part_errors)
             downloaded = True
-            for url in _collect_links(message):
+            for url in links:
                 try:
                     files.append(
                         _download_link(url, subject, body, received_at)
@@ -794,6 +837,8 @@ def fetch_attachments(mailbox: Mailbox | None = None) -> MailFetchResult:
                             data=payload,
                         )
                     )
+                known.update(links)
+                used.extend(links)
                 client.uid("store", uid, "+FLAGS", "\\Seen")
     except (imaplib.IMAP4.error, OSError, ssl.SSLError, UnicodeError) as exc:
         # UnicodeError — страховка: сбой кодировки команды IMAP тоже должен
@@ -806,6 +851,10 @@ def fetch_attachments(mailbox: Mailbox | None = None) -> MailFetchResult:
             except (imaplib.IMAP4.error, OSError):
                 pass
     return MailFetchResult(
-        attachments=tuple(attachments), scanned=scanned, errors=tuple(errors)
+        attachments=tuple(attachments),
+        scanned=scanned,
+        errors=tuple(errors),
+        used_links=tuple(used),
+        duplicates=duplicates,
     )
 

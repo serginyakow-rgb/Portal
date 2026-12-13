@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
@@ -37,6 +38,10 @@ logger = logging.getLogger(__name__)
 # Каталог настроек: тот же, что у архивов ответов (config/rosreestr, вне git)
 SETTINGS_DIR = get_settings().STORAGE_DIR
 SETTINGS_FILE_NAME = "mail.json"
+# История ссылок на документы: последние использованные адреса, чтобы письма
+# с той же ссылкой не скачивали один и тот же файл повторно
+LINKS_FILE_NAME = "recent_links.json"
+RECENT_LINKS_LIMIT = 10
 
 # Имя папки входящих: поле «Другая папка» учитывается только у custom
 INBOX_FOLDER = "INBOX"
@@ -149,6 +154,56 @@ def _write_records(records: list[dict[str, object]]) -> None:
         encoding="utf-8",
     )
     os.replace(temp_path, config_path())
+
+
+def links_path() -> Path:
+    """Путь к файлу истории ссылок рядом с настройками почты."""
+    return SETTINGS_DIR / LINKS_FILE_NAME
+
+
+def recent_links() -> list[str]:
+    """Последние использованные ссылки: новые сверху, без повторов.
+
+    Пустой список, если файла ещё нет или он испорчен: история — подсказка,
+    а не обязательные данные, и её потеря не должна ломать проверку почты.
+    """
+    try:
+        raw = links_path().read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    links = data.get("links")
+    if not isinstance(links, list):
+        return []
+    return [
+        item for item in links if isinstance(item, str) and item
+    ][:RECENT_LINKS_LIMIT]
+
+
+def remember_links(links: Iterable[str]) -> list[str]:
+    """Запоминает ссылки: новые сверху, без повторов, не больше десяти.
+
+    Ошибка записи не отменяет импорт документов: история нужна только для
+    пропуска писем-дублей, поэтому причина уходит в журнал.
+    """
+    fresh = [link for link in links if link]
+    stored = list(dict.fromkeys([*fresh, *recent_links()]))[:RECENT_LINKS_LIMIT]
+    if not stored:
+        return []
+    SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+    temp_path = SETTINGS_DIR / f"{LINKS_FILE_NAME}.tmp"
+    try:
+        temp_path.write_text(
+            json.dumps({"links": stored}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temp_path, links_path())
+    except OSError as exc:
+        logger.warning("История ссылок не сохранена: %s", exc)
+        return recent_links()
+    return stored
 
 
 def _text(value: object, limit: int) -> str:

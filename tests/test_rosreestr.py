@@ -848,10 +848,10 @@ def test_download_file_name_follows_extract_rule() -> None:
     )
     assert name == (
         "Выписка рег. прав._2026-01-15_Квартира_"
-        "Республика Башкортостан, г. Салават, ул. Мира, д. 3, кв. 4.zip"
+        "Респ.Башкортостан, г. Салават, ул. Мира, д. 3, кв. 4.zip"
     )
     assert display_name(name, DOC_TYPE_RIGHTS_EXTRACT) == (
-        "Выписка из ЕГРН о правах Республика Башкортостан, г. Салават, "
+        "Выписка из ЕГРН о правах Респ.Башкортостан, г. Салават, "
         "ул. Мира, д. 3, кв. 4"
     )
 
@@ -874,6 +874,39 @@ def test_download_file_name_uses_member_date() -> None:
     )
     assert name == (
         f"{DOC_TYPE_PERSON_RIGHTS}_2025-09-11_Иванов Иван Иванович.zip"
+    )
+
+
+def test_download_file_name_drops_country_and_shortens_republic() -> None:
+    """«Российская Федерация» из адреса убирается, «Республика» → «Респ.»."""
+    xml = VYPISKA_XML.replace(
+        "Республика Башкортостан",
+        "Российская Федерация, Республика Башкортостан",
+    )
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    name = mail_receiver._download_file_name(
+        'attachment; filename="result.zip"',
+        "Уведомление",
+        "",
+        data,
+        datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
+    )
+    assert "Российская Федерация" not in name
+    assert name == (
+        "Выписка рег. прав._2026-01-15_Квартира_"
+        "Респ.Башкортостан, г. Салават, ул. Мира, д. 3, кв. 4.zip"
+    )
+
+
+def test_short_address_matches_user_example() -> None:
+    """Пример заказчика: страна убрана, «Республика» стала «Респ.» без пробела."""
+    source = (
+        "Российская Федерация, Республика Башкортостан, г.о. город Салават, "
+        "г. Салават, б-р Космонавтов, д. 6, кв. 105"
+    )
+    assert mail_receiver._short_address(source) == (
+        "Респ.Башкортостан, г.о. город Салават, г. Салават, "
+        "б-р Космонавтов, д. 6, кв. 105"
     )
 
 
@@ -1050,6 +1083,106 @@ def test_fetch_retries_whole_letter_after_partial_link_failure(
         "<m3@rosreestr.ru>#1",
     ]
     assert FakeImap.stored == [b"9"]
+
+
+def test_fetch_skips_letter_with_duplicate_link_in_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Два письма с одной ссылкой: документ скачивается один раз, оба прочитаны."""
+    url = "https://lk.rosreestr.ru/filestorage/download?token=dup"
+    FakeImap.letters = {
+        b"20": html_letter(f'<a href="{url}">скачать</a>', "<m20@x>"),
+        b"21": html_letter(f'<a href="{url}">скачать</a>', "<m21@x>"),
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    downloads: list[str] = []
+
+    def download(
+        url_: str, subject: str, body: str, received_at: object = None
+    ) -> tuple[str, bytes]:
+        downloads.append(url_)
+        return "A.zip", b"PK\x03\x04"
+
+    monkeypatch.setattr(mail_receiver, "_download_link", download)
+    result = mail_receiver.fetch_attachments()
+    assert result.scanned == 2
+    assert result.errors == ()
+    assert downloads == [url]
+    assert [item.message_id for item in result.attachments] == ["<m20@x>#0"]
+    assert result.used_links == (url,)
+    assert result.duplicates == 1
+    assert FakeImap.stored == [b"20", b"21"]
+
+
+def test_fetch_skips_letter_with_recent_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Письмо со ссылкой из истории не скачивается, а только читается."""
+    url = "https://lk.rosreestr.ru/filestorage/download?token=old"
+    FakeImap.letters = {
+        b"30": html_letter(f'<a href="{url}">скачать</a>', "<m30@x>")
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    downloads: list[str] = []
+
+    def download(
+        url_: str, subject: str, body: str, received_at: object = None
+    ) -> tuple[str, bytes]:
+        downloads.append(url_)
+        return "A.zip", b"PK\x03\x04"
+
+    monkeypatch.setattr(mail_receiver, "_download_link", download)
+    result = mail_receiver.fetch_attachments(recent_links=(url,))
+    assert result.attachments == ()
+    assert result.errors == ()
+    assert downloads == []
+    assert result.duplicates == 1
+    assert result.used_links == ()
+    assert FakeImap.stored == [b"30"]
+
+
+def test_fetch_remembers_links_only_after_complete_processing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ссылки письма с ошибкой не запоминаются: повтор скачает его снова."""
+    first_url = "https://lk.rosreestr.ru/filestorage/download?token=a"
+    second_url = "https://lk.rosreestr.ru/filestorage/download?token=b"
+    FakeImap.letters = {
+        b"40": html_letter(
+            f'<a href="{first_url}">A</a>'
+            f'<a href="{second_url}">B</a>',
+            "<m40@x>",
+        )
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+
+    def flaky(
+        url: str, subject: str, body: str, received_at: object = None
+    ) -> tuple[str, bytes]:
+        if url == second_url:
+            raise mail_receiver.DownloadError("сервер ответил HTTP 403")
+        return "A.zip", b"PK\x03\x04"
+
+    monkeypatch.setattr(mail_receiver, "_download_link", flaky)
+    failed = mail_receiver.fetch_attachments()
+    assert failed.used_links == ()
+    assert failed.duplicates == 0
+    assert FakeImap.stored == []
+
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: ("A.zip", b"PK\x03\x04"),
+    )
+    retried = mail_receiver.fetch_attachments()
+    assert retried.used_links == (first_url, second_url)
+    assert FakeImap.stored == [b"40"]
 
 
 @pytest.mark.parametrize(
@@ -1398,7 +1531,9 @@ async def test_sync_imports_and_skips_duplicates(
     monkeypatch.setattr(
         mail_receiver,
         "fetch_attachments",
-        lambda mailbox=None: MailFetchResult(attachments=(item,), scanned=1),
+        lambda mailbox=None, recent_links=(): MailFetchResult(
+            attachments=(item,), scanned=1
+        ),
     )
     first = (await client.post(f"{API}/sync")).json()
     assert first["configured"] is True
@@ -1492,7 +1627,9 @@ async def test_html_list_detail_and_case_tab(
 
     detail = await client.get(f"/rosreestr/{response_id}")
     assert detail.status_code == 200
-    assert "Объекты недвижимости" in detail.text
+    # Блок «Объекты недвижимости» из карточки ответа убран: объекты остаются
+    # в карточке дела, а в ответе видны только реквизиты документа
+    assert "Объекты недвижимости" not in detail.text
     assert "02:59:000000:1" in detail.text
     assert "Отвязать" in detail.text
     # В карточке тип показан стандартным названием, а не внутренним ключом
@@ -1643,6 +1780,14 @@ async def test_html_sync_and_upload_forms(
     text = page.text
     assert "Проверить почту" in text
     assert "Загрузить ZIP" in text
+    # Индикатор проверки почты: спиннер слева от кнопки, место под него
+    # зарезервировано в разметке (styles.css), поэтому кнопки не сдвигаются
+    assert 'class="registry-sync"' in text
+    assert "data-sync-form" in text
+    assert 'class="sync-loader"' in text
+    assert "data-sync-loader" in text
+    assert text.index("data-sync-loader") < text.index("Проверить почту")
+    assert "js/form-sync.js" in text
     # Автопривязка осталась в JSON-API и в импорте, кнопки в разделе нет
     assert "Автопривязка" not in text
     assert 'enctype="multipart/form-data"' in text
@@ -1653,7 +1798,9 @@ async def test_html_sync_and_upload_forms(
     monkeypatch.setattr(
         mail_receiver,
         "fetch_attachments",
-        lambda mailbox=None: MailFetchResult(attachments=(item,), scanned=1),
+        lambda mailbox=None, recent_links=(): MailFetchResult(
+            attachments=(item,), scanned=1
+        ),
     )
     synced = await client.post("/rosreestr/sync")
     assert synced.status_code == 303

@@ -970,7 +970,9 @@ async def test_sync_passes_sender_filter_to_mailbox(
 
     def fake_fetch(
         mailbox: mail_receiver.Mailbox | None = None,
+        recent_links: object = (),
     ) -> mail_receiver.MailFetchResult:
+        assert recent_links == []
         assert mailbox is not None
         seen.append(mailbox)
         return mail_receiver.MailFetchResult(configured=True)
@@ -1001,7 +1003,9 @@ async def test_sync_reports_mail_error_instead_of_crashing(
         folder="Росреестр",
     )
 
-    def unavailable(mailbox: object = None) -> None:
+    def unavailable(
+        mailbox: object = None, recent_links: object = ()
+    ) -> None:
         raise mail_receiver.MailError(
             "папка «Росреестр» недоступна в почтовом ящике"
         )
@@ -1011,6 +1015,81 @@ async def test_sync_reports_mail_error_instead_of_crashing(
         result = await rosreestr_response_service.sync_mailbox(db)
     assert result.errors == ["папка «Росреестр» недоступна в почтовом ящике"]
     assert result.configured is True
+
+
+def test_recent_links_keeps_last_ten_newest_first(
+    mail_settings_dir: Path,
+) -> None:
+    """История ссылок: новые сверху, без повторов, хранятся последние десять."""
+    assert mail_settings.recent_links() == []
+    mail_settings.remember_links(["https://lk.rosreestr.ru/a"])
+    mail_settings.remember_links(["https://lk.rosreestr.ru/b"])
+    assert mail_settings.recent_links() == [
+        "https://lk.rosreestr.ru/b",
+        "https://lk.rosreestr.ru/a",
+    ]
+    for index in range(12):
+        mail_settings.remember_links([f"https://lk.rosreestr.ru/{index}"])
+    stored = mail_settings.recent_links()
+    assert len(stored) == mail_settings.RECENT_LINKS_LIMIT
+    assert stored[:2] == [
+        "https://lk.rosreestr.ru/11",
+        "https://lk.rosreestr.ru/10",
+    ]
+    assert "https://lk.rosreestr.ru/a" not in stored
+    # Повторная ссылка не дублируется, а поднимается наверх
+    mail_settings.remember_links(["https://lk.rosreestr.ru/5"])
+    stored = mail_settings.recent_links()
+    assert stored[0] == "https://lk.rosreestr.ru/5"
+    assert stored.count("https://lk.rosreestr.ru/5") == 1
+    assert mail_settings.links_path().is_file()
+
+
+def test_recent_links_ignores_broken_file(mail_settings_dir: Path) -> None:
+    """Испорченный файл истории не мешает проверке почты."""
+    path = mail_settings.links_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("не json", encoding="utf-8")
+    assert mail_settings.recent_links() == []
+    stored = mail_settings.remember_links(["https://lk.rosreestr.ru/a"])
+    assert stored == ["https://lk.rosreestr.ru/a"]
+
+
+async def test_sync_remembers_links_and_skips_duplicate_letters(
+    session_maker: async_sessionmaker,
+    mail_settings_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ссылки обработанных писем идут в историю, дубли считаются пропущенными."""
+    mail_settings.add_account(
+        host="imap.portal",
+        port=993,
+        login="portal@test",
+        password="portal-secret",
+    )
+    link = "https://lk.rosreestr.ru/filestorage/download?token=abc"
+    calls: list[list[str]] = []
+
+    def fake_fetch(
+        mailbox: mail_receiver.Mailbox | None = None,
+        recent_links: tuple[str, ...] | list[str] = (),
+    ) -> mail_receiver.MailFetchResult:
+        calls.append(list(recent_links))
+        return mail_receiver.MailFetchResult(
+            used_links=(link,),
+            duplicates=2,
+        )
+
+    monkeypatch.setattr(mail_receiver, "fetch_attachments", fake_fetch)
+    async with session_maker() as db:
+        first = await rosreestr_response_service.sync_mailbox(db)
+    assert first.skipped == 2
+    assert mail_settings.recent_links() == [link]
+
+    async with session_maker() as db:
+        second = await rosreestr_response_service.sync_mailbox(db)
+    assert second.skipped == 2
+    assert calls == [[], [link]]
 
 
 

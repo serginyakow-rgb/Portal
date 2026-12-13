@@ -1,0 +1,1225 @@
+# 1. ОБЩИЕ СВЕДЕНИЯ
+
+- **Имя проекта:** «Портал нотариальной конторы» (Portal)
+- **Корневая папка:** `c:\Users\azaza\.cline\data\workspaces\chat\Portal`
+- **Назначение:** внутренний веб-портал нотариальной конторы (FastAPI + SQLAlchemy 2.0 async + Jinja2 +
+  PostgreSQL). Разделы: вход по имени сотрудника, наследственные дела, ответы из Росреестра, задачи
+  (канбан), калькуляторы тарифов, база знаний (шаблоны), настройки, резервное копирование,
+  интеграция с Google Календарём. Плюс Windows-обёртка (трей + установщик Inno Setup).
+- **Версия Python:** `3.12.0` — из `venv/pyvenv.cfg` (`version = 3.12.0`,
+  `home = C:\Users\azaza\AppData\Local\Programs\Python\Python312`).
+  Файлов `.python-version`, `runtime.txt`, `pyproject.toml` нет; требование «Python 3.11+» явно
+  записано только в сообщениях об ошибке `run.bat:35` и `start.bat:56` (в README версия не указана,
+  хотя venv проекта собран на 3.12.0).
+- **Менеджер зависимостей:** `pip` + `requirements.txt` (основной файл зависимостей; тестовые пакеты
+  лежат в нём же, а настольная сборка — в `desktop/requirements-desktop.txt`). Poetry / pipenv / uv
+  не используются — нет `pyproject.toml`, `Pipfile`, `uv.lock`.
+  Конфигурация тестов — `pytest.ini`, миграции — `alembic.ini`.
+- **Прочие корневые файлы:** `README.md`, `PROJECT_MAP.md`, `progress.md`, `run.bat`, `start.bat`,
+  `.env.example`, `pytest.ini`, `alembic.ini`, `tmp_imap_probe.py` (временный, помечен «удалить»),
+  каталоги `app/`, `alembic/`, `desktop/`, `scripts/`, `tests/`, `memory-bank/`, `clinerules/`,
+  `config/`, `backups/`, `logs/`.
+
+## requirements.txt (полное содержимое)
+
+```text
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+SQLAlchemy==2.0.36
+alembic==1.14.0
+Jinja2==3.1.4
+pydantic==2.10.4
+pydantic-settings==2.7.0
+python-multipart==0.0.20
+passlib==1.7.4
+bcrypt==4.0.1
+python-jose[cryptography]==3.3.0
+python-dotenv==1.0.1
+
+# Google Календарь: OAuth-клиент, обновление токена и Calendar API
+google-api-python-client==2.201.0
+google-auth-httplib2==0.4.4
+google-auth-oauthlib==1.5.0
+
+# PostgreSQL: асинхронный драйвер БД портала
+asyncpg==0.30.0
+
+# Тесты: pytest и асинхронные HTTP-тесты API/HTML через httpx.AsyncClient
+pytest==8.3.4
+pytest-asyncio==0.25.0
+httpx==0.28.1
+
+# База Access (.mdb): чтение наследственных дел для экспорта без ODBC-драйвера
+access-parser==0.0.6
+# Разбор структур Jet 3 напрямую в mdb_memo.py (обход бага access-parser с Memo):
+# приезжает транзитивно, но импортируется явно — версия закреплена здесь
+construct==2.10.70
+
+# Планировщик автоматической проверки почты раздела «Ответы из Росреестра»
+APScheduler==3.10.4
+```
+
+## README.md — первые 30 строк
+
+```markdown
+# Портал нотариальной конторы
+
+Внутренний портал конторы: FastAPI + SQLAlchemy 2.0 (async) + Jinja2 + PostgreSQL.
+Вход в портал выполняется по **имени сотрудника на русском языке и паролю**.
+
+## Стек
+
+- FastAPI 0.115, Uvicorn
+- SQLAlchemy 2.0 (async) + asyncpg (PostgreSQL), миграции — Alembic
+- Jinja2 (шаблоны), passlib/bcrypt (пароли), python-jose (JWT HS256)
+
+## Структура
+
+```text
+app/
+  core/       config.py, database.py, security.py, templating.py
+  db/         base.py (единый DeclarativeBase)
+  modules/    auth/ (models, schemas, service, dependencies, routes)
+  templates/  base.html, auth/, dashboard/
+  static/     css/styles.css, js/app.js
+scripts/      create_admin.py
+alembic/      миграции схемы (env.py, versions/)
+tests/        pytest: отдельная база portal_test, фикстуры входа
+desktop/      launcher.py (трей), portal.spec, portal.iss, build.py — установщик
+clinerules/   01-carcass.md — правила проекта
+```
+
+Подробная карта проекта — [`PROJECT_MAP.md`](PROJECT_MAP.md): схема слоёв,
+маршруты, модели данных, связки шаблонов и JavaScript, сценарии работы.
+```
+
+# 2. ДЕРЕВО ПРОЕКТА
+
+Исключено: `venv/`, `__pycache__/`, `.git/`, `node_modules/`, `*.pyc`, `.pytest_cache/`,
+`desktop/build/`, `desktop/dist/` (артефакты PyInstaller/Inno), бинарные файлы.
+
+```text
+Portal/
+├─ app/
+│  ├─ __init__.py                     (пустой)
+│  ├─ main.py                         точка входа FastAPI
+│  ├─ adapters/        (4 файла)      mail_receiver.py, rosreestr_parser.py, rosreestr_rules.py, __init__.py
+│  ├─ api/v1/          (3 файла)      cases.py, rosreestr.py, __init__.py (JSON-API)
+│  ├─ core/            (10 файлов)    config.py, database.py, security.py, templating.py, errors.py,
+│  │                                  case_folder.py, folder_dialog.py, rosreestr_xml.py, sync.py, __init__.py
+│  ├─ db/              (2 файла)      base.py (DeclarativeBase), __init__.py
+│  ├─ models/          (3 файла)      case.py, rosreestr.py, __init__.py
+│  ├─ repositories/    (3 файла)      case_repository.py, rosreestr_repository.py, __init__.py
+│  ├─ schemas/         (2 файла)      case.py, rosreestr.py (Pydantic v2)
+│  ├─ services/        (7 файлов)     case_service.py, mail_settings.py, rosreestr_files.py,
+│  │                                  rosreestr_link_service.py, rosreestr_response_service.py,
+│  │                                  rosreestr_scheduler.py, __init__.py
+│  ├─ modules/
+│  │  ├─ auth/         (6 файлов)     models.py, schemas.py, service.py, dependencies.py, routes.py, __init__.py
+│  │  ├─ backup/       (7 файлов)     models.py, registry.py, routes.py, schemas.py, sections.py, service.py, __init__.py
+│  │  ├─ calculators/  (4 файла)      routes.py, schemas.py, service.py, __init__.py
+│  │  ├─ google_calendar/ (2 файла)   service.py, __init__.py
+│  │  ├─ inheritance_export/ (4)      reader.py, service.py, mdb_memo.py, __init__.py
+│  │  ├─ settings/     (5 файлов)     models.py, schemas.py, service.py, routes.py, __init__.py
+│  │  ├─ tasks/        (5 файлов)     models.py, schemas.py, service.py, routes.py, __init__.py
+│  │  └─ templates_db/ (5 файлов)     models.py, schemas.py, service.py, routes.py, __init__.py
+│  ├─ templates/       (44 файла)     см. список ниже
+│  └─ static/
+│     ├─ css/          (1 файл)       styles.css (97,8 KB)
+│     ├─ img/          (2 файла)      favicon.png, logo.jpg
+│     └─ js/           (19 файлов)    app.js, tasks.js (56,8 KB), templates_db.js, sync.js,
+│                                     card-templates.js, calculators.js, calc-core.js, cases.js,
+│                                     money-input.js, backup.js, google-calendar.js, rosreestr-mail.js,
+│                                     nasledstvo-*.js (2), udostoverenie-*.js (3), raschet-i-sdacha.js,
+│                                     vydelenie-doley-msk.js
+├─ alembic/
+│  ├─ env.py
+│  └─ versions/        (7 файлов)     0001_initial … 0007_rosreestr_responses
+├─ desktop/            (7 файлов)     launcher.py (трей), build.py, make_icon.py, portal.spec, portal.iss, …
+├─ scripts/            (8 файлов)     create_admin.py, check_pages.py, clear_cases.py, drop_mojibake_cases.py,
+│                                     migrate_sqlite_to_pg.py, seed_cases.py, .bat-хелперы PostgreSQL
+├─ tests/              (6 файлов)     conftest.py, test_cases.py, test_rosreestr.py, test_mail_settings.py,
+│                                     test_settings.py, test_inheritance_export.py
+├─ config/
+│  ├─ google_calendar/ (3 файла)      ключ OAuth и токен
+│  ├─ inheritance_cases/ (1 файл)     настройка пути к базе Access
+│  └─ rosreestr/       (23 файла)     ZIP-архивы ответов + mail.json (STORAGE_DIR)
+├─ backups/            (3 файла)      portal-backup-*.json
+├─ logs/               (2 файла)
+├─ memory-bank/        (7 файлов)     заметки/документация проекта
+├─ clinerules/         (2 файла)      правила проекта (01-carcass.md и др.)
+├─ .cline/             (6 файлов)     служебные файлы рабочего процесса
+├─ requirements.txt, README.md, PROJECT_MAP.md, progress.md
+├─ pytest.ini, alembic.ini, .env, .env.example
+├─ run.bat, start.bat
+└─ tmp_imap_probe.py                  временный скрипт отладки IMAP
+```
+
+## Шаблоны `app/templates/` (44 файла)
+
+- корень: `base.html`, `_macros.html`, `_backup_panel.html`, `_card_templates_panel.html`,
+  `_google_calendar_panel.html`, `_inheritance_cases_panel.html`, `_inheritance_tariff_panel.html`,
+  `_rosreestr_mail_panel.html`, `_users_panel.html`
+- `auth/`: `login.html`, `profile.html`
+- `dashboard/`: `index.html`
+- `cases/`: `list.html`, `detail.html`, `form.html`, `export.html`, `not_found.html`
+- `rosreestr/`: `list.html`, `detail.html`, `not_found.html`
+- `settings/`: `index.html`
+- `tasks/`: `index.html`, `_board.html`, `form.html`, `_form_fields_main.html`, `_form_fields_extra.html`,
+  `contacts.html`, `trash.html`
+- `templates_db/`: `index.html`, `_cards.html`, `block_form.html`, `block_view.html`, `section_form.html`
+- `calculators/`: `index.html`, `_block_template.html`, `gosposhlina.html`, `kuplya_prodazha.html`,
+  `nasledstvo_nedvizhimost.html`, `nasledstvo_inoe_imushchestvo.html`, `raschet_i_sdacha.html`,
+  `udostoverenie_dareniya.html`, `udostoverenie_dkp.html`, `udostoverenie_kopiy.html`,
+  `vydelenie_doley_msk.html`
+
+## Все .py файлы: путь | строк | назначение
+
+```text
+app/main.py                                    217  Точка входа: FastAPI, статика, Jinja2, метка меню, GZip, роутеры
+app/core/config.py                              45  Настройки pydantic-settings из .env и mail.env
+app/core/database.py                            81  Асинхронный движок PostgreSQL, sessionmaker, get_db(), upgrade схемы
+app/core/security.py                            71  Хеши паролей (bcrypt), JWT HS256, параметры cookie
+app/core/templating.py                          64  render(): единый контекст Jinja2 (user, меню, метка задач)
+app/core/errors.py                             128  AppError и единый формат ошибок API {"detail","code"}
+app/core/case_folder.py                        189  Создание папки наследственного дела на диске
+app/core/folder_dialog.py                      133  Нативное окно Windows для выбора папки
+app/core/rosreestr_xml.py                      215  XML с данными наследодателя для запросов в Росреестр
+app/core/sync.py                                65  Версия и фрагмент для синхронизации разделов между сотрудниками
+app/db/base.py                                   8  Единый DeclarativeBase
+app/models/case.py                             110  Модель notary_probate.cases (реестр наследственных дел)
+app/models/rosreestr.py                        146  Модели выгрузок Росреестра и объектов недвижимости
+app/models/__init__.py                          14  Реэкспорт моделей раздела
+app/repositories/case_repository.py            211  Запросы к cases: выборки, вставка, удаление
+app/repositories/rosreestr_repository.py       226  Запросы к таблицам ответов и объектов Росреестра
+app/schemas/case.py                            376  Pydantic-схемы дела (Create/Update/Read/List)
+app/schemas/rosreestr.py                       131  Pydantic-схемы списка и карточки ответа
+app/services/case_service.py                   218  Бизнес-логика реестра дел (валидация номера, уникальность)
+app/services/mail_settings.py                  480  Настройки почтовых ящиков config/rosreestr/mail.json
+app/services/rosreestr_files.py                182  Файловое хранилище ZIP-архивов (STORAGE_DIR)
+app/services/rosreestr_link_service.py         408  Автопривязка ответов Росреестра к делам
+app/services/rosreestr_response_service.py     260  Импорт ответов и выборки для API/HTML
+app/services/rosreestr_scheduler.py             88  APScheduler: автопроверка почты по интервалу
+app/adapters/mail_receiver.py                  802  IMAP-приём писем, ZIP/XML, отметка прочитанным
+app/adapters/rosreestr_parser.py               362  Разбор ZIP/XML Росреестра (тип, наследодатель, объекты)
+app/adapters/rosreestr_rules.py                141  Правила: тип документа по корню XML, человеческие имена
+app/api/v1/cases.py                            124  JSON-API /api/v1/cases
+app/api/v1/rosreestr.py                        200  JSON-API /api/v1/rosreestr
+app/web/routes.py                              876  HTML-раздел «Наследственные дела» (список, карточка, формы)
+app/web/rosreestr_routes.py                    395  HTML-раздел «Ответы из Росреестра» (PAGE_SIZE = 15)
+app/modules/auth/models.py                      39  Модель User
+app/modules/auth/schemas.py                    163  Схемы пользователя и формы входа
+app/modules/auth/service.py                    136  Поиск, аутентификация, CRUD пользователей
+app/modules/auth/dependencies.py                82  CurrentUser, get_optional_user, require_admin
+app/modules/auth/routes.py                     185  /auth/login, /auth/logout, профиль сотрудника
+app/modules/backup/models.py                     8  Таблиц нет: копия собирается из моделей других модулей
+app/modules/backup/registry.py                 140  Контракт раздела копии и реестр разделов
+app/modules/backup/routes.py                   362  Маршруты «Настройки → Резервное копирование»
+app/modules/backup/schemas.py                   84  Схемы файла копии и отчёта о восстановлении
+app/modules/backup/sections.py                 729  Разделы копии: экспорт/импорт по каждому модулю
+app/modules/backup/service.py                  377  Ядро: сборка файла, чтение, диск, восстановление
+app/modules/calculators/routes.py              278  Маршруты калькуляторов и расчёта при сдаче
+app/modules/calculators/schemas.py             124  Pydantic-схемы полей формы расчёта
+app/modules/calculators/service.py             164  Госпошлины и тарифы (stateless, без БД)
+app/modules/google_calendar/service.py         679  OAuth-клиент, подключение, создание событий
+app/modules/inheritance_export/mdb_memo.py      92  Дочитывание Memo-полей Jet 3 (обход бага access-parser)
+app/modules/inheritance_export/reader.py       502  Чтение .mdb Access, отбор дел за год открытия
+app/modules/inheritance_export/service.py      558  Путь к базе Access и её резервная копия
+app/modules/settings/models.py                  49  Справочник тарифов и шаблоны карточек «Задач»
+app/modules/settings/schemas.py                248  Схемы настроек (тарифы, шаблоны, почта)
+app/modules/settings/service.py                131  Бизнес-логика настроек
+app/modules/settings/routes.py                1775  Маршруты раздела «Настройки» (самый большой модуль)
+app/modules/tasks/models.py                    125  Карточки канбан-доски
+app/modules/tasks/schemas.py                   411  Схемы карточек, статусов доски, чек-листов
+app/modules/tasks/service.py                   707  Бизнес-логика доски, перемещение, корзина
+app/modules/tasks/routes.py                   1145  Маршруты /tasks (доска, формы, корзина)
+app/modules/templates_db/models.py              98  Разделы заготовок, заготовки, теги
+app/modules/templates_db/schemas.py            182  Схемы базы знаний
+app/modules/templates_db/service.py            248  Бизнес-логика базы знаний (разделы, теги, поиск)
+app/modules/templates_db/routes.py             718  Маршруты /templates-db
+```
+
+### Продолжение таблицы: инфраструктура, скрипты, тесты
+
+```text
+alembic/env.py                                 106  Окружение Alembic (DSN из настроек)
+alembic/versions/0001_initial.py               195  Начальная схема портала
+alembic/versions/0002_probate_cases.py          80  Схема notary_probate.cases
+alembic/versions/0003_case_end_transfer.py      51  Дата окончания и признак передачи дела
+alembic/versions/0004_case_documents.py         52  Документ наследодателя
+alembic/versions/0005_case_draft_state.py       35  draft_state (заявка в ЕИС)
+alembic/versions/0006_case_folder.py            35  Путь к папке дела
+alembic/versions/0007_rosreestr_responses.py   155  Таблицы ответов Росреестра
+desktop/launcher.py                            646  Сервер + значок в трее для Portal.exe
+desktop/build.py                               218  Сборка Portal.exe (PyInstaller) и Setup.exe (Inno Setup)
+desktop/make_icon.py                            42  portal.ico из logo.jpg
+scripts/create_admin.py                        102  Создание администратора (--if-empty)
+scripts/check_pages.py                         194  Проверка страниц: код ответа, размер, время
+scripts/clear_cases.py                         117  Удаление всех дел реестра
+scripts/drop_mojibake_cases.py                 178  Удаление дел с испорченной кодировкой
+scripts/migrate_sqlite_to_pg.py                436  Перенос данных SQLite → PostgreSQL
+scripts/seed_cases.py                          162  Демонстрационные дела (идемпотентно)
+tests/conftest.py                              232  Фикстуры: app, тестовая БД, вход
+tests/test_cases.py                           1332  Тесты раздела «Наследственные дела»
+tests/test_rosreestr.py                       1517  Тесты раздела «Ответы из Росреестра»
+tests/test_mail_settings.py                   1016  Тесты настроек почты
+tests/test_inheritance_export.py              1042  Тесты экспорта из Access
+tests/test_settings.py                         405  Тесты настроек (путь к базе, копия файла)
+tmp_imap_probe.py                               41  Временная проверка кодирования IMAP-папки (удалить)
+```
+
+Итого исходных .py-файлов (без `venv`, `__pycache__`, `desktop/dist`): **103**, суммарно ≈ **25 900 строк**
+(`app/` — 17 552, `tests/` — 5 544, `alembic/` — 709, `scripts/` — 1 189, `desktop/` — 906, корень — 41).
+Отдельно в дереве лежит артефакт сборки `desktop/dist/Portal/scripts/create_admin.py` (66 строк) —
+копия `scripts/create_admin.py`, в подсчёт исходников не включена.
+
+# 3. ТОЧКИ ВХОДА И ЗАПУСК
+
+## 3.1. Основная точка входа — `app/main.py` (217 строк, содержимое приведено полностью)
+
+```python
+"""Точка входа: сборка FastAPI, статика, шаблоны, метка меню и обработчики ошибок."""
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
+
+from app.api.v1.cases import router as cases_api_router
+from app.api.v1.rosreestr import router as rosreestr_api_router
+from app.core.config import get_settings
+from app.core.database import async_session_maker, engine, upgrade_postgres_schema
+from app.core.errors import register_error_handlers
+from app.core.templating import MENU_PANEL, render
+
+# Модели импортируются, чтобы таблицы попали в Base.metadata: по нему работает
+# Alembic (миграции) и модуль резервного копирования
+from app.modules.auth import models as auth_models  # noqa: F401
+from app.modules.auth.dependencies import CurrentUser, get_optional_user
+from app.modules.auth.routes import router as auth_router
+
+# Регистрация разделов резервного копирования: таблиц у модуля нет, но его
+# импорт добавляет разделы в реестр (app/modules/backup/registry.py)
+from app.modules import backup as backup_module  # noqa: F401
+from app.modules.backup.routes import router as backup_router
+from app.modules.calculators.routes import router as calculators_router
+from app.modules.settings.routes import router as settings_router
+from app.modules.tasks import models as tasks_models  # noqa: F401 (таблица tasks)
+from app.modules.tasks.routes import router as tasks_router
+from app.modules.tasks.service import count_menu_badge
+from app.modules.templates_db.routes import router as templates_db_router
+
+# Модель реестра наследственных дел: импорт регистрирует таблицу в Base.metadata
+from app.models import case as case_models  # noqa: F401 (таблица notary_probate.cases)
+# Ответы Росреестра: таблицы rosreestr_responses и properties
+from app.models import rosreestr as rosreestr_models  # noqa: F401
+from app.services.rosreestr_scheduler import start_scheduler, stop_scheduler
+from app.web.rosreestr_routes import router as rosreestr_web_router
+from app.web.routes import router as cases_web_router
+
+
+logger = logging.getLogger(__name__)
+
+
+async def _prepare_backup_dir() -> None:
+    """Создаёт папку резервных копий из настроек (BACKUP_DIR).
+
+    Сбой (например, каталог только на чтение) запуску не мешает.
+    """
+    directory = get_settings().BACKUP_DIR
+    try:
+        await run_in_threadpool(directory.mkdir, parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("Папка резервных копий %s недоступна: %s", directory, exc)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Готовит схему БД и папку копий при старте, освобождает движок при остановке.
+
+    Схему ведут миграции Alembic (``alembic upgrade head``). Апгрейд идёт в
+    отдельном потоке: env.py Alembic поднимает свой цикл событий.
+    """
+    await _prepare_backup_dir()
+    await run_in_threadpool(upgrade_postgres_schema)
+    # Автопроверка почты Росреестра: интервал из mail.env; без настроек — None
+    scheduler = start_scheduler()
+    try:
+        yield
+    finally:
+        stop_scheduler(scheduler)
+        await engine.dispose()
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """Статика с явным Cache-Control: версия в адресе кэшируется, остальное — нет."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            # Адрес со ?v= версионирован в шаблонах: такой файл кешируется надолго
+            versioned = b"v=" in scope.get("query_string", b"")
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable"
+                if versioned
+                else "no-cache, must-revalidate"
+            )
+        return response
+```
+
+Продолжение `app/main.py`:
+
+```python
+app = FastAPI(title="Портал нотариальной конторы", lifespan=lifespan)
+
+app.mount("/static", NoCacheStaticFiles(directory="app/static"), name="static")
+app.state.templates = Jinja2Templates(directory="app/templates")
+# Кириллица в data-атрибутах (tojson) без \uXXXX-эскейпов
+app.state.templates.env.policies["json.dumps_kwargs"] = {"ensure_ascii": False}
+
+# Ошибки API в едином формате {"detail", "code"}: AppError из сервисов и
+# ошибки разбора запроса. Обработчики 401/403 портала не затрагиваются
+register_error_handlers(app)
+
+
+# Маршруты без левого меню: метка им не нужна, а фрагмент доски запрашивается
+# раз в 5 секунд каждым открытым экраном
+BADGE_SKIP_PATHS = frozenset({"/tasks/board"})
+
+
+@app.middleware("http")
+async def tasks_menu_badge(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    """Считает метку «Задачи» в левом меню один раз на страницу."""
+    request.state.tasks_badge = None
+    if (
+        request.method == "GET"
+        and not request.url.path.startswith("/static")
+        and request.url.path not in BADGE_SKIP_PATHS
+    ):
+        async with async_session_maker() as db:
+            user = await get_optional_user(request, db)
+            # Пользователя, найденного здесь, переиспользуют зависимости маршрута
+            request.state.user = user
+            if user is not None:
+                request.state.tasks_badge = await count_menu_badge(db, user.id)
+    return await call_next(request)
+
+
+# Сжатие ответов: доска на 2000 карточек уезжает как 100 КБ вместо 5.7 МБ
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+
+
+app.include_router(auth_router)
+app.include_router(settings_router)
+app.include_router(backup_router)
+app.include_router(calculators_router, prefix="/calculators", tags=["calculators"])
+app.include_router(tasks_router, prefix="/tasks")
+app.include_router(templates_db_router, prefix="/templates-db")
+
+# Раздел «Наследственные дела»: JSON-API (/api/v1/cases) и HTML-страницы (/cases/)
+app.include_router(cases_api_router, prefix="/api/v1")
+app.include_router(cases_web_router)
+
+# Раздел «Ответы из Росреестра»: JSON-API (/api/v1/rosreestr) и страницы (/rosreestr/)
+app.include_router(rosreestr_api_router, prefix="/api/v1")
+app.include_router(rosreestr_web_router)
+
+
+@app.get("/")
+async def root() -> RedirectResponse:
+    """Корень портала: ведём на панель, неавторизованных встретит обработчик 401."""
+    return RedirectResponse("/dashboard", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+async def dashboard(request: Request, user: CurrentUser, denied: bool = False) -> HTMLResponse:
+    """Главная зона портала."""
+    return render(
+        request,
+        "dashboard/index.html",
+        user=user,
+        active_menu=MENU_PANEL,
+        denied=denied,
+    )
+
+
+@app.exception_handler(status.HTTP_401_UNAUTHORIZED)
+async def unauthorized_handler(request: Request, exc: HTTPException) -> RedirectResponse:
+    """Неавторизованного сотрудника отправляем на страницу входа."""
+    return RedirectResponse("/auth/login", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.exception_handler(status.HTTP_403_FORBIDDEN)
+async def forbidden_handler(request: Request, exc: HTTPException) -> RedirectResponse:
+    """Сотрудника без нужных прав возвращаем на панель с пояснением."""
+    return RedirectResponse("/dashboard?denied=1", status_code=status.HTTP_303_SEE_OTHER)
+```
+
+Примечание: длинные docstring'и в этом отчёте сокращены до первой строки; импорты,
+декораторы, маршруты и сигнатуры приведены без изменений.
+
+## 3.2. Прочие точки входа
+
+| Файл | Роль |
+| --- | --- |
+| `desktop/launcher.py` (646) | настольное приложение: поднимает uvicorn, иконка в трее, меню (открыть портал / в браузере, настройки, выход), при первом запуске создаёт `.env` (в т.ч. `PORTAL_PORT`, `DATABASE_URL`) |
+| `desktop/build.py` (218) | сборка: `portal.ico`, `Portal.exe` (PyInstaller), `Setup.exe` (Inno Setup); ищет `ISCC.exe` в `%LOCALAPPDATA%\Programs\Inno Setup 6` |
+| `desktop/make_icon.py` (42) | `portal.ico` из `logo.jpg` |
+| `scripts/create_admin.py` (102) | CLI-создание администратора, флаг `--if-empty` (для `run.bat`/`start.bat`) |
+| `scripts/check_pages.py` (194) | смоук-проверка страниц портала (код ответа, размер, время) |
+| `scripts/migrate_sqlite_to_pg.py` (436) | миграция данных SQLite → PostgreSQL |
+| `scripts/seed_cases.py` / `clear_cases.py` / `drop_mojibake_cases.py` | наполнение/очистка реестра дел |
+| `tmp_imap_probe.py` (41) | временный скрипт, в docstring помечен «удалить после отладки» |
+| `alembic/env.py` | точка входа миграций (`alembic upgrade head`), DSN берёт из `DATABASE_URL` |
+
+## 3.3. Команды запуска
+
+Из `README.md` (раздел «Быстрый старт»):
+
+```powershell
+python -m venv venv
+venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+copy .env.example .env      # и подставить свой SECRET_KEY
+python scripts/create_admin.py
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Портал: `http://127.0.0.1:8000/auth/login`
+
+Из `start.bat` / `run.bat` (двойной щелчок, VS Code не нужен):
+
+```bat
+run.bat              :: порт 8000
+run.bat 8010         :: другой порт
+run.bat admin        :: создать администратора
+start.bat            :: порт 8010, доступ по локальной сети
+start.bat 8010       :: другой порт
+start.bat local      :: только этот ПК (127.0.0.1)
+start.bat admin      :: создать администратора
+```
+
+Оба .bat: создают `venv` (Python 3.11+), ставят зависимости, копируют `.env` из `.env.example`,
+вызывают `scripts\start_pg.bat` (переносной PostgreSQL в `%LOCALAPPDATA%\PortalPostgreSQL`),
+запускают `scripts\create_admin.py --if-empty`, затем
+`python -m uvicorn app.main:app --host %HOST% --port %PORT% --no-access-log`
+(журнал запросов uvicorn отключён; `PORTAL_NO_BROWSER=1` отменяет авто-открытие браузера).
+
+Прочее:
+
+- миграции: `alembic upgrade head` (в `alembic.ini` — `script_location = alembic`);
+- сборка установщика: `python desktop\build.py` (порядок: иконка → PyInstaller → Inno Setup);
+- тесты: `pytest` (конфиг в `pytest.ini`: `testpaths = tests`, `asyncio_mode = auto`, `addopts = -q`).
+
+## 3.4. Переменные окружения
+
+Загружаются через `pydantic-settings` (`app/core/config.py`, `env_file=(".env", "mail.env")`,
+`case_sensitive=True`, `extra="ignore"`).
+
+| Переменная | Тип / по умолчанию | Где используется |
+| --- | --- | --- |
+| `SECRET_KEY` | str, `dev-secret-change-me` | подпись JWT (`core/security.py`) |
+| `DATABASE_URL` | str, `postgresql+asyncpg://portal@127.0.0.1:5432/portal` | `core/database.py`, `alembic/env.py` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | int, 480 | срок жизни access-токена |
+| `BACKUP_DIR` | Path, `backups` | каталог резервных копий (`main._prepare_backup_dir`) |
+| `STORAGE_DIR` | Path, `config/rosreestr` | каталог ZIP-архивов ответов Росреестра |
+| `MAIL_HOST` | str, `""` | IMAP-сервер Росреестра |
+| `MAIL_PORT` | int, 993 | IMAP-порт (SSL) |
+| `MAIL_USER` | str, `""` | логин ящика |
+| `MAIL_PASSWORD` | str, `""` | пароль ящика |
+| `MAIL_FOLDER` | str, `INBOX` (в `.env.example` — `Work/Rosreestr`) | папка писем |
+| `MAIL_POLL_INTERVAL_MINUTES` | int, 30 (0 — выключить) | интервал автопроверки (`services/rosreestr_scheduler.py`) |
+| `PORTAL_NO_BROWSER` | не читается кодом | отключает авто-открытие браузера в `run.bat`/`start.bat` |
+| `PORTAL_PORT` | str → int, 8000 | порт в `desktop/launcher.py` |
+| `PORTAL_DATABASE_URL` | str | подставляется в `DATABASE_URL` при генерации `.env` в `desktop/launcher.py` |
+| `PORTAL_FOLDER_DESCRIPTION`, `PORTAL_FOLDER_START` | str | передаются в PowerShell-диалог выбора папки (`core/folder_dialog.py`) |
+| `TEST_DATABASE_URL` | str, иначе рабочая БД + `_test` | `tests/conftest.py` |
+| `TZ` | str (IANA-имя) | часовой пояс для событий Google Календаря |
+| `LOCALAPPDATA`, `TEMP`, `SystemRoot`, `PATH` | системные Windows | `desktop/build.py`, `desktop/launcher.py` |
+
+Файл `.env` присутствует в рабочей копии (в git не входит), шаблон — `.env.example`
+(скопирован выше в разделе 1). Отдельный `mail.env` читается вторым файлом и имеет приоритет;
+ключи в нём не пересекаются с `.env`.
+
+# 4. КЛЮЧЕВЫЕ МОДУЛИ
+
+Точка входа `app/main.py` полностью разобрана в разделе 3.1 — ниже остальные ключевые модули.
+
+## 4.1. `app/core/database.py` (81 строка)
+
+**Импорты:** `collections.abc.AsyncGenerator`, `typing.Any`, `sqlalchemy.text`,
+`sqlalchemy.ext.asyncio.{AsyncSession, async_sessionmaker, create_async_engine}`,
+`app.core.config.get_settings`, `app.db.base.Base`.
+
+**Константы модуля:**
+- `_DATABASE_URL = get_settings().DATABASE_URL`
+- `_CONNECT_ARGS = {"server_settings": {"timezone": "UTC"}}`
+- `_POOL_ARGS = {"pool_size": 10, "max_overflow": 20, "pool_pre_ping": True}`
+- `engine = create_async_engine(..., echo=False, future=True, connect_args=..., **_POOL_ARGS)`
+- `async_session_maker = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)`
+
+**Функции:**
+```python
+async def get_db() -> AsyncGenerator[AsyncSession, None]
+def upgrade_postgres_schema() -> None            # alembic command.upgrade(Config("alembic.ini"), "head")
+async def sync_sequences(session: AsyncSession) -> None   # setval по Base.metadata.sorted_tables
+```
+
+**Назначение:** единственное место создания асинхронного движка PostgreSQL и фабрики сессий;
+`get_db()` — зависимость FastAPI. `upgrade_postgres_schema()` вызывается при старте (через
+`run_in_threadpool`, т.к. Alembic делает `asyncio.run`), `sync_sequences()` поднимает счётчики
+после восстановления резервной копии со явными `id`.
+
+## 4.2. `app/core/security.py` (71 строка)
+
+**Импорты:** `datetime.{datetime, timedelta, timezone}`, `typing.Any`, `jose.{JWTError, jwt}`,
+`passlib.context.CryptContext`, `app.core.config.get_settings`.
+
+**Константы:** `TOKEN_COOKIE_NAME = "portal_token"`, `JWT_ALGORITHM = "HS256"`,
+`MIN_PASSWORD_LENGTH = 6`, `MAX_PASSWORD_LENGTH = 128`,
+`pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")`.
+
+**Класс:** `InvalidTokenError(Exception)` — токен отсутствует/просрочен/подпись неверна.
+
+**Функции:**
+```python
+def hash_password(password: str) -> str
+def verify_password(plain_password: str, hashed_password: str) -> bool
+def create_access_token(*, subject: str, role: str) -> str
+def decode_access_token(token: str) -> dict[str, Any]
+def cookie_settings() -> dict[str, Any]              # httponly, samesite=lax, max_age, path="/"
+```
+
+**Назначение:** bcrypt-хеширование паролей и JWT HS256 (`sub`, `role`, `iat`, `exp`).
+Токен живёт в httpOnly-cookie; настройки cookie отдаёт `cookie_settings()`.
+
+## 4.3. `app/core/templating.py` (64 строки)
+
+**Импорты:** `typing.Any`, `fastapi.Request`, `fastapi.responses.HTMLResponse`,
+`app.modules.auth.models.User`.
+
+**Константы:** `ROLE_LABELS = {"admin": "Нотариус", "user": "Сотрудник"}`,
+`MENU_PANEL = "panel"`, `MENU_PROFILE = "profile"`.
+
+**Функции:**
+```python
+def initials(full_name: str) -> str
+def render_partial(request: Request, template_name: str, **context: Any) -> HTMLResponse
+def render(
+    request: Request,
+    template_name: str,
+    *,
+    user: User | None = None,
+    active_menu: str | None = None,
+    status_code: int = 200,
+    **context: Any,
+) -> HTMLResponse
+```
+
+**Назначение:** единая точка рендеринга Jinja2. `render()` добавляет общий контекст
+(`user`, `initials`, `role_label`, `role_labels`, `active_menu`, `tasks_badge` из
+`request.state`), `render_partial()` — для фрагментов, запрашиваемых JavaScript.
+
+## 4.4. Модели данных: `app/models/case.py` (110) и `app/models/rosreestr.py` (146)
+
+**`app/models/case.py`** — импорты: `datetime.{date, datetime}`, `sqlalchemy.{Boolean, Date, DateTime,
+Index, Integer, String, Text, false, func, true}`, `sqlalchemy.orm.{Mapped, mapped_column}`,
+`app.db.base.Base`. Константа `CASES_SCHEMA = "notary_probate"`.
+
+```python
+class Case(Base):
+    __tablename__ = "cases"
+    __table_args__ = (
+        Index("ix_cases_case_number", "case_number"),
+        Index("ix_cases_deceased_fio", "deceased_last_name", "deceased_first_name", "deceased_middle_name"),
+        Index("ix_cases_case_end_date", "case_end_date"),
+        Index("ix_cases_is_transferred", "is_transferred"),
+        {"schema": CASES_SCHEMA},
+    )
+```
+
+Поля: `id`, `case_number` (unique, String(50)), `case_start_date`, `case_end_date`,
+`deceased_last_name/first_name/middle_name`, `deceased_birth_date`, `deceased_birth_place`,
+`deceased_death_date`, `death_act_number/date/authority`, `document_name/number/issued_by/issue_date`,
+`deceased_last_address`, `note`, `draft_state`, `case_folder`, `is_transferred`,
+`created_at` (всего ~22 колонки; методов, кроме служебных, нет).
+
+**`app/models/rosreestr.py`** — те же импорты SQLAlchemy + `app.models.case.CASES_SCHEMA`.
+
+```python
+class RosreestrResponse(Base):
+    __tablename__ = "rosreestr_responses"
+    # поля: id, message_id (unique String(500)), subject, sender, received_at,
+    #        file_name, stored_path, doc_type, root_tag, display_name,
+    #        person_fio, person_birth_date, cadastral_number, object_type, address,
+    #        case_id (FK notary_probate.cases.id, ondelete=SET NULL),
+    #        link_source, error, created_at
+    def __repr__(self) -> str
+
+class Property(Base):
+    __tablename__ = "properties"
+    # поля: id, case_id (FK cases.id, ondelete=CASCADE), cadastral_number,
+    #        object_type, address, share, source, source_response_id
+    #        (FK rosreestr_responses.id, ondelete=SET NULL), created_at
+    def __repr__(self) -> str
+```
+
+**Назначение:** декларативные модели SQLAlchemy 2.0 (`Mapped[...]`, `mapped_column`), схема
+`notary_probate` задана в `__table_args__`, чтобы autogenerate и запросы видели одинаковые имена.
+Связей (`relationship`) нет — соединения делаются запросами в репозиториях.
+
+## 4.5. `app/repositories/case_repository.py` (211)
+
+**Импорты:** `typing.Any`, `sqlalchemy.{ColumnElement, func, select}` (по фактическому коду — функции
+выражений и `select`), `sqlalchemy.ext.asyncio.AsyncSession`, `app.models.case.Case`.
+
+**Функции (сигнатуры):**
+```python
+def fio_expression() -> ColumnElement[str]
+def _like_pattern(search: str) -> str
+def number_tail_expression() -> ColumnElement[str]
+def _number_sort_columns() -> tuple[Any, ...]
+def _order_by(sort_by: str, sort_dir: str) -> list[Any]
+def _conditions(**filters: Any) -> list[Any]
+async def get_case(db: AsyncSession, case_id: int) -> Case | None
+async def get_case_by_number(db: AsyncSession, case_number: str) -> Case | None
+async def list_cases(db: AsyncSession, *, limit: int, offset: int,
+                     sort_by: str = "number", sort_dir: str = "asc", **filters: Any) -> list[Case]
+async def count_cases(db: AsyncSession, **filters: Any) -> int
+async def list_cases_by_numbers(db: AsyncSession, case_numbers: list[str]) -> list[Case]
+async def add_case(db: AsyncSession, values: dict[str, Any]) -> Case
+async def delete_case(db: AsyncSession, case: Case) -> None
+```
+
+**Назначение:** слой доступа к `notary_probate.cases` без бизнес-логики: условия фильтров, поиск по
+ФИО (конкатенация + `ILIKE`), сортировка по «хвосту» номера, пагинация, вставка/удаление с `flush()`
+(коммит — на стороне сервиса).
+
+## 4.6. `app/services/case_service.py` (218)
+
+**Импорты:** `collections.abc.Sequence`, `dataclasses.dataclass`, `sqlalchemy.exc.IntegrityError`,
+`sqlalchemy.ext.asyncio.AsyncSession`, `app.core.errors.{CaseNotFound, CaseNumberDuplicate,
+CaseValidationError}`, `app.models.case.Case`, `app.repositories.case_repository as repository`,
+`app.schemas.case.{MAX_CASE_FOLDER, CaseCreate, CaseListParams, CaseUpdate}`.
+
+**Класс:** `ImportResult` (frozen dataclass; поля `added`, `skipped_copied`, `skipped_conflict`, `updated`).
+
+**Функции:**
+```python
+def _fio_key(last_name: str | None, first_name: str | None, middle_name: str | None) -> str
+def _clean_case_number(value: object) -> str
+async def _ensure_number_is_free(db: AsyncSession, case_number: str, *, exclude_id: int | None = None) -> None
+async def list_cases(db: AsyncSession, params: CaseListParams) -> tuple[list[Case], int]
+async def get_case(db: AsyncSession, case_id: int) -> Case
+async def create_case(db: AsyncSession, data: CaseCreate) -> Case
+async def import_cases(db: AsyncSession, cases: Sequence[CaseCreate]) -> ImportResult
+async def set_case_folder(db: AsyncSession, case_id: int, folder: str) -> Case
+async def update_case(db: AsyncSession, case_id: int, data: CaseUpdate) -> Case
+async def delete_case(db: AsyncSession, case_id: int) -> None
+```
+
+**Назначение:** все правила реестра дел (обязательный и уникальный номер, частичное обновление,
+транзакция, обработка `IntegrityError` в `CaseNumberDuplicate`), импорт из базы Access с подсчётом
+добавленных/пропущенных/обновлённых дел. Возвращает ORM-объекты, ничего не знает про HTTP/Jinja2.
+
+## 4.7. `app/adapters/rosreestr_parser.py` (362)
+
+**Импорты:** `__future__.annotations`, `io`, `re`, `zipfile`, `dataclasses.{dataclass, field}`,
+`datetime.{date, datetime}`, `xml.etree.ElementTree as ET`,
+`app.adapters.rosreestr_rules.{classify_document, display_name}`.
+Лимиты: `MAX_ZIP_BYTES = 64 * 1024 * 1024`, `MAX_XML_BYTES = 256 * 1024 * 1024`.
+
+**Классы:**
+```python
+class ParseError(Exception)                     # вложение не разобрано (текст — сотруднику)
+
+@dataclass(frozen=True)
+class ParsedProperty:                           # cadastral_number, object_type, address, share
+
+@dataclass(frozen=True)
+class ParsedDocument:                           # doc_type, method, root_tag, display_name, member,
+                                                # person_fio, person_birth_date, properties, warnings
+```
+
+**Функции:**
+```python
+def _local(tag: object) -> str | None
+def _text(node: ET.Element | None) -> str
+def _children(node: ET.Element | None, name: str) -> list[ET.Element]
+def _child(node: ET.Element | None, name: str) -> ET.Element | None
+def _first_text(node: ET.Element | None, path: str) -> str
+def _first_node(node: ET.Element | None, name: str) -> ET.Element | None
+def _parse_date(value: str) -> date | None
+def _fio_key(value: str | None) -> str
+def _individual_fio(node: ET.Element | None) -> str
+def _extract_person(root: ET.Element) -> tuple[str | None, date | None]
+def _share_text(right_record: ET.Element) -> str
+def _share_for(...)
+def _object_type(record: ET.Element) -> str | None
+def _readable_address(record: ET.Element) -> str | None
+def _extract_properties(...)
+def _read_zip_xml(data: bytes) -> tuple[bytes, str, tuple[str, ...]]
+def parse_attachment(file_name: str, data: bytes) -> ParsedDocument
+```
+
+**Назначение:** чистая функция разбора вложения (ZIP с XML или «голый» XML): определение типа
+документа, ФИО/дата рождения наследодателя, объекты (`room_record`, `land_record`, `build_record`,
+`construction_record`), предупреждения. Ничего не пишет в БД и не знает про HTTP; защита от
+zip-бомб — по лимитам размера.
+
+## 4.8. `app/services/rosreestr_response_service.py` (260)
+
+**Импорты:** `__future__.annotations`, `asyncio`, `logging`, `sqlalchemy.ext.asyncio.AsyncSession`,
+`app.adapters.mail_receiver` (+ `MailAttachment`), `app.adapters.rosreestr_parser.{ParseError,
+ParsedDocument, parse_attachment}`, `app.core.errors.RosreestrNotFound`,
+`app.models.rosreestr.{Property, RosreestrResponse}`, `app.repositories.rosreestr_repository as repository`,
+`app.schemas.rosreestr.{RosreestrListParams, RosreestrSyncResult}`,
+`app.services.{mail_settings, rosreestr_files, rosreestr_link_service}`.
+
+**Функции:**
+```python
+def _first_property(...)
+async def import_attachment(...)
+async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult
+async def list_responses(...)
+async def get_response(...)
+async def get_details(...)
+async def delete_response(db: AsyncSession, response_id: int) -> None
+async def list_for_case(...)
+async def list_properties(...)
+async def delete_property(...)
+def file_path(response: RosreestrResponse)
+```
+
+**Назначение:** связывает IMAP-адаптер, разбор XML, файловое хранилище и БД: сохраняет архив,
+пишет строку `rosreestr_responses`, пробует автопривязку к делу. Ошибка разбора не отменяет импорт —
+архив остаётся с причиной в поле `error`. Транзакцией владеет сервис.
+
+## 4.9. `app/web/rosreestr_routes.py` (395) — недавно изменённый модуль
+
+**Импорты:** `math`, `typing.{Annotated, Any}`, `urllib.parse.{quote, urlencode}`,
+`fastapi.{APIRouter, Depends, Form, Query, Request, Response, status}`,
+`fastapi.responses.{FileResponse, HTMLResponse, RedirectResponse}`,
+`sqlalchemy.ext.asyncio.AsyncSession`, `starlette.concurrency.run_in_threadpool`,
+`app.adapters.rosreestr_rules.DOCUMENT_TYPES`, `app.core.database.get_db`,
+`app.core.errors.{RosreestrLinkError, RosreestrNotFound}`, `app.core.templating.render`,
+`app.models.rosreestr.RosreestrResponse`, `app.modules.auth.dependencies.CurrentUser`,
+`app.modules.auth.models.User`, `app.repositories.case_repository`,
+`app.schemas.rosreestr.*`, `app.services.*`.
+
+**Функции и маршруты:**
+```python
+def _page_number(value: str) -> int
+def _int_param(value: str | None) -> int
+def _render_list(...)
+@router.get("/rosreestr/", response_class=HTMLResponse)          async def rosreestr_list(...)
+@router.post("/rosreestr/sync", response_class=HTMLResponse)     async def rosreestr_sync(db: DbSession, user: CurrentUser) -> RedirectResponse
+def _render_not_found(request: Request, user: User) -> HTMLResponse
+def _redirect_detail(response_id: int, query: str) -> RedirectResponse
+@router.get("/rosreestr/{response_id:int}", response_class=HTMLResponse)      async def rosreestr_detail(...)
+@router.post("/rosreestr/{response_id:int}/link", response_class=HTMLResponse)   async def rosreestr_link(...)
+@router.post("/rosreestr/{response_id:int}/unlink", response_class=HTMLResponse) async def rosreestr_unlink(...)
+@router.post("/rosreestr/{response_id:int}/delete", response_class=HTMLResponse) async def rosreestr_delete(...)
+@router.get("/rosreestr/{response_id:int}/download")             async def rosreestr_download(...)
+@router.post("/rosreestr/autolink", response_class=HTMLResponse) async def rosreestr_autolink(db: DbSession, user: CurrentUser) -> RedirectResponse
+def _list_query(params: RosreestrListParams) -> str
+```
+
+**Назначение:** HTML-раздел «Ответы из Росреестра» на портальном `base.html`: список с фильтрами и
+пагинацией (`PAGE_SIZE = 15`, пейджер над и под таблицей), карточка ответа, привязка/отвязка к делу,
+удаление, скачивание архива, ручная и автоматическая привязка. Ссылки пагинации собираются
+`_list_query()` с `urlencode/quote`, поэтому фильтры и номер страницы сохраняются.
+
+# 5. КОНФИГУРАЦИЯ
+
+## 5.1. `app/core/config.py` (45 строк, полное содержимое)
+
+```python
+"""Настройки приложения: читаются из .env через pydantic-settings."""
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Конфигурация портала, загружаемая из переменных окружения."""
+
+    SECRET_KEY: str = "dev-secret-change-me"
+    DATABASE_URL: str = "postgresql+asyncpg://portal@127.0.0.1:5432/portal"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
+    BACKUP_DIR: Path = Path("backups")
+    STORAGE_DIR: Path = Path("config/rosreestr")
+    MAIL_HOST: str = ""
+    MAIL_PORT: int = 993
+    MAIL_USER: str = ""
+    MAIL_PASSWORD: str = ""
+    MAIL_FOLDER: str = "INBOX"
+    MAIL_POLL_INTERVAL_MINUTES: int = 30
+
+    model_config = SettingsConfigDict(
+        # .env — настройки портала, mail.env — почта Росреестра. Более поздний
+        # файл имеет приоритет; ключи в файлах не пересекаются
+        env_file=(".env", "mail.env"),
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Возвращает единственный экземпляр настроек (кэшируется)."""
+    return Settings()
+```
+
+## 5.2. `alembic.ini` (полное содержимое, без секретов)
+
+```ini
+[alembic]
+script_location = alembic
+prepend_sys_path = .
+version_path_separator = os
+# Строка подключения здесь не хранится: alembic/env.py берёт DATABASE_URL
+# из настроек портала (.env, app/core/config.py)
+
+[loggers]
+keys = root,sqlalchemy,alembic
+
+[handlers]
+keys = console
+
+[formatters]
+keys = generic
+
+[logger_root]
+level = WARNING
+handlers = console
+qualname =
+
+[logger_sqlalchemy]
+level = WARNING
+handlers =
+qualname = sqlalchemy.engine
+
+[logger_alembic]
+level = INFO
+handlers =
+qualname = alembic
+
+[handler_console]
+class = StreamHandler
+args = (sys.stderr,)
+level = NOTSET
+formatter = generic
+
+[formatter_generic]
+format = %(levelname)-5.5s [%(name)s] %(message)s
+datefmt = %H:%M:%S
+```
+
+## 5.3. `pytest.ini` (полное содержимое)
+
+```ini
+[pytest]
+testpaths = tests
+asyncio_mode = auto
+asyncio_default_fixture_loop_scope = function
+addopts = -q
+```
+
+## 5.4. `.env` (рабочая копия) — только имена ключей
+
+`SECRET_KEY`, `DATABASE_URL`, `ACCESS_TOKEN_EXPIRE_MINUTES` (значения в отчёте не приводятся —
+файл содержит рабочий секрет и пароль БД). Шаблон `.env.example` приведён в разделе 1.
+Отдельный `mail.env` в рабочей копии отсутствует (почтовый ящик Росреестра заводится в интерфейсе
+и хранится в `config/rosreestr/mail.json`).
+
+## 5.5. Файлы данных в `config/` (не секреты, но состояние)
+
+| Файл | Назначение |
+| --- | --- |
+| `config/google_calendar/credentials.json` (411 b) | OAuth-клиент Google Календаря |
+| `config/google_calendar/token.json` (753 b) | сохранённый токен (access/refresh) |
+| `config/google_calendar/account.txt` (21 b) | подпись подключённого аккаунта |
+| `config/inheritance_cases/settings.json` (235 b) | путь к базе Access наследственных дел |
+| `config/rosreestr/mail.json` (371 b) | настройки почтовых ящиков раздела «Ответы из Росреестра» |
+| `config/rosreestr/*.zip` (22 файла) | сохранённые архивы ответов (STORAGE_DIR, в git исключены) |
+
+## 5.6. `desktop/requirements-desktop.txt` (зависимости настольной сборки)
+
+```text
+# Зависимости настольной сборки: установщик, значок в трее, упаковка.
+# Сам портал работает на requirements.txt — эти пакеты нужны только для
+# настольной версии (Portal.exe) и сборки установщика.
+pyinstaller==6.22.3
+pystray==0.19.5
+pillow==13.0.0
+```
+
+## 5.7. Линтеры и форматтеры
+
+Настроек нет: отсутствуют `pyproject.toml`, `setup.cfg`, `.flake8`, `ruff.toml`, `mypy.ini`,
+`.pre-commit-config.yaml`, `tox.ini`. Автоматическая проверка стиля не настроена; правила проекта
+описаны словами в `clinerules/01-carcass.md` и `clinerules/02-calculators.md` (структура «роут тонкий —
+сервис держит правила — репозиторий держит запросы», комментарии на русском, docstring у модулей
+и функций). В коде встречаются `# noqa: F401` — след ручной проверки, а не конфигурации линтера.
+
+# 6. ТЕСТЫ
+
+**Фреймворк:** `pytest` + `pytest-asyncio` (`asyncio_mode = auto`, `asyncio_default_fixture_loop_scope = function`),
+HTTP-клиент — `httpx.AsyncClient` через `ASGITransport` (приложение поднимается целиком, `app.main:app`).
+База — **настоящий PostgreSQL**: на прогон создаётся `<база>_test` (или `TEST_DATABASE_URL`), схема
+пересоздаётся через `Base.metadata`, перед каждым тестом таблицы очищаются `TRUNCATE ... RESTART IDENTITY CASCADE`.
+
+**Файлы и число тестов (всего 194):**
+
+| Файл | Тестов | Что проверяет |
+| --- | --- | --- |
+| `tests/conftest.py` | — (фикстуры) | приложение, тестовая БД, вход сотрудника |
+| `tests/test_cases.py` | 44 | раздел «Наследственные дела»: доступ, меню, JSON-API, HTML, папка дела, экспорт |
+| `tests/test_inheritance_export.py` | 49 | разбор базы Access (`.mdb`) и импорт дел |
+| `tests/test_mail_settings.py` | 31 | настройки почтовых ящиков Росреестра |
+| `tests/test_rosreestr.py` | 51 | классификация схем, разбор ZIP/XML, импорт, автопривязка, API и страницы |
+| `tests/test_settings.py` | 19 | настройки: путь к базе наследственных дел, копия файла, диалог папки |
+
+**Фикстуры `tests/conftest.py`:**
+`export_dir` (временная папка наследственных дел, monkeypatch на `inheritance_export.EXPORT_DIR`),
+`storage` (временный `rosreestr_files.STORAGE_DIR`), `mail_settings_dir` (autouse, временный
+`mail_settings.SETTINGS_DIR`), `db_engine` (AsyncEngine на тестовой БД), `session_maker` (подменяет
+`app.main.async_session_maker` и `dependency_overrides[get_db]`), `staff_user` (админ `Иванов Иван Иванович`,
+пароль `notary-2026`), `anon_client` (клиент без cookie, `follow_redirects=False`), `client` (клиент после
+`POST /auth/login`).
+
+**Примеры тестов:**
+
+```python
+async def test_section_requires_login(anon_client: AsyncClient) -> None:
+    """Без сессии портала и страницы, и API раздела ведут на форму входа."""
+    for method, url in (
+        ("GET", "/cases/"),
+        ("GET", "/cases/new"),
+        ("GET", "/cases/1"),
+        ("POST", "/cases/"),
+        ("POST", "/cases/1/delete"),
+        ("POST", "/api/v1/cases"),
+        ("DELETE", "/api/v1/cases/1"),
+    ):
+        response = await anon_client.request(method, url)
+        assert response.status_code == 303, (method, url, response.text)
+        assert response.headers["location"] == "/auth/login", (method, url)
+
+
+async def test_create_case_minimal(client: AsyncClient) -> None:
+    """Создание с минимальным набором: номер обрезается, флаг открыт."""
+    body = await create_case(client, case_number="  12/2026  ")
+    assert body["case_number"] == "12/2026"
+    assert body["deceased_last_name"] == "Иванов"
+    assert body["opened_flag"] is True
+    assert isinstance(body["id"], int)
+
+
+async def test_settings_menu_has_inheritance_cases(client: AsyncClient) -> None:
+    """В меню настроек есть пункт «Наследственные дела» со своим адресом."""
+    response = await client.get("/settings/google-calendar")
+    assert response.status_code == 200
+    assert "/settings/inheritance-cases" in response.text
+    assert "Наследственные дела" in response.text
+```
+
+Запуск: `pytest` из корня проекта (нужна роль PostgreSQL с правом `CREATEDB`). Реальные архивы из
+папки `Test/` подхватываются в `test_rosreestr.py`, если папка существует; IMAP и диалог выбора папки
+подменяются — сеть и рабочий стол в тестах не используются.
+
+# 7. ЗАВИСИМОСТИ И ИМПОРТЫ
+
+## 7.1. Внешние библиотеки, реально импортируемые в коде
+
+| Пакет (`import`) | Где | В requirements |
+| --- | --- | --- |
+| `fastapi` | `app/main.py`, все `routes.py`, `core/errors.py` | да (`fastapi==0.115.6`) |
+| `starlette` (часть FastAPI) | `run_in_threadpool`, `middleware.gzip`, `requests.Request` | транзитивно |
+| `pydantic` | `schemas/*.py`, `core/sync.py`, `scripts/create_admin.py` | да (`pydantic==2.10.4`) |
+| `pydantic_settings` | `app/core/config.py` | да (`pydantic-settings==2.7.0`) |
+| `sqlalchemy` | `core/database.py`, модели, репозитории, тесты | да (`SQLAlchemy==2.0.36`) |
+| `alembic` | `core/database.py` (ленивый импорт), `alembic/env.py` | да (`alembic==1.14.0`) |
+| `jose` (python-jose) | `app/core/security.py` | да (`python-jose[cryptography]==3.3.0`) |
+| `passlib` | `app/core/security.py` | да (`passlib==1.7.4`) |
+| `apscheduler` | `app/services/rosreestr_scheduler.py` | да (`APScheduler==3.10.4`) |
+| `googleapiclient`, `google.auth`, `google_auth_oauthlib` | `app/modules/google_calendar/service.py` | да (`google-api-python-client==2.201.0`, `google-auth-oauthlib==1.5.0`) |
+| `access_parser` | `app/modules/inheritance_export/{reader,mdb_memo}.py`, `tests/test_inheritance_export.py` | да (`access-parser==0.0.6`) |
+| `construct` | `app/modules/inheritance_export/mdb_memo.py` | да (`construct==2.10.70`) |
+| `httpx` | `tests/*`, `app/adapters/mail_receiver.py` (строка 457) | да (`httpx==0.28.1`), но в блоке тестовых |
+| `pytest`, `pytest_asyncio` | `tests/*` | да (`pytest==8.3.4`, `pytest-asyncio==0.25.0`) |
+| `uvicorn` | `desktop/launcher.py` | да (`uvicorn[standard]==0.32.1`) |
+| `PIL` (Pillow) | `desktop/launcher.py`, `desktop/make_icon.py` | **только** `desktop/requirements-desktop.txt` |
+| `pystray` | `desktop/launcher.py` | **только** `desktop/requirements-desktop.txt` |
+
+Стандартная библиотека (в требованиях не указана): `argparse, asyncio, base64, collections, contextlib,
+contextvars, ctypes, dataclasses, datetime, email, filecmp, functools, getpass, gzip, hashlib, html,
+imaplib, importlib, io, json, logging, math, os, pathlib, re, secrets, shutil, socket, sqlite3, ssl,
+statistics, subprocess, sys, tempfile, threading, time, types, typing, urllib, uuid, webbrowser, xml,
+zipfile, zoneinfo, __future__`.
+
+## 7.2. Импортируется, но не указано в `requirements.txt`
+
+- `PIL` (Pillow) и `pystray` — нужны `desktop/launcher.py` и `desktop/make_icon.py`. Они вынесены
+  в `desktop/requirements-desktop.txt`, но этот файл **не ставится** ни `run.bat`/`start.bat`,
+  ни инструкцией README: запуск `python desktop/launcher.py` на чистом окружении упадёт на импорте
+  (в `launcher.py` импорты `PIL`/`pystray` стоят внутри функций, поэтому падение отложенное).
+- `pyinstaller` — не импортируется, но вызывается как `python -m PyInstaller` из `desktop/build.py`
+  (тоже только в `requirements-desktop.txt`).
+- `httpx` в `app/adapters/mail_receiver.py` (локальный `import httpx`, строка 457 — загрузка вложения
+  по ссылке из письма) — фактическая **рантайм**-зависимость, а в `requirements.txt` он лежит в разделе
+  тестовых.
+- `tzdata` не объявлен, хотя код Google Календаря опирается на базу поясов `zoneinfo`
+  (`available_timezones()` в `google_calendar/service.py:436`): на Windows без `tzdata` список поясов
+  пуст и события создаются только со смещением (код это переживает — `except Exception` + фолбэк
+  на смещение, — но имя пояса IANA в событие не попадает).
+
+## 7.3. Указано в зависимостях, но не импортируется напрямую
+
+| Пакет | Как используется на самом деле |
+| --- | --- |
+| `Jinja2` | подключается внутри `fastapi.templating.Jinja2Templates` |
+| `python-multipart` | нужен FastAPI для `Form(...)` / `UploadFile`, импорта в коде нет |
+| `bcrypt` | бэкенд `passlib` (`CryptContext(schemes=["bcrypt"])`) |
+| `python-dotenv` | читается `pydantic-settings` |
+| `asyncpg` | драйвер в DSN `postgresql+asyncpg://`, импортируется SQLAlchemy по имени |
+| `uvicorn` | запускается как `python -m uvicorn`, импортируется только в `desktop/launcher.py` |
+| `google-auth-httplib2` | транзитивно для `googleapiclient` (в requirements есть, `google-auth-httplib2==0.4.4`) |
+| `pluggy`, `iniconfig`, `colorama`, `pygments` | транзитивные зависимости pytest |
+
+## 7.4. Наблюдения по требованиям
+
+- `requests` в requirements **отсутствует** и в коде явно не импортируется; HTTP-вызовы идут через
+  `httpx` (вложения писем в `mail_receiver.py`), а Google-библиотеки тянут `httplib2`/`urllib3`
+  транзитивно.
+- Все пакеты зафиксированы точно (`==`); ограничений (`>=`, `~=`) нет — обновление только вручную.
+- `desktop/requirements-desktop.txt` не подключается из `requirements.txt` (нет `-r`), т.е. настольная
+  сборка ставится отдельной командой.
+- Отдельного `requirements-dev.txt` нет: `pytest`, `pytest-asyncio`, `httpx` лежат в основном
+  `requirements.txt` под комментарием-разделом.
+
+# 8. ПОТЕНЦИАЛЬНЫЕ ПРОБЛЕМЫ (наблюдения)
+
+## 8.1. Файлы больше 500 строк
+
+Код приложения:
+
+| Файл | Строк |
+| --- | --- |
+| `app/modules/settings/routes.py` | 1775 |
+| `app/modules/tasks/routes.py` | 1145 |
+| `app/web/routes.py` | 876 |
+| `app/adapters/mail_receiver.py` | 802 |
+| `app/modules/backup/sections.py` | 729 |
+| `app/modules/templates_db/routes.py` | 718 |
+| `app/modules/tasks/service.py` | 707 |
+| `app/modules/google_calendar/service.py` | 679 |
+| `desktop/launcher.py` | 646 |
+| `app/modules/inheritance_export/service.py` | 558 |
+| `app/modules/inheritance_export/reader.py` | 502 |
+
+Тесты: `tests/test_rosreestr.py` 1517, `tests/test_cases.py` 1332, `tests/test_inheritance_export.py` 1042,
+`tests/test_mail_settings.py` 1016 (все четыре — крупнее любого файла `app/`, кроме `settings/routes.py`).
+Особое внимание: `settings/routes.py` (1775 строк) и `tasks/routes.py` (1145) — кандидаты на разделение
+по подразделам, `backup/sections.py` (729) — на вынос разделов в отдельные модули.
+
+## 8.2. Импорты между слоями и циклы
+
+- Явных циклических импортов не обнаружено: `app/services/__init__.py` и `app/modules/__init__.py`
+  пустые (только docstring), поэтому `from app.services import mail_settings, ...` не тянет весь пакет.
+- Нарушение слоёв: `app/core/templating.py` импортирует `app.modules.auth.models.User` — `core` зависит
+  от `modules`. Аналогично `app/models/rosreestr.py` импортирует `CASES_SCHEMA` из `app/models/case.py`.
+- `app/main.py` импортирует модули «ради регистрации» (`backup_module`, `case_models`, `rosreestr_models`,
+  `tasks_models`) с `# noqa: F401` — порядок импорта фактически значим (`Base.metadata` наполняется
+  побочным эффектом); ленивая загрузка router'ов или перестановка импортов сломает `create_all` и
+  резервное копирование.
+- `app/core/database.py` импортирует `alembic` внутри функции — осознанный обход цикла
+  (`alembic/env.py` читает настройки портала).
+
+## 8.3. Дублирование кода
+
+Полные тёзки (одно имя в разных файлах):
+
+| Имя | Файлы | Комментарий |
+| --- | --- | --- |
+| `_like_pattern` | `app/repositories/case_repository.py:31`, `app/repositories/rosreestr_repository.py:16` | одна и та же логика экранирования `%`/`_` |
+| `_fio_key` | `app/services/case_service.py:35`, `app/adapters/rosreestr_parser.py:147` | обе нормализуют ФИО, но по-разному (три поля vs одна строка) |
+| `_page_number` | `app/web/routes.py:170`, `app/web/rosreestr_routes.py:50` | разбор номера страницы |
+| `_render_not_found` | `app/web/routes.py:241`, `app/web/rosreestr_routes.py:205` | отдача страницы 404 раздела |
+
+По три реализации с одинаковыми именами (нормальная слоистость, но имена совпадают):
+`list_cases` / `get_case` / `delete_case` — `api/v1/cases.py`, `web/routes.py`, `services/case_service.py`;
+`list_responses` / `get_response` / `delete_response` — `api/v1/rosreestr.py`, `web/rosreestr_routes.py`,
+`services/rosreestr_response_service.py`; `index_page` — в нескольких `routes.py` модулей.
+
+## 8.4. Docstring и типизация (масштаб)
+
+- Определений функций (по `app/`): **692**, с аннотацией возвращаемого типа — **483** (~70 %). Классов: **104**.
+  Строк с `"""` — **1147**, т.е. docstring есть примерно у 550 функций/классов/модулей (стиль проекта —
+  подробные русские docstring, местами длиннее самого кода).
+- Слабее типизированы HTML-роуты (`app/web/routes.py`, `app/modules/*/routes.py`); сервисы, парсеры,
+  репозитории типизированы полно.
+- Комментарии и docstring на русском — это отдельный объём работы при переводе проекта.
+
+## 8.5. Прочие замечания
+
+- `tmp_imap_probe.py` (41 строка) в корне — временный файл, в docstring сам просит удалить.
+- `tests/test_cases.py` в docstring говорит «база в памяти», а `tests/conftest.py` поднимает настоящий
+  PostgreSQL (`<база>_test`) — расхождение документации и факта.
+- Badge-middleware в `app/main.py` открывает собственную сессию (`async_session_maker`) на каждый GET,
+  в том числе для неавторизованных запросов (`/auth/login`) — лишний запрос к БД.
+- `BACKUP_DIR`, `STORAGE_DIR`, `SETTINGS_DIR` — относительные пути: при запуске из другой рабочей папки
+  (Portal.exe, `desktop/launcher.py`) они указывают в другое место.
+- `app.mount("/static", ... directory="app/static")` и `Jinja2Templates(directory="app/templates")` —
+  пути зашиты строкой: приложение не запускается из другого рабочего каталога.
+- `desktop/launcher.py` импортирует `PIL`/`pystray` лениво и не проверяет наличие — ошибка видна только
+  при показе значка в трее.
+- `.env` содержит боевой `SECRET_KEY` и пароль БД: в git исключён, но попадает в архив папки/копии.
+- Документация отстаёт от кода: README (строка 494) описывает схему как «0001_initial … 0006_case_folder»,
+  хотя в `alembic/versions` уже есть `0007_rosreestr_responses`; `tests/test_cases.py` в docstring говорит
+  о «базе в памяти», а тесты идут на реальном PostgreSQL (см. выше).
+
+# 9. ЧАСТИЧНО: ОСТАЛОСЬ СОБРАТЬ
+
+Разделы 1–8 собраны. Ниже — то, что сознательно не раскрыто в этом проходе (правило
+«не читать файлы >300 строк целиком»):
+
+1. `app/modules/settings/routes.py` (1775) — маршруты настроек: назначение известно, полный список
+   endpoint'ов, форм и разделов настроек не собран.
+2. `app/modules/backup/service.py` (377) и `app/modules/backup/sections.py` (729) — формат резервной
+   копии и реестр разделов описаны по docstring, без сигнатур функций.
+3. `app/modules/tasks/service.py` (707) и `app/modules/tasks/routes.py` (1145) — модель `tasks`,
+   статусы, правила доски и метки меню не разобраны.
+4. `app/modules/inheritance_export/service.py` (558), `reader.py` (502), `mdb_memo.py` (92) — внутренний
+   разбор `.mdb` (construct-структуры, каталог MEMO) не разобран.
+5. `app/modules/google_calendar/service.py` (679) — OAuth-поток, создание и синхронизация событий.
+6. `app/modules/templates_db/*`, `app/modules/calculators/*` — «База знаний» и калькуляторы описаны
+   одной строкой в дереве проекта.
+7. `app/web/routes.py` (876) — собраны только декораторы `@router` раздела дел, без сигнатур функций
+   и назначения каждого маршрута.
+8. Шаблоны Jinja2 (`app/templates/**`) и статика (`app/static/js`, `app/static/css`) —
+   вне области этого аудита (только перечень каталогов в разделе 2).
+9. `desktop/portal.spec`, `desktop/portal.iss`, `scripts/*.bat` — сборка и запуск описаны по docstring,
+   не построчно.
+10. `clinerules/01-carcass.md`, `clinerules/02-calculators.md` — упомянуты как источник правил проекта,
+    содержимое не цитировалось.
+11. `app/api/v1/{cases,rosreestr}.py` — JSON-API описано схемой маршрутов, сигнатуры эндпоинтов
+    не выписаны (роуты тонкие, логика в сервисах).
+
+Рекомендуемый следующий проход: `app/modules/tasks/service.py` (правила доски и статусов) →
+`app/modules/backup/{service,sections}.py` (целостность резервных копий) → `app/web/routes.py`
+(HTML-маршруты раздела дел) → `app/modules/settings/routes.py` по разделам.
+
+<!-- END OF REPORT -->

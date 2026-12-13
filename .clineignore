@@ -1,0 +1,39 @@
+# Окружение и кеши Python
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Настольная сборка: артефакты PyInstaller/Inno, модели не нужны
+desktop/dist/
+desktop/build/
+desktop/output/
+desktop/portal.ico
+
+# Данные и секреты на компьютере портала
+backups/
+config/rosreestr/
+config/google_calendar/
+config/inheritance_cases/
+client_secret_*.json
+mail.env
+.env
+
+# Временные файлы и логи запуска
+tmp_*
+*.log
+*.err
+.portal_*.pid
+.pytest_pid
+pytest_junit.xml
+portal.db
+logs/
+
+# Отчёты и архивы (читать только по указанию, фрагментами)
+audit_report.txt
+REPORT.md
+.cline/CHANGELOG_WORK.md
+
+# Крупная историческая память: держать вне автоподстановки
+memory-bank/

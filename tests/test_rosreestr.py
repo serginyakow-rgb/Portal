@@ -7,20 +7,21 @@ JSON-API и HTML-страницы. Почта в тестах не подним�
 """
 import email
 import io
+import re
 import zipfile
 from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.adapters import mail_receiver
+from app.adapters import mail_receiver, rosreestr_fingerprint
 from app.adapters.mail_receiver import MailAttachment, MailFetchResult
-from app.adapters.rosreestr_parser import ParseError, parse_attachment
+from app.adapters.rosreestr_parser import ParseError, parse_attachment, pdf_document
 from app.adapters.rosreestr_rules import (
     DISPLAY_TITLES,
     DOC_TYPE_CADASTRAL,
@@ -38,6 +39,10 @@ from app.services import rosreestr_files, rosreestr_response_service
 
 API = "/api/v1/rosreestr"
 TEST_ARCHIVES = Path("Test")
+# Реальные уведомления без XML (только печатная форма PDF) для проверки имён
+PDF_ARCHIVES = Path("test-zip")
+# Дата создания PDF в этих архивах — свойства ZIP-записи («Создан»)
+PDF_ZIP_DATE = (2026, 12, 11, 9, 33, 50)
 
 # Синтетическая справка о правах: ФИО строкой, объект и доля внутри записи
 SPRAVKA_XML = """<?xml version="1.0" encoding="utf-8"?>
@@ -90,6 +95,48 @@ VYPISKA_XML = """<?xml version="1.0" encoding="utf-8"?>
       </individual></right_holder></right_holders>
     </right_record>
   </right_records>
+</extract_base_params_room>
+"""
+
+
+# Блоки адреса из реальных архивов: ГАР (address_gar) и ФИАС (address_fias)
+GAR_ROOM_ADDRESS = """
+      <address_gar>
+        <street><type>б-р</type><name>Космонавтов</name></street>
+        <house><type>д.</type><name>6</name></house>
+        <apartment><type>кв.</type><name>105</name></apartment>
+      </address_gar>
+"""
+
+FIAS_ROOM_ADDRESS = """
+      <address_fias>
+        <detailed_level>
+          <street><type_street>ул</type_street>
+            <name_street>Мира</name_street></street>
+          <level1><type_level1>д</type_level1>
+            <name_level1>3</name_level1></level1>
+          <apartment><type_apartment>кв</type_apartment>
+            <name_apartment>4</name_apartment></apartment>
+        </detailed_level>
+      </address_fias>
+"""
+
+
+def vypiska_with_address(address: str, readable: str) -> str:
+    """Выписка о правах с заданным блоком адреса и полным адресом текстом."""
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<extract_base_params_room>
+  <details_request/>
+  <room_record>
+    <object><common_data>
+      <type><value>room_record</value></type>
+      <cad_number>02:59:000000:9</cad_number>
+    </common_data></object>
+    <params><type><value>Квартира</value></type></params>
+    <address_room><address><address>{address}
+      <readable_address>{readable}</readable_address>
+    </address></address></address_room>
+  </room_record>
 </extract_base_params_room>
 """
 
@@ -189,7 +236,7 @@ def test_display_titles_are_standard_and_ordered() -> None:
     assert [DISPLAY_TITLES[doc_type] for doc_type in DOCUMENT_TYPES] == [
         "Выписка из ЕГРН об объекте",
         "Выписка из ЕГРН о правах",
-        "Справка о правах отд. лица",
+        "Справка о правах отдельного лица",
         "Справка о стоимости",
         "Справка о содержании документов",
     ]
@@ -223,7 +270,7 @@ def test_display_titles_are_standard_and_ordered() -> None:
             "\u0043правка о правах отд. л._2025-09-11_Миньков Владимир "
             "Александрович.zip",
             DOC_TYPE_PERSON_RIGHTS,
-            "Справка о правах отд. лица Миньков В.А.",
+            "Справка о правах отдельного лица Миньков В.А.",
         ),
         ("scan_001.zip", None, "scan_001.zip"),
     ),
@@ -340,6 +387,65 @@ def test_real_archives_are_recognized() -> None:
     assert len(seen) == 9
 
 
+def test_pdf_document_reads_name_and_creation_date() -> None:
+    """Архив без XML: PDF даёт имя без служебных частей и дату создания."""
+    data = zip_bytes(
+        {
+            "report-1f2c3d4e-5a6b-7c8d-9e0f-a1b2c3d4e5f6-"
+            "Справка о выплате пая.pdf": b"%PDF-1.7",
+            "report-1f2c3d4e-5a6b-7c8d-9e0f-a1b2c3d4e5f6-"
+            "Справка о выплате пая.pdf_2026-12-11_11-32-45.sig": b"sig",
+        },
+        date_time=PDF_ZIP_DATE,
+    )
+    print_form = pdf_document(data)
+    assert print_form is not None
+    # Служебный префикс «report-<uuid>-» не часть имени, подпись «.sig» — не PDF
+    assert print_form.name == "Справка о выплате пая"
+    assert print_form.archive_date == date(2026, 12, 11)
+
+    # Хвост « ЭП» — отметка подписи, в имени документа его нет
+    signed = pdf_document(
+        zip_bytes(
+            {"Свидетельство о праве на наследство 2619 ЭП.pdf": b"%PDF-1.4"},
+            date_time=PDF_ZIP_DATE,
+        )
+    )
+    assert signed is not None
+    assert signed.name == "Свидетельство о праве на наследство 2619"
+
+    # Без PDF, не архив и битый архив — None: имя остаётся прежним
+    assert pdf_document(zip_bytes({"readme.txt": b"x"})) is None
+    assert pdf_document(b"not-a-zip") is None
+    assert pdf_document(b"PK\x03\x04") is None
+
+
+def test_real_pdf_archives_names() -> None:
+    """Реальные уведомления без XML: имя документа, дата и имя скачивания."""
+    if not PDF_ARCHIVES.is_dir():
+        pytest.skip("папки test-zip с архивами нет")
+    cases = {
+        "Уведомление о завершении обработки запроса.zip": "Справка о выплате пая",
+        "Уведомление о завершении обработки обращения.zip": (
+            "Свидетельство о праве на наследство 2619"
+        ),
+    }
+    for file_name, pdf_name in cases.items():
+        path = PDF_ARCHIVES / file_name
+        if not path.is_file():
+            pytest.skip(f"нет архива «{file_name}»")
+        data = path.read_bytes()
+        with pytest.raises(ParseError, match="нет XML"):
+            parse_attachment(file_name, data)
+        print_form = pdf_document(data)
+        assert print_form is not None, file_name
+        assert print_form.name == pdf_name, file_name
+        assert print_form.archive_date == date(2026, 12, 11), file_name
+        assert mail_receiver.short_download_name(data) == (
+            f"Документ_2026-12-11 {pdf_name}.zip"
+        ), file_name
+
+
 
 # ------------------------------------------------------- API и HTML ---
 
@@ -374,7 +480,7 @@ async def test_import_autolinks_by_fio_and_api(
         assert response.case_id == case["id"]
         assert response.link_source == "auto_fio"
         assert response.doc_type == DOC_TYPE_PERSON_RIGHTS
-        assert response.display_name == "Справка о правах отд. лица Иванов И.И."
+        assert response.display_name == "Справка о правах отдельного лица Иванов И.И."
         assert Path(response.stored_path or "").is_file()
         properties = await repository.list_properties_by_response(db, response.id)
         assert len(properties) == 1
@@ -820,6 +926,19 @@ def test_download_file_name_keeps_server_name() -> None:
     assert name == "Выписка_ЕГРН.zip"
 
 
+def test_download_file_name_uses_pdf_form_without_xml() -> None:
+    """Архив без XML: «Документ_<дата> <имя PDF>.zip», дата — создание PDF."""
+    data = zip_bytes(
+        {"Справка о выплате пая.pdf": b"%PDF-1.7"}, date_time=PDF_ZIP_DATE
+    )
+    assert (
+        mail_receiver.short_download_name(data)
+        == "Документ_2026-12-11 Справка о выплате пая.zip"
+    )
+    # PDF нет — имени не придумываем: маршрут скачивания оставит сохранённое
+    assert mail_receiver.short_download_name(zip_bytes({"readme.txt": b"x"})) == ""
+
+
 def test_download_file_name_follows_person_rights_rule() -> None:
     """Имя — по шаблону правил: тип, дата ISO и ФИО (раздел 11)."""
     data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
@@ -832,7 +951,7 @@ def test_download_file_name_follows_person_rights_rule() -> None:
     )
     assert name == f"{DOC_TYPE_PERSON_RIGHTS}_2026-01-15_Иванов Иван Иванович.zip"
     assert display_name(name, DOC_TYPE_PERSON_RIGHTS) == (
-        "Справка о правах отд. лица Иванов И.И."
+        "Справка о правах отдельного лица Иванов И.И."
     )
 
 
@@ -908,6 +1027,332 @@ def test_short_address_matches_user_example() -> None:
         "Респ.Башкортостан, г.о. город Салават, г. Салават, "
         "б-р Космонавтов, д. 6, кв. 105"
     )
+
+
+def test_short_download_name_uses_street_house_and_flat() -> None:
+    """Скачивание: «улица, дом-квартира» вместо полного адреса с регионом."""
+    xml = vypiska_with_address(
+        FIAS_ROOM_ADDRESS,
+        "Российская Федерация, Республика Башкортостан, г.о. город Салават, "
+        "г. Салават, ул. Мира, д. 3, кв. 4",
+    )
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    name = mail_receiver.short_download_name(
+        data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+    )
+    assert name == "Выписка рег. прав._2026-01-15_Квартира_ул. Мира, 3-4.zip"
+    # Имя по шаблону раздела 11 не меняется: короткое — только у скачивания
+    assert mail_receiver.rename_by_rules(data).endswith(
+        "_Квартира_Респ.Башкортостан, г.о. город Салават, г. Салават, "
+        "ул. Мира, д. 3, кв. 4.zip"
+    )
+
+
+def test_short_download_name_keeps_house_without_flat() -> None:
+    """Дом без квартиры пишется единообразно — «улица, дом» без «д.»."""
+    xml = vypiska_with_address(
+        """
+      <address_gar>
+        <street><type>ул.</type><name>Бурангулова</name></street>
+        <house><type>д.</type><name>29</name></house>
+      </address_gar>
+""",
+        "Республика Башкортостан, г.Мелеуз, ул.Бурангулова, д.29",
+    )
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    name = mail_receiver.short_download_name(
+        data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+    )
+    assert name == (
+        "Выписка рег. прав._2026-01-15_Квартира_ул.Бурангулова, 29.zip"
+    )
+
+
+def test_short_download_name_keeps_land_tail() -> None:
+    """Участок без дома: после улицы остаётся «з/у 34» (в имени «з-у»)."""
+    xml = vypiska_with_address(
+        """
+      <address_gar>
+        <street><type>ул.</type><name>Урожайная</name></street>
+        <land><type>з/у</type><name>34</name></land>
+      </address_gar>
+""",
+        "Российская Федерация, Республика Башкортостан, г. Салават, "
+        "ул. Урожайная, з/у 34",
+    )
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    name = mail_receiver.short_download_name(
+        data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+    )
+    assert name == (
+        "Выписка рег. прав._2026-01-15_Квартира_ул. Урожайная, з-у 34.zip"
+    )
+
+
+def test_short_download_name_keeps_apartment_list() -> None:
+    """Список квартир в дефисный формат не укладывается — адрес как в XML."""
+    xml = vypiska_with_address(
+        """
+      <address_fias>
+        <detailed_level>
+          <street><type_street>ул</type_street>
+            <name_street>Калинина</name_street></street>
+          <level1><type_level1>д</type_level1>
+            <name_level1>39</name_level1></level1>
+          <apartment><type_apartment>кв</type_apartment>
+            <name_apartment>1, 2, 3, 4, 5, 6</name_apartment></apartment>
+        </detailed_level>
+      </address_fias>
+""",
+        "Республика Башкортостан, г. Салават, ул. Калинина, д. 39, "
+        "кв. 1, 2, 3, 4, 5, 6",
+    )
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    name = mail_receiver.short_download_name(
+        data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+    )
+    assert name == (
+        "Выписка рег. прав._2026-01-15_Квартира_"
+        "ул. Калинина, д. 39, кв. 1, 2, 3, 4, 5, 6.zip"
+    )
+
+
+def test_short_download_name_skips_territory_without_street() -> None:
+    """Садовое товарищество без улицы: имя файла остаётся прежним."""
+    xml = vypiska_with_address(
+        """
+      <address_gar>
+        <territory><type>снт</type>
+          <name>Садоводческое товарищество N4</name></territory>
+        <land><type>з/у</type><name>282</name></land>
+      </address_gar>
+""",
+        "Республика Башкортостан, г. Салават, "
+        "снт Садоводческое товарищество N4, з/у 282",
+    )
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    assert (
+        mail_receiver.short_download_name(
+            data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+        )
+        == ""
+    )
+
+
+def test_short_download_name_keeps_person_rights_fio() -> None:
+    """Справка о правах отдельного лица называется по ФИО, как при импорте."""
+    street = (
+        "<address_fias><detailed_level>"
+        "<street><type_street>ул</type_street>"
+        "<name_street>Ленина</name_street></street>"
+        "<level1><type_level1>д</type_level1>"
+        "<name_level1>1</name_level1></level1>"
+        "<apartment><type_apartment>кв</type_apartment>"
+        "<name_apartment>2</name_apartment></apartment>"
+        "</detailed_level></address_fias>"
+    )
+    xml = SPRAVKA_XML.replace("<readable_address>", f"{street}<readable_address>")
+    parsed = parse_attachment("report.xml", xml.encode("utf-8"))
+    assert parsed.properties[0].address_short == "ул. Ленина, 1-2"
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    assert (
+        mail_receiver.short_download_name(
+            data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+        )
+        == ""
+    )
+
+
+def test_parse_address_short_does_not_replace_address() -> None:
+    """Короткий адрес дополняет полный: полный остаётся для экрана и поиска."""
+    readable = (
+        "Российская Федерация, Республика Башкортостан, г.о. город Салават, "
+        "г. Салават, б-р Космонавтов, д. 6, кв. 105"
+    )
+    xml = vypiska_with_address(GAR_ROOM_ADDRESS, readable)
+    first = parse_attachment("report.xml", xml.encode("utf-8")).properties[0]
+    assert first.address == readable
+    assert first.address_short == "б-р Космонавтов, 6-105"
+
+
+async def test_download_gets_short_name_while_stored_name_is_kept(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Имя скачивания — в заголовке ответа и в поле «Имя файла» карточки."""
+    xml = vypiska_with_address(
+        FIAS_ROOM_ADDRESS,
+        "Российская Федерация, Республика Башкортостан, г.о. город Салават, "
+        "г. Салават, ул. Мира, д. 3, кв. 4",
+    )
+    data = zip_bytes(
+        {
+            "report-1234-Vedomstvo-2026-01-15-398296-02-01[0].xml": (
+                xml.encode("utf-8")
+            )
+        }
+    )
+    full_name = (
+        "Выписка рег. прав._2026-01-15_Квартира_Респ.Башкортостан, "
+        "г.о. город Салават, г. Салават, ул. Мира, д. 3, кв. 4.zip"
+    )
+    async with session_maker() as db:
+        response, _ = await rosreestr_response_service.import_attachment(
+            db, attachment(full_name, data, message_id="short-name-1")
+        )
+        response_id = response.id
+        shown = response.display_name
+        assert response.file_name == full_name
+
+    short = "Выписка рег. прав._2026-01-15_Квартира_ул. Мира, 3-4.zip"
+    for url in (
+        f"{API}/{response_id}/download",
+        f"/rosreestr/{response_id}/download",
+    ):
+        download = await client.get(url)
+        assert download.status_code == 200
+        assert download.content[:2] == b"PK"
+        disposition = download.headers["content-disposition"]
+        assert unquote(disposition.split("utf-8''")[-1]) == short
+
+    detail = await client.get(f"/rosreestr/{response_id}")
+    # Заголовок карточки — «человеческое» display_name, поле «Имя файла» —
+    # то же имя, под которым архив скачивается и ложится в папку дела
+    assert shown in detail.text
+    assert f'value="{short}"' in detail.text
+    assert f'value="{full_name}"' not in detail.text
+    async with session_maker() as db:
+        stored = await repository.get_response(db, response_id)
+        assert stored is not None
+        assert stored.file_name == full_name
+
+
+async def test_detail_file_name_falls_back_without_short_address(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Справка о правах отдельного лица: короткого имени нет — в карточке file_name."""
+    async with session_maker() as db:
+        response, _ = await import_xml(
+            db, SPRAVKA_XML, message_id="short-name-person-rights"
+        )
+        response_id = response.id
+        stored_name = response.file_name
+        assert stored_name.startswith("Справка о правах отд. л._")
+
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert f'value="{stored_name}"' in detail.text
+    download = await client.get(f"/rosreestr/{response_id}/download")
+    assert unquote(
+        download.headers["content-disposition"].split("utf-8''")[-1]
+    ) == stored_name
+
+
+async def test_detail_file_name_falls_back_without_archive(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Файл удалён с диска: карточка открывается и показывает file_name."""
+    xml = vypiska_with_address(
+        FIAS_ROOM_ADDRESS,
+        "Российская Федерация, Республика Башкортостан, г.о. город Салават, "
+        "г. Салават, ул. Мира, д. 3, кв. 4",
+    )
+    full_name = (
+        "Выписка рег. прав._2026-01-15_Квартира_Респ.Башкортостан, "
+        "г.о. город Салават, г. Салават, ул. Мира, д. 3, кв. 4.zip"
+    )
+    async with session_maker() as db:
+        response, _ = await import_xml(
+            db, xml, file_name=full_name, message_id="short-name-lost-file"
+        )
+        response_id = response.id
+        stored_path = Path(response.stored_path or "")
+        assert stored_path.is_file()
+    stored_path.unlink()
+
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert f'value="{full_name}"' in detail.text
+
+
+async def test_detail_file_name_falls_back_without_stored_path(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """``stored_path`` пуст: карточка открывается и показывает file_name."""
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML, message_id="no-stored-path")
+        response_id = response.id
+        stored_name = response.file_name
+        response.stored_path = None
+        await db.commit()
+
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert f'value="{stored_name}"' in detail.text
+
+
+async def test_link_copies_short_name_to_case_folder(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    """Копия в папке дела называется так же, как скачивание и поле карточки."""
+    case = await create_case(client)
+    folder = tmp_path / "НД 2026-12 Иванов И.И"
+    folder.mkdir()
+    xml = vypiska_with_address(
+        FIAS_ROOM_ADDRESS,
+        "Российская Федерация, Республика Башкортостан, г.о. город Салават, "
+        "г. Салават, ул. Мира, д. 3, кв. 4",
+    )
+    full_name = (
+        "Выписка рег. прав._2026-01-15_Квартира_Респ.Башкортостан, "
+        "г.о. город Салават, г. Салават, ул. Мира, д. 3, кв. 4.zip"
+    )
+    short = "Выписка рег. прав._2026-01-15_Квартира_ул. Мира, 3-4.zip"
+    data = zip_bytes(
+        {
+            "report-1234-Vedomstvo-2026-01-15-398296-02-01[0].xml": (
+                xml.encode("utf-8")
+            )
+        }
+    )
+    async with session_maker() as db:
+        row = await db.get(Case, case["id"])
+        assert row is not None
+        row.case_folder = str(folder)
+        await db.commit()
+        response, _ = await rosreestr_response_service.import_attachment(
+            db, attachment(full_name, data, message_id="short-name-copy")
+        )
+        response_id = response.id
+        source = Path(response.stored_path or "")
+        assert source.is_file()
+
+    reply = await client.post(
+        f"/rosreestr/{response_id}/link", data={"case_id": case["id"]}
+    )
+    assert reply.status_code == 303
+    query = parse_qs(urlparse(reply.headers["location"]).query)
+    assert "file_error" not in query
+    copied = Path(query["file_copied"][0])
+    assert copied == folder / short
+    assert copied.read_bytes() == source.read_bytes()
+
+    # Повторная привязка находит ту же копию по содержимому, дубля нет
+    again = await client.post(
+        f"/rosreestr/{response_id}/link", data={"case_id": case["id"]}
+    )
+    assert again.status_code == 303
+    assert [item.name for item in folder.iterdir()] == [short]
 
 
 def test_download_link_names_file_by_content(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1073,7 +1518,7 @@ def test_fetch_retries_whole_letter_after_partial_link_failure(
         "_download_link",
         lambda url, subject, body, received_at=None: (
             "A.zip" if url.endswith("token=a") else "B.zip",
-            b"PK\x03\x04",
+            b"PK\x03\x04a" if url.endswith("token=a") else b"PK\x03\x04b",
         ),
     )
     second = mail_receiver.fetch_attachments()
@@ -1183,6 +1628,131 @@ def test_fetch_remembers_links_only_after_complete_processing(
     retried = mail_receiver.fetch_attachments()
     assert retried.used_links == (first_url, second_url)
     assert FakeImap.stored == [b"40"]
+
+
+def test_fetch_skips_letter_with_duplicate_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Тот же PDF по новой ссылке: второе письмо пропускается и читается.
+
+    Росреестр выдаёт на один ответ одноразовый ``token``, поэтому ссылки
+    у писем разные, а документ внутри архива — тот же.
+    """
+    data = zip_bytes({"report.pdf": b"%PDF-1.5\n" + b"pdf-body" * 4})
+    markup = (
+        '<a href="https://lk.rosreestr.ru/filestorage/download'
+        '?token={}">скачать</a>'
+    )
+    FakeImap.letters = {
+        b"50": html_letter(markup.format("first"), "<m50@x>"),
+        b"51": html_letter(markup.format("second"), "<m51@x>"),
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: ("Выписка.zip", data),
+    )
+    result = mail_receiver.fetch_attachments()
+    assert result.errors == ()
+    assert len(result.attachments) == 1
+    assert result.duplicates == 1
+    assert len(result.used_files) == 1
+    assert result.used_files[0]["documents"][0]["kind"] == "pdf"
+    assert sorted(FakeImap.stored) == [b"50", b"51"]
+
+
+def test_fetch_skips_duplicate_file_inside_one_letter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Две ссылки письма на один документ: импортируется только один файл."""
+    data = zip_bytes({"report.pdf": b"%PDF-1.5\n" + b"pdf-body" * 4})
+    FakeImap.letters = {
+        b"55": html_letter(
+            '<a href="https://lk.rosreestr.ru/filestorage/download'
+            '?token=a">A</a>'
+            '<a href="https://lk.rosreestr.ru/filestorage/download'
+            '?token=b">B</a>',
+            "<m55@x>",
+        )
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: ("Выписка.zip", data),
+    )
+    result = mail_receiver.fetch_attachments()
+    assert len(result.attachments) == 1
+    assert result.duplicates == 1
+    assert len(result.used_files) == 1
+    assert FakeImap.stored == [b"55"]
+
+
+def test_fetch_skips_letter_known_by_file_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """История файлов: письмо с уже скачанным документом не импортируется."""
+    data = zip_bytes({"report.pdf": b"%PDF-1.5\n" + b"pdf-body" * 4})
+    record = rosreestr_fingerprint.make_record(
+        rosreestr_fingerprint.describe_archive(data, "Выписка.zip"),
+        file_name="Выписка.zip",
+    )
+    url = "https://lk.rosreestr.ru/filestorage/download?token=new"
+    FakeImap.letters = {
+        b"60": html_letter(f'<a href="{url}">скачать</a>', "<m60@x>")
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: ("Выписка.zip", data),
+    )
+    result = mail_receiver.fetch_attachments(recent_files=(record,))
+    assert result.attachments == ()
+    assert result.used_files == ()
+    assert result.duplicates == 1
+    assert FakeImap.stored == [b"60"]
+
+
+def test_fetch_remembers_files_only_after_complete_processing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Файл письма с ошибкой другой ссылки в историю не попадает."""
+    data = zip_bytes({"report.pdf": b"%PDF-1.5\n" + b"pdf-body" * 4})
+    first_url = "https://lk.rosreestr.ru/filestorage/download?token=a"
+    second_url = "https://lk.rosreestr.ru/filestorage/download?token=b"
+    FakeImap.letters = {
+        b"70": html_letter(
+            f'<a href="{first_url}">A</a>'
+            f'<a href="{second_url}">B</a>',
+            "<m70@x>",
+        )
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+
+    def flaky(
+        url: str, subject: str, body: str, received_at: object = None
+    ) -> tuple[str, bytes]:
+        if url == second_url:
+            raise mail_receiver.DownloadError("сервер ответил HTTP 403")
+        return "Выписка.zip", data
+
+    monkeypatch.setattr(mail_receiver, "_download_link", flaky)
+    failed = mail_receiver.fetch_attachments()
+    assert failed.attachments == ()
+    assert failed.used_files == ()
+    assert failed.duplicates == 0
+    assert FakeImap.stored == []
+
 
 
 @pytest.mark.parametrize(
@@ -1531,7 +2101,7 @@ async def test_sync_imports_and_skips_duplicates(
     monkeypatch.setattr(
         mail_receiver,
         "fetch_attachments",
-        lambda mailbox=None, recent_links=(): MailFetchResult(
+        lambda mailbox=None, recent_links=(), recent_files=(): MailFetchResult(
             attachments=(item,), scanned=1
         ),
     )
@@ -1560,6 +2130,32 @@ async def test_import_broken_file_keeps_error(
         assert response.error
         assert response.stored_path
         assert Path(response.stored_path).is_file()
+
+
+async def test_import_pdf_only_archive_names_by_print_form(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """Архив без XML: имя — по печатной форме, «Получено» — дата создания PDF."""
+    data = zip_bytes(
+        {"Справка о выплате пая.pdf": b"%PDF-1.7"}, date_time=PDF_ZIP_DATE
+    )
+    async with session_maker() as db:
+        response, created = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Уведомление о завершении обработки запроса.zip",
+                data,
+                message_id="pdf-only-1",
+            ),
+        )
+        assert created is True
+        assert response.doc_type is None
+        # Причина отказа от разбора остаётся в карточке (в списке её не видно)
+        assert response.error
+        assert response.display_name == (
+            "Уведомление о получении ответа: Справка о выплате пая"
+        )
+        assert response.received_at == datetime(2026, 12, 11, tzinfo=timezone.utc)
 
 
 async def test_unlink_keeps_other_properties(
@@ -1605,7 +2201,7 @@ async def test_html_list_detail_and_case_tab(
     page = await client.get("/rosreestr/")
     assert page.status_code == 200
     assert "Ответы из Росреестра" in page.text
-    assert "Справка о правах отд. лица Иванов И.И." in page.text
+    assert "Справка о правах отдельного лица Иванов И.И." in page.text
     # Пункт меню ведёт в раздел (base.html)
     assert 'action="/rosreestr/"' in page.text
     assert "Связано" not in page.text or "12/2026" in page.text
@@ -1615,7 +2211,7 @@ async def test_html_list_detail_and_case_tab(
     titles = [
         "Выписка из ЕГРН об объекте",
         "Выписка из ЕГРН о правах",
-        "Справка о правах отд. лица",
+        "Справка о правах отдельного лица",
         "Справка о стоимости",
         "Справка о содержании документов",
     ]
@@ -1633,13 +2229,144 @@ async def test_html_list_detail_and_case_tab(
     assert "02:59:000000:1" in detail.text
     assert "Отвязать" in detail.text
     # В карточке тип показан стандартным названием, а не внутренним ключом
-    assert 'value="Справка о правах отд. лица"' in detail.text
+    assert 'value="Справка о правах отдельного лица"' in detail.text
 
     case_tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
     assert case_tab.status_code == 200
-    assert "Справка о правах отд. лица Иванов И.И." in case_tab.text
+    assert "Справка о правах отдельного лица Иванов И.И." in case_tab.text
+    # Колонка «Тип» — та же подпись, что в списке и карточке ответа;
+    # внутреннего ключа «Справка о правах отд. л.» на экране нет
+    assert "Справка о правах отд. л." not in case_tab.text
     assert "Объекты недвижимости" in case_tab.text
     assert 'aria-current="page"' in case_tab.text
+
+
+async def test_html_detail_pdf_preview_button(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """В строке «Тип документа» — кнопка просмотра PDF из сохранённого архива.
+
+    Кнопка открывает общий маршрут /files/archive-pdf в новой вкладке и
+    отдаёт PDF из ZIP; у архива без PDF её нет — ссылка вела бы в 404.
+    """
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
+        }
+    )
+    async with session_maker() as db:
+        with_pdf, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip", data
+            ),
+        )
+        xml_only, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
+        with_pdf_id, without_pdf_id = with_pdf.id, xml_only.id
+
+    page = await client.get(f"/rosreestr/{with_pdf_id}")
+    assert page.status_code == 200
+    assert "Тип документа" in page.text
+    assert 'title="Просмотр документа (PDF файл из ответа)"' in page.text
+    assert 'target="_blank"' in page.text
+    # Кнопка стоит в колонке подписи перед надписью «Тип документа»:
+    # поле собрано из .case-field, поэтому ввод начинается на той же
+    # вертикали, что у «Кадастрового номера», «Адреса объекта» и «Имени файла»
+    label_at = page.text.index("Тип документа")
+    row_at = page.text.rindex('class="case-row"', 0, label_at)
+    doc_row = page.text[row_at:page.text.index('class="case-row"', label_at)]
+    assert 'class="case-field__label case-field__label--action"' in doc_row
+    assert "case-field case-field--grow" in doc_row
+    assert "case-card__actions" not in doc_row
+    assert (
+        doc_row.index('class="btn btn--ghost btn--icon"')
+        < doc_row.index('title="Просмотр документа (PDF файл из ответа)"')
+        < doc_row.index("Тип документа")
+    )
+    token = page.text.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
+
+    opened = await client.get(f"/files/archive-pdf?token={token}")
+    assert opened.status_code == 200
+    assert opened.headers["content-type"] == "application/pdf"
+    assert opened.content == pdf
+
+    empty = await client.get(f"/rosreestr/{without_pdf_id}")
+    assert empty.status_code == 200
+    assert "Просмотр документа (PDF файл из ответа)" not in empty.text
+
+
+async def test_html_list_pdf_preview_column(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """В списке первый столбец — кнопка просмотра PDF из архива, без заголовка.
+
+    Столбец стоит перед «Получено» и подписи не выводит (пустая ячейка th
+    с aria-label); кнопка-глаз открывает тот же общий маршрут
+    /files/archive-pdf в новой вкладке и отдаёт PDF из ZIP. У ответа без PDF
+    в архиве на месте кнопки тире — ссылки в 404 нет.
+    """
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
+        }
+    )
+    async with session_maker() as db:
+        with_pdf, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip", data
+            ),
+        )
+        await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
+
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    head = page.text.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    ths = re.findall(r"<th([^>]*)>(.*?)</th>", head, re.S)
+    # Видимого текста у первого столбца нет — только aria-label для чтения
+    # с экрана; «Просмотр» заголовком не выводится
+    assert ths[0][0].strip() == 'aria-label="Просмотр"'
+    assert ths[0][1].strip() == ""
+    assert [text.strip() for _, text in ths] == [
+        "",
+        "Получено",
+        "Документ",
+        "Объект",
+        "Дело",
+    ]
+
+    # Строки таблицы: кнопка — в первом столбце, перед «Получено»
+    rows = re.findall(r"<tr>(.*?)</tr>", page.text, re.S)
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
+    cells = [row for row in cells if row]
+    assert [len(row) for row in cells] == [5, 5]
+    with_button = [row for row in cells if "/files/archive-pdf?token=" in row[0]]
+    assert len(with_button) == 1
+    # За кнопкой идут дата, документ и кадастровый номер
+    assert re.search(r"\d\d\.\d\d\.\d{4}", with_button[0][1])
+    assert "/rosreestr/" in with_button[0][2]
+    assert "02:59:000000:1" in with_button[0][3]
+    # У ответа с архивом без PDF на месте кнопки тире
+    without_button = [row for row in cells if "/files/archive-pdf?token=" not in row[0]]
+    assert len(without_button) == 1
+    assert without_button[0][0].strip() == "—"
+
+    assert 'title="Просмотр документа (PDF файл из ответа)"' in page.text
+    assert 'target="_blank"' in page.text
+    token = page.text.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
+
+    opened = await client.get(f"/files/archive-pdf?token={token}")
+    assert opened.status_code == 200
+    assert opened.headers["content-type"] == "application/pdf"
+    assert opened.content == pdf
 
 
 async def test_html_link_form_by_number(
@@ -1676,6 +2403,10 @@ async def test_html_link_form_by_number(
         assert linked.case_id == case["id"]
     page = await client.get(reply.headers["location"])
     assert "не скопирован в папку дела" in page.text
+    # «№ дела» в карточке ответа шире на 40% (152 → 213px) — только здесь,
+    # в карточке и форме наследственного дела поле прежнее
+    assert "case-field case-field--num case-field--num-40" in page.text
+    assert 'case-field case-field--num">' not in page.text
 
     missing = await client.post(
         f"/rosreestr/{response_id}/link", data={"case_number": "нет-такого"}
@@ -1798,7 +2529,7 @@ async def test_html_sync_and_upload_forms(
     monkeypatch.setattr(
         mail_receiver,
         "fetch_attachments",
-        lambda mailbox=None, recent_links=(): MailFetchResult(
+        lambda mailbox=None, recent_links=(), recent_files=(): MailFetchResult(
             attachments=(item,), scanned=1
         ),
     )
@@ -1864,6 +2595,45 @@ async def test_upload_received_at_is_document_date(
     assert page.status_code == 200
     # В списке поле «Получено» — только дата, без времени
     assert "11.09.2025" in page.text
+
+
+async def test_upload_pdf_only_archive_shows_notice_without_error(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Список: имя по печатной форме, дата PDF и без метки «Ошибка разбора»."""
+    data = zip_bytes(
+        {"Справка о выплате пая.pdf": b"%PDF-1.7"}, date_time=PDF_ZIP_DATE
+    )
+    uploaded = await client.post(
+        "/rosreestr/upload",
+        files=[("files", ("result.zip", data, "application/zip"))],
+    )
+    assert uploaded.status_code == 303
+    assert "added=1" in uploaded.headers["location"]
+
+    item = (await client.get(API)).json()["items"][0]
+    display = "Уведомление о получении ответа: Справка о выплате пая"
+    short = "Документ_2026-12-11 Справка о выплате пая.zip"
+    assert item["display_name"] == display
+    assert item["received_at"].startswith("2026-12-11T00:00:00")
+
+    page = await client.get("/rosreestr/")
+    assert display in page.text
+    assert "11.12.2026" in page.text
+    assert "Ошибка разбора" not in page.text
+
+    detail = await client.get(f"/rosreestr/{item['id']}")
+    assert display in detail.text
+    # Причина отказа от разбора остаётся в карточке
+    assert "Документ не разобран" in detail.text
+    assert f'value="{short}"' in detail.text
+
+    download = await client.get(f"/rosreestr/{item['id']}/download")
+    assert download.status_code == 200
+    disposition = download.headers["content-disposition"]
+    assert unquote(disposition.split("utf-8''")[-1]) == short
 
 
 async def test_html_upload_skips_duplicates(

@@ -187,7 +187,13 @@ async def delete_response(
 async def download_response(
     response_id: int, db: DbSession, user: CurrentUser
 ) -> FileResponse:
-    """Отдаёт сохранённый ZIP/XML; если файла нет — 404."""
+    """Отдаёт сохранённый ZIP/XML под коротким именем; если файла нет — 404.
+
+    Имя — то же, что в карточке (поле «Имя файла») и в папке наследственного
+    дела: ``<тип>_<дата>_<объект>_<улица>, <дом>-<квартира>.zip``. Заголовок
+    карточки и список остаются на ``display_name``, ``file_name`` в базе —
+    имя, сохранённое при импорте.
+    """
     response = await rosreestr_response_service.get_response(db, response_id)
     path = rosreestr_response_service.file_path(response)
     if path is None:
@@ -197,4 +203,5 @@ async def download_response(
         if path.suffix.lower() == ".zip"
         else "application/xml"
     )
-    return FileResponse(path, media_type=media_type, filename=response.file_name)
+    filename = await rosreestr_response_service.shown_file_name(response)
+    return FileResponse(path, media_type=media_type, filename=filename)

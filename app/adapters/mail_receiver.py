@@ -14,7 +14,9 @@ download?token=…`` в HTML-письме. Вложения забираются
 скачать ссылку не удалось, письмо остаётся непрочитанным и будет повторено
 при следующей проверке. Дополнительная защита — уникальный ``message_id``
 в таблице ответов: одно письмо не импортируется дважды, даже если отметка
-не сохранилась.
+не сохранилась. Повтор узнаётся и по содержимому: отпечатки скачанных файлов
+(``rosreestr_fingerprint``) приходят из истории — Росреестр выдаёт на один
+ответ новую ссылку, поэтому сравнение только по адресу дубль не ловит.
 
 Сервер Росреестра отдаёт файл только браузерному клиенту: Python-клиенты
 (OpenSSL) получают ``tlsv1 alert decode error``, а ``curl`` без браузерного
@@ -47,7 +49,7 @@ import shutil
 import ssl
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.header import decode_header
@@ -57,7 +59,20 @@ from html import unescape
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app.adapters.rosreestr_parser import ParseError, parse_attachment
+from app.adapters.rosreestr_fingerprint import (
+    ArchiveFingerprint,
+    describe_archive,
+    history_hashes,
+    is_duplicate,
+    make_record,
+)
+from app.adapters.rosreestr_parser import (
+    PDF_FILE_PREFIX,
+    ParseError,
+    ParsedDocument,
+    parse_attachment,
+    pdf_document,
+)
 from app.adapters.rosreestr_rules import DOC_TYPE_PERSON_RIGHTS
 from app.core.config import get_settings
 
@@ -161,7 +176,12 @@ class MailFetchResult:
     # Ссылки, скачанные по полностью обработанным письмам: сервис сохраняет
     # их в истории, чтобы следующие письма с той же ссылкой не качали файл
     used_links: tuple[str, ...] = ()
-    # Письма-дубли, пропущенные из-за уже использованной ссылки
+    # Записи о скачанных файлах для истории (последние десять): сервис
+    # сохраняет их, чтобы письмо с тем же документом по другой ссылке не
+    # импортировало его повторно
+    used_files: tuple[dict[str, object], ...] = ()
+    # Письма-дубли и файлы, пропущенные из-за уже использованной ссылки или
+    # уже скачанного документа
     duplicates: int = 0
 
 
@@ -322,13 +342,20 @@ def _short_address(value: str) -> str:
     return text.strip(" ,;")
 
 
+def _issued_on(parsed: ParsedDocument, received_at: datetime | None) -> str:
+    """Дата в имени файла: дата выдачи из имени XML, иначе дата получения."""
+    if parsed.document_date is not None:
+        return parsed.document_date.isoformat()
+    return (received_at or datetime.now(timezone.utc)).date().isoformat()
+
+
 def _template_file_name(data: bytes, received_at: datetime | None) -> str:
     """Имя по шаблону правил: ``<тип>_<дата ISO>_<объект>`` без расширения.
 
     Тип документа определяется по XML внутри ZIP (раздел 11
     ``rosreestr_rules.md``), поэтому имя не зависит от темы письма. В хвосте —
-    тип и адрес первого объекта, а для справки о правах отд. лица — ФИО, как
-    в примерах правил. Пустая строка — содержимое не разобрать или нет
+    тип и адрес первого объекта, а для справки о правах отдельного лица — ФИО,
+    как в примерах правил. Пустая строка — содержимое не разобрать или нет
     объекта для имени: тогда используется прежний запасной вариант.
     """
     try:
@@ -337,11 +364,7 @@ def _template_file_name(data: bytes, received_at: datetime | None) -> str:
         return ""
     if parsed.doc_type is None:
         return ""
-    issued_on = (
-        parsed.document_date.isoformat()
-        if parsed.document_date is not None
-        else (received_at or datetime.now(timezone.utc)).date().isoformat()
-    )
+    issued_on = _issued_on(parsed, received_at)
     if parsed.doc_type == DOC_TYPE_PERSON_RIGHTS:
         tail = (parsed.person_fio or "").strip()
     elif parsed.properties:
@@ -356,6 +379,70 @@ def _template_file_name(data: bytes, received_at: datetime | None) -> str:
     if not tail:
         return ""
     return f"{parsed.doc_type}_{issued_on}_{tail}"
+
+
+def short_download_name(data: bytes, received_at: datetime | None = None) -> str:
+    """Короткое имя файла при скачивании: ``<тип>_<дата>_<объект>_<адрес>.zip``.
+
+    Экранные имена не меняются: короткое имя строится в момент скачивания,
+    поэтому уже сохранённые ответы получают его без переименования в БД.
+    Адрес — улица, дом и квартира из структурированного адреса XML
+    («ул. Ленина, 30-20»); без квартиры — «улица, дом». Список квартир
+    («кв. 1, 2, 3…») в дефисный формат не укладывается — остаётся как в XML.
+
+    Пустая строка — имя менять не нужно: справка о правах отдельного лица
+    (в имени ФИО, как при импорте), тип не определён или в XML нет улицы (садовые
+    товарищества, адрес по ориентиру). Тогда маршрут скачивания отдаёт имя,
+    сохранённое при импорте. Архив без XML (только печатная форма PDF)
+    называется по печатной форме: ``Документ_<дата> <имя PDF>.zip``.
+    """
+    try:
+        parsed = parse_attachment("response", data)
+    except ParseError:
+        return _pdf_download_name(data)
+    if parsed.doc_type is None or parsed.doc_type == DOC_TYPE_PERSON_RIGHTS:
+        return ""
+    if not parsed.properties:
+        return ""
+    first = parsed.properties[0]
+    if not first.object_type or not first.address_short:
+        return ""
+    candidate = (
+        f"{parsed.doc_type}_{_issued_on(parsed, received_at)}_"
+        f"{first.object_type}_{first.address_short}"
+    )
+    return _finalize_name(candidate, data)
+
+
+def _pdf_download_name(data: bytes) -> str:
+    """Имя архива без XML: ``Документ_<дата> <имя PDF>.zip``.
+
+    Дата — создание записи PDF в архиве (свойства «Создан»). Нет PDF или
+    даты — пустая строка: маршрут скачивания оставит сохранённое имя.
+    """
+    print_form = pdf_document(data)
+    if print_form is None or print_form.archive_date is None:
+        return ""
+    candidate = (
+        f"{PDF_FILE_PREFIX}_{print_form.archive_date.isoformat()} "
+        f"{print_form.name}"
+    )
+    return _finalize_name(candidate, data)
+
+
+def _finalize_name(candidate: str, data: bytes) -> str:
+    """Имя файла по правилам: запрещённые символы, расширение и лимит длины."""
+    suffix = ".zip" if data[:2] == b"PK" else ".xml"
+    # Запрещённые символы (в т.ч. «/» в номере КУВД) заменяются заранее,
+    # а имя с точками не должно потерять часть после «.»
+    name = Path(_sanitize_name(candidate)).name
+    if name.lower().endswith(ALLOWED_SUFFIXES):
+        stem, extension = name[: name.rfind(".")], name[name.rfind(".") :]
+    else:
+        stem, extension = name, suffix
+    # Обрезка не должна съедать расширение: оно дописывается после неё
+    stem = _sanitize_name(stem)[: MAX_FILE_NAME_LEN - len(extension)]
+    return f"{stem}{extension}" if stem else f"response{suffix}"
 
 
 def _download_file_name(
@@ -381,17 +468,7 @@ def _download_file_name(
             match = KUV_RE.search(body or "")
             if match and match.group(0).lower() not in candidate.lower():
                 candidate = f"{candidate} № {match.group(0)}"
-    suffix = ".zip" if data[:2] == b"PK" else ".xml"
-    # Запрещённые символы (в т.ч. «/» в номере КУВД) заменяются заранее,
-    # а имя с точками не должно потерять часть после «.»
-    name = Path(_sanitize_name(candidate)).name
-    if name.lower().endswith(ALLOWED_SUFFIXES):
-        stem, extension = name[: name.rfind(".")], name[name.rfind(".") :]
-    else:
-        stem, extension = name, suffix
-    # Обрезка не должна съедать расширение: оно дописывается после неё
-    stem = _sanitize_name(stem)[: MAX_FILE_NAME_LEN - len(extension)]
-    return f"{stem}{extension}" if stem else f"response{suffix}"
+    return _finalize_name(candidate, data)
 
 
 def rename_by_rules(data: bytes, received_at: datetime | None = None) -> str:
@@ -717,6 +794,7 @@ def check_mailbox(mailbox: Mailbox) -> MailFolderStatus:
 def fetch_attachments(
     mailbox: Mailbox | None = None,
     recent_links: Iterable[str] = (),
+    recent_files: Iterable[Mapping[str, object]] = (),
 ) -> MailFetchResult:
     """Читает непрочитанные письма: вложения и документы по ссылкам.
 
@@ -734,6 +812,13 @@ def fetch_attachments(
     и не импортируется: документ по этой ссылке уже в разделе, а повторное
     скачивание дало бы дубль. Ссылки письма, обработанного полностью,
     возвращаются в ``used_links`` — сервис сохраняет их в истории.
+    ``recent_files`` — история скачанных файлов (отпечатки содержимого). Файл,
+    в котором совпал хотя бы один документ с историей, не импортируется:
+    Росреестр выдаёт на один ответ новую ссылку, поэтому сравнение по ссылке
+    дубль не ловит. Письмо, целиком состоящее из таких файлов, только
+    помечается прочитанным; если в нём есть и новые файлы, импортируются
+    только они. Отпечатки импортированных файлов возвращаются в ``used_files``
+    — сервис сохраняет их в истории.
     ``MailError`` — почта не настроена или сервер недоступен. Ошибки
     отдельных вложений и ссылок возвращаются в ``errors`` и не отменяют
     импорт остальных. Письмо импортируется целиком и помечается прочитанным,
@@ -748,7 +833,9 @@ def fetch_attachments(
     errors: list[str] = []
     scanned = 0
     known = {link for link in recent_links if link}
+    known_files = history_hashes(recent_files)
     used: list[str] = []
+    used_files: list[dict[str, object]] = []
     duplicates = 0
     client: imaplib.IMAP4_SSL | None = None
     try:
@@ -824,7 +911,32 @@ def fetch_attachments(
             # message_id сместятся при повторе и дадут дубль. Письмо
             # остаётся непрочитанным, следующая проверка попробует снова.
             if downloaded:
-                for index, (file_name, payload) in enumerate(files):
+                fresh: list[tuple[str, bytes, ArchiveFingerprint]] = []
+                for file_name, payload in files:
+                    fingerprint = describe_archive(payload, file_name)
+                    if is_duplicate(fingerprint, known_files):
+                        # Тот же документ уже скачивался (возможно, по другой
+                        # ссылке): файл не импортируется, письмо ниже
+                        # помечается прочитанным
+                        duplicates += 1
+                        logger.info(
+                            "Письмо %s: файл «%s» уже скачивался — пропущен",
+                            uid_text,
+                            file_name,
+                        )
+                        continue
+                    known_files.update(fingerprint.identity_hashes)
+                    known_files.add(fingerprint.sha256)
+                    fresh.append((file_name, payload, fingerprint))
+                if files and not fresh:
+                    # Все файлы письма уже есть в разделе: письмо-дубль только
+                    # помечается прочитанным, ссылки запоминаются, чтобы письма
+                    # с ними не скачивались повторно
+                    known.update(links)
+                    used.extend(links)
+                    client.uid("store", uid, "+FLAGS", "\\Seen")
+                    continue
+                for index, (file_name, payload, fingerprint) in enumerate(fresh):
                     attachments.append(
                         MailAttachment(
                             # В письме может быть несколько файлов: индекс
@@ -835,6 +947,15 @@ def fetch_attachments(
                             received_at=received_at,
                             file_name=file_name,
                             data=payload,
+                        )
+                    )
+                    used_files.append(
+                        make_record(
+                            fingerprint,
+                            file_name=file_name,
+                            link=links[0] if links else "",
+                            subject=subject,
+                            received_at=received_at,
                         )
                     )
                 known.update(links)
@@ -855,6 +976,7 @@ def fetch_attachments(
         scanned=scanned,
         errors=tuple(errors),
         used_links=tuple(used),
+        used_files=tuple(used_files),
         duplicates=duplicates,
     )
 

@@ -590,20 +590,24 @@ a.card { color: inherit; text-decoration: none; }
 .table--registry th:nth-child(2),
 .table--registry th:nth-child(3),
 .table--registry th:nth-child(5) { white-space: nowrap; }
-/* Ответы Росреестра: «Получено», «Объект» и «Дело» — фиксированной ширины,
-   «Документ» забирает остаток и меняется вместе с шириной окна и масштабом.
-   Ширины посчитаны по метрикам Segoe UI 14px: дата «01.01.2026» — 66px, но
-   заголовок «ПОЛУЧЕНО» в th (11.5px, 700, разрядка 1px) — 75px, поэтому
+/* Ответы Росреестра: «Просмотр», «Получено», «Объект» и «Дело» — фиксированной
+   ширины, «Документ» забирает остаток и меняется вместе с шириной окна
+   и масштабом. Ширины посчитаны по метрикам Segoe UI 14px: дата «01.01.2026» —
+   66px, но заголовок «ПОЛУЧЕНО» в th (11.5px, 700, разрядка 1px) — 75px, поэтому
    столбец задаёт заголовок; кадастровый номер — 18 символов (15 цифр по 8px
-   и три «:» по 4px), номер дела — 20 символов по 8,2px. К тексту добавлен
-   padding ячейки 16+16 (у первого столбца 16+8). table-layout: fixed держит
-   эти ширины при любом масштабе; на узком окне таблица прокручивается
-   (.table-wrap--scroll), а не обрезается. 104 + 168 + 200 = 472px. */
-.table--rosreestr { table-layout: fixed; min-width: 720px; }
+   и три «:» по 4px), номер дела — 20 символов по 8,2px; у первого столбца
+   «Просмотр» подписи нет, ширину задаёт кнопка-глаз: 16 (иконка) + 22 (боковые
+   отступы .btn--icon) + 2 (рамка) = 40px + 16 + 8 отступов ячейки = 64px,
+   взято 68px. К тексту добавлен padding ячейки 16+16 (у «Получено» слева 8,
+   у «Просмотра» справа 8). table-layout: fixed держит эти ширины при
+   любом масштабе; на узком окне таблица прокручивается
+   (.table-wrap--scroll), а не обрезается. 68 + 104 + 168 + 200 = 540px. */
+.table--rosreestr { table-layout: fixed; min-width: 788px; }
 .table--rosreestr th { white-space: nowrap; }
-.table--rosreestr th:nth-child(1) { width: 104px; }   /* 75 («ПОЛУЧЕНО») + 24 */
-.table--rosreestr th:nth-child(3) { width: 168px; }   /* 15 × 8 + 3 × 4 + 32 */
-.table--rosreestr th:nth-child(4) { width: 200px; }   /* 20 × 8,2 + 32 */
+.table--rosreestr th:nth-child(1) { width: 68px; }    /* 40 (кнопка) + 24 + запас */
+.table--rosreestr th:nth-child(2) { width: 104px; }   /* 75 («ПОЛУЧЕНО») + 24 */
+.table--rosreestr th:nth-child(4) { width: 168px; }   /* 15 × 8 + 3 × 4 + 32 */
+.table--rosreestr th:nth-child(5) { width: 200px; }   /* 20 × 8,2 + 32 */
 .table--rosreestr th:first-child,
 .table--rosreestr td:first-child {
   white-space: nowrap;
@@ -611,10 +615,22 @@ a.card { color: inherit; text-decoration: none; }
 }
 .table--rosreestr th:nth-child(2),
 .table--rosreestr td:nth-child(2) { padding-left: 8px; }
+/* Столбец «Просмотр» (первый, без заголовка): одна кнопка-глаз по центру.
+   Вертикальные отступы ячейки меньше общих (6px вместо 11px): кнопка высотой
+   41px иначе поднимала однострочные строки на 20px, а строки с видом объекта
+   или источником привязки и так двухстрочные — выше соседей строка не
+   становится */
+.table--rosreestr th:nth-child(1),
+.table--rosreestr td:nth-child(1) {
+  text-align: center;
+  padding-left: 16px;
+  padding-right: 8px;
+}
+.table--rosreestr td:nth-child(1) { padding-top: 6px; padding-bottom: 6px; }
 /* Кадастровый номер и номер дела пробелов не содержат: если места всё же
    не хватит, переносим по символам, чтобы текст не выходил за ячейку */
-.table--rosreestr td:nth-child(3),
-.table--rosreestr td:nth-child(4) { overflow-wrap: anywhere; }
+.table--rosreestr td:nth-child(4),
+.table--rosreestr td:nth-child(5) { overflow-wrap: anywhere; }
 
 /* ==========================================================================
    Таблицы
@@ -1734,6 +1750,12 @@ dialog:not([open]) { display: none; }
 /* «№ дела» — та же ширина, что у «Серии и номера»: номера бывают не короче
    («31/2026-П», «08/2025-К») */
 .case-field.case-field--num > input { width: 152px; }
+/* «№ дела» в карточке ответа Росреестра — на 40% шире (152px × 1,4 = 213px):
+   номер стоит в одной строке со статусом «Связь» и кнопками действий.
+   Модификатор ставится только в этом шаблоне — в карточке и форме дела поле
+   остаётся прежним. Правило идёт после .case-field--num: при равной
+   специфичности решает порядок */
+.case-field.case-field--num-40 > input { width: 213px; }
 /* «от» перед датой записи акта: подпись по содержимому, без общей колонки */
 .case-field--slim { grid-template-columns: max-content max-content; }
 /* Поле без подписи: значение на всю ширину (у примечания подпись уже в
@@ -1848,6 +1870,17 @@ dialog:not([open]) { display: none; }
   letter-spacing: .4px;
   line-height: 1.3;
 }
+/* Подпись с кнопкой перед текстом (карточка ответа Росреестра: «Просмотр
+   документа» перед «Тип документа»). Кнопка остаётся в колонке подписи
+   шириной --case-label-w (= 168px: 40 кнопка + 8 зазор + ~92 текст), поэтому
+   поле ввода не сдвигается и начинается на той же вертикали, что значения
+   «Кадастровый номер», «Адрес объекта» и «Имя файла» */
+.case-field__label--action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.case-field__label--action > .btn { flex: 0 0 auto; }
 /* Значение: рамка и фон как у поля формы, но текст читается как в карточке.
    Кегль крупнее, чем у подписи: значение — главное в строке */
 .case-field input,

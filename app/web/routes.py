@@ -22,12 +22,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.core.errors import (
-    AppError,
-    CaseNotFound,
-    CaseNumberDuplicate,
-    CaseValidationError,
-)
+from app.adapters.rosreestr_rules import DISPLAY_TITLES
 from app.core.case_folder import (
     FolderError,
     build_folder_name,
@@ -35,6 +30,12 @@ from app.core.case_folder import (
     open_folder,
 )
 from app.core.database import get_db
+from app.core.errors import (
+    AppError,
+    CaseNotFound,
+    CaseNumberDuplicate,
+    CaseValidationError,
+)
 from app.core.rosreestr_xml import (
     XmlError,
     build_file_name,
@@ -635,6 +636,9 @@ async def cases_detail(
         tab=tab_name,
         responses=responses,
         properties=properties,
+        # Вкладка «Росреестр»: тип документа — стандартным названием,
+        # как в списке ответов и карточке ответа (не внутренним ключом)
+        display_titles=DISPLAY_TITLES,
         folder_name=folder_name,
         folder_name_error=folder_name_error,
         folder_base=inheritance_export.get_default_directory(),

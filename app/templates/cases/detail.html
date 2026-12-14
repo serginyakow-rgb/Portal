@@ -180,7 +180,7 @@
             <td>
               <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
             </td>
-            <td>{{ item.doc_type or 'Не определён' }}</td>
+            <td>{{ display_titles.get(item.doc_type or '', item.doc_type or 'Не определён') }}</td>
             <td>
               {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% endif %}
               {% if item.address %}

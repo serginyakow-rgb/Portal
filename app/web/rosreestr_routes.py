@@ -8,6 +8,7 @@ JSON-API. Браузерные формы умеют только GET и POST, �
 Раздел открыт только сотрудникам: каждый маршрут объявляет CurrentUser,
 поэтому анонимный запрос обработчик 401 уводит на страницу входа.
 """
+import asyncio
 import math
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
@@ -41,6 +42,7 @@ from app.schemas.rosreestr import (
     RosreestrListParams,
 )
 from app.services import (
+    file_preview,
     rosreestr_link_service,
     rosreestr_response_service,
 )
@@ -72,6 +74,22 @@ def _int_param(value: str | None) -> int:
         return 0
 
 
+def _preview_links(items: list[RosreestrResponse]) -> dict[int, str]:
+    """Ссылки просмотра PDF для строк списка: id ответа → адрес страницы.
+
+    Считается один раз на страницу: `preview_url` читает оглавление архива,
+    поэтому вызов уходит в рабочий поток (`asyncio.to_thread`) — пятнадцать
+    файлов не держат событийный цикл. Ответ без архива или без PDF в ссылки
+    не попадает: в строке будет тире, а не кнопка.
+    """
+    links: dict[int, str] = {}
+    for item in items:
+        url = file_preview.preview_url(rosreestr_response_service.file_path(item))
+        if url:
+            links[item.id] = url
+    return links
+
+
 def _render_list(
     request: Request,
     user: User,
@@ -82,6 +100,7 @@ def _render_list(
     pages: int,
     params: RosreestrListParams,
     numbers: dict[int, str],
+    preview_urls: dict[int, str],
     sync_result: dict[str, Any] | None = None,
     upload_result: dict[str, Any] | None = None,
     deleted: bool = False,
@@ -104,6 +123,7 @@ def _render_list(
             "limit": params.limit,
         },
         numbers=numbers,
+        preview_urls=preview_urls,
         list_query=_list_query(params),
         doc_types=DOCUMENT_TYPES,
         display_titles=DISPLAY_TITLES,
@@ -151,6 +171,7 @@ async def rosreestr_list(
     items, total, numbers = await rosreestr_response_service.list_responses(
         db, params
     )
+    preview_urls = await asyncio.to_thread(_preview_links, items)
     pages = max(1, math.ceil(total / PAGE_SIZE))
     sync_result = (
         {
@@ -182,6 +203,7 @@ async def rosreestr_list(
         pages=pages,
         params=params,
         numbers=numbers,
+        preview_urls=preview_urls,
         sync_result=sync_result,
         upload_result=upload_result,
         deleted=bool(deleted),
@@ -300,6 +322,17 @@ async def rosreestr_detail(
         if response.case_id is None
         else []
     )
+    # Поле «Имя файла» показывает то же имя, под которым архив скачивается
+    # и ложится в папку дела; в базе остаётся имя, сохранённое при импорте
+    file_name_shown = await rosreestr_response_service.shown_file_name(response)
+    # Ссылка на просмотр PDF из архива: None — файла нет или в нём нет PDF,
+    # тогда кнопка в строке «Тип документа» не показывается
+    archive_path = rosreestr_response_service.file_path(response)
+    preview_url = (
+        await asyncio.to_thread(file_preview.preview_url, archive_path)
+        if archive_path is not None
+        else None
+    )
     return render(
         request,
         "rosreestr/detail.html",
@@ -309,6 +342,8 @@ async def rosreestr_detail(
         properties=properties,
         case=case,
         candidates=candidates,
+        file_name_shown=file_name_shown,
+        preview_url=preview_url,
         display_titles=DISPLAY_TITLES,
         link_sources=LINK_SOURCE_LABELS,
         linked=bool(linked),
@@ -398,7 +433,13 @@ async def rosreestr_delete(
 async def rosreestr_download(
     db: DbSession, user: CurrentUser, response_id: int
 ) -> Response:
-    """Отдаёт сохранённый ZIP/XML; удалённый файл — сообщение в карточке."""
+    """Отдаёт сохранённый ZIP/XML под коротким именем файла.
+
+    Имя — то же, что в карточке (поле «Имя файла») и в папке наследственного
+    дела: ``<тип>_<дата>_<объект>_<улица>, <дом>-<квартира>.zip``, а заголовок
+    карточки и список остаются на ``display_name``. Удалённый файл — сообщение
+    в карточке.
+    """
     try:
         response = await rosreestr_response_service.get_response(db, response_id)
     except RosreestrNotFound:
@@ -414,7 +455,8 @@ async def rosreestr_download(
         if path.suffix.lower() == ".zip"
         else "application/xml"
     )
-    return FileResponse(path, media_type=media_type, filename=response.file_name)
+    filename = await rosreestr_response_service.shown_file_name(response)
+    return FileResponse(path, media_type=media_type, filename=filename)
 
 
 def _list_query(params: RosreestrListParams) -> str:

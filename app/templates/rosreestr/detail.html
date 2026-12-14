@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_warn, status_done %}
+{% from "_macros.html" import status_warn, status_done, icon_eye %}
 
 {% block title %}Ответ Росреестра — Нотариальная контора{% endblock %}
 
@@ -12,7 +12,10 @@
    по-прежнему создаются при привязке и видны в карточке дела.
    Реквизиты письма (тема, отправитель, «Получено») и ФИО с датой рождения
    наследодателя из XML в карточке не показываются: они по-прежнему
-   сохраняются в базе и используются при привязке к делу. #}
+   сохраняются в базе и используются при привязке к делу.
+   Поле «Имя файла» показывает имя, под которым архив скачивается и ложится
+   в папку дела (строится по XML при каждом открытии); заголовок карточки
+   остаётся «человеческим» — display_name. #}
 
 {% block content %}
 <section class="panel panel--case">
@@ -54,9 +57,23 @@
   <div class="case-card">
     <div class="case-card__title">Документ</div>
     <div class="case-card__body">
-      <div class="case-field case-field--12">
-        <span class="case-field__label">Тип документа</span>
-        <input type="text" disabled value="{{ display_titles.get(response.doc_type or '', response.doc_type or 'Не определён') }}">
+      {# Кнопка «Просмотр документа» — перед надписью «Тип документа», в самой
+         колонке подписи: открывает PDF из сохранённого архива в новой вкладке
+         (маршрут /files/archive-pdf, app/services/file_preview.py). Колонка
+         подписи остаётся общей ширины (--case-label-w), поэтому поле ввода
+         «Тип документа» начинается на одной вертикали с «Кадастровым номером»,
+         «Адресом объекта» и «Именем файла». Нет архива или в нём нет PDF —
+         кнопки нет. #}
+      <div class="case-row">
+        <div class="case-field case-field--grow">
+          <span class="case-field__label case-field__label--action">
+            {% if preview_url %}<a class="btn btn--ghost btn--icon" href="{{ preview_url }}" target="_blank" rel="noopener"
+               title="Просмотр документа (PDF файл из ответа)"
+               aria-label="Просмотр документа (PDF файл из ответа)">{{ icon_eye(18) }}</a>{% endif %}
+            <span>Тип документа</span>
+          </span>
+          <input type="text" disabled value="{{ display_titles.get(response.doc_type or '', response.doc_type or 'Не определён') }}">
+        </div>
       </div>
       <div class="case-row">
         <div class="case-field case-field--doc">
@@ -74,7 +91,7 @@
       </div>
       <div class="case-field case-field--12">
         <span class="case-field__label">Имя файла</span>
-        <input type="text" disabled class="mono" value="{{ response.file_name }}">
+        <input type="text" disabled class="mono" value="{{ file_name_shown }}">
       </div>
     </div>
   </div>
@@ -86,7 +103,7 @@
       {# «Связь» — вторым рядом в блоке «№ дела»; кнопки действий — в той же
          строке, что и реквизиты дела (последний flex-элемент .case-row) #}
       <div class="case-row">
-        <div class="case-field case-field--num">
+        <div class="case-field case-field--num case-field--num-40">
           <span class="case-field__label">№ дела</span>
           <input type="text" disabled value="{{ case.case_number }}">
           <span class="case-field__label">Связь</span>

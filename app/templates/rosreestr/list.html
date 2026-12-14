@@ -1,9 +1,13 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_warn, status_done %}
+{% from "_macros.html" import icon_eye, status_warn, status_done %}
 
 {# Ответы из Росреестра: письма с ZIP-архивами, их тип, первый объект
    (кадастровый номер и вид объекта; адрес не дублируется — он есть в
-   названии документа) и связанное дело. Проверка почты и загрузка ZIP —
+   названии документа) и связанное дело. Первый столбец — кнопка-глаз
+   просмотра PDF из архива в новой вкладке, без заголовка (перед «Получено»):
+   ссылки для строк строит rosreestr_list (preview_urls,
+   app/services/file_preview.py), у ответов без PDF на месте кнопки — тире.
+   Проверка почты и загрузка ZIP —
    POST-формы в шапке; результат приходит в адресе страницы (PRG). Панель
    фильтров обновляет список сама (data-autosubmit — app.js), кнопка
    «Найти» остаётся для клавиатуры. #}
@@ -118,6 +122,10 @@
     <table class="table table--registry table--rosreestr">
       <thead>
         <tr>
+          {# У первого столбца подписи нет: в нём только кнопка-глаз. Ячейка th
+             остаётся ради сетки таблицы (table-layout: fixed), а название
+             столбца для чтения с экрана даёт aria-label #}
+          <th aria-label="Просмотр"></th>
           <th>Получено</th>
           <th>Документ</th>
           <th>Объект</th>
@@ -127,10 +135,20 @@
       <tbody>
         {% for item in items %}
         <tr>
+          {# PDF из сохранённого архива: та же кнопка и тот же общий маршрут,
+             что в карточке ответа (/files/archive-pdf); ссылка подписана
+             и живёт час. Нет архива или PDF в нём — тире #}
+          <td>
+            {% if preview_urls.get(item.id) %}
+            <a class="btn btn--ghost btn--icon" href="{{ preview_urls.get(item.id) }}"
+               target="_blank" rel="noopener"
+               title="Просмотр документа (PDF файл из ответа)"
+               aria-label="Просмотр документа: {{ item.display_name or item.file_name }}">{{ icon_eye(16) }}</a>
+            {% else %}—{% endif %}
+          </td>
           <td class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</td>
           <td>
             <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
-            {% if item.error %}<span class="status status--warn">Ошибка разбора</span>{% endif %}
           </td>
           <td>
             {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% endif %}
@@ -150,7 +168,7 @@
         </tr>
         {% else %}
         <tr>
-          <td colspan="4">
+          <td colspan="5">
             {% if has_filters %}
             По заданным условиям ответов не найдено.
             {% else %}

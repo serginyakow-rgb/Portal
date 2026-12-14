@@ -229,6 +229,7 @@ Portal/
 | tasks — задачи | docs/modules/tasks.md |
 | settings — настройки | docs/modules/settings.md |
 | rosreestr — ответы из Росреестра | docs/modules/rosreestr.md |
+| file_preview — просмотр PDF из сохранённого файла | docs/modules/file_preview.md |
 | backup — резервное копирование | docs/modules/backup.md |
 | inheritance_export — импорт из Access | docs/modules/inheritance_export.md |
 | cases — наследственные дела | docs/modules/cases.md |
@@ -249,6 +250,14 @@ Portal/
 | --- | --- | --- | --- | --- |
 | GET | `/` | все | `root` | `303` на `/dashboard` |
 | GET | `/dashboard` | авторизован | `dashboard` | `dashboard/index.html`; `?denied=1` — пояснение об отказе |
+| GET | `/files/archive-pdf` | авторизован | `files_routes.archive_pdf` | PDF из сохранённого файла (`application/pdf`, `Content-Disposition: inline`) по подписанной ссылке `?token=…`; `404` — подделанная или истёкшая ссылка, файла нет, PDF в архиве нет или он больше 32 МиБ |
+
+Ссылку для `/files/archive-pdf` строит `services/file_preview.preview_url(path)`
+(токен: срок + абсолютный путь, подпись HMAC-SHA256 на `SECRET_KEY`, TTL —
+час): раздел передаёт путь к своему файлу, подменить его в адресе нельзя.
+Маршрут отдаёт PDF из `.pdf` или из ZIP (обычный документ раньше служебного
+уведомления) и не знает, из какого раздела пришла ссылка, — порядок
+подключения в `docs/modules/file_preview.md`.
 
 Обработчики ошибок: `401` → `/auth/login`, `403` → `/dashboard?denied=1`.
 
@@ -361,6 +370,28 @@ middleware tasks_menu_badge (GET, кроме /static) → request.state.tasks_ba
 - Меню: форма/ссылка в `base.html` + сравнение `active_menu`.
 - Доступ: `CurrentUser` для сотрудников, `AdminUser`/`require_role("admin")`
   для административных разделов.
+
+### Просмотр файла раздела (PDF во вкладке)
+
+1. В обработчике карточки получить путь к сохранённому файлу и ссылку:
+   `preview_url = file_preview.preview_url(path)` (`app/services/file_preview.py`)
+   — у ZIP сервис сам находит PDF (обычный документ раньше служебного
+   уведомления), отдельный `.pdf` берётся целиком; нет PDF или файла — `None`.
+2. Передать `preview_url` в `render()` и вывести ссылку на общий маршрут
+   `/files/archive-pdf` (`btn btn--ghost btn--icon`, макрос `icon_eye`,
+   `target="_blank" rel="noopener"`) только когда ссылка не `None`.
+   В карточке ответа Росреестра кнопка стоит перед подписью «Тип документа»
+   внутри её колонки (`case-field__label--action`, flex): ввод поля не
+   сдвигается и начинается на одной вертикали с остальными значениями карточки.
+3. В списке ссылки считают один раз на страницу — словарём `preview_urls`
+   (id строки → адрес) в `asyncio.to_thread`: оглавление каждого архива
+   читается один раз, а строки без PDF получают тире вместо кнопки.
+   Пример — `rosreestr_list` (`app/web/rosreestr_routes.py`): кнопка выводится
+   первым столбцом, перед «Получено», без заголовка (`<th aria-label="Просмотр">`).
+   В блоке «Наследственное дело» поле «№ дела» шире на 40% (`case-field--num-40`).
+4. Свой маршрут разделу не нужен: путь защищён подписью в токене
+   (`SECRET_KEY`, срок 60 минут), доступ проверяет `CurrentUser`
+   в `app/web/files_routes.py`.
 
 ### Стили
 

@@ -971,8 +971,10 @@ async def test_sync_passes_sender_filter_to_mailbox(
     def fake_fetch(
         mailbox: mail_receiver.Mailbox | None = None,
         recent_links: object = (),
+        recent_files: tuple[dict[str, object], ...] = (),
     ) -> mail_receiver.MailFetchResult:
         assert recent_links == []
+        assert list(recent_files) == []
         assert mailbox is not None
         seen.append(mailbox)
         return mail_receiver.MailFetchResult(configured=True)
@@ -1004,7 +1006,9 @@ async def test_sync_reports_mail_error_instead_of_crashing(
     )
 
     def unavailable(
-        mailbox: object = None, recent_links: object = ()
+        mailbox: object = None,
+        recent_links: object = (),
+        recent_files: object = (),
     ) -> None:
         raise mail_receiver.MailError(
             "папка «Росреестр» недоступна в почтовом ящике"
@@ -1073,6 +1077,9 @@ async def test_sync_remembers_links_and_skips_duplicate_letters(
     def fake_fetch(
         mailbox: mail_receiver.Mailbox | None = None,
         recent_links: tuple[str, ...] | list[str] = (),
+        recent_files: tuple[dict[str, object], ...] | list[
+            dict[str, object]
+        ] = (),
     ) -> mail_receiver.MailFetchResult:
         calls.append(list(recent_links))
         return mail_receiver.MailFetchResult(
@@ -1090,6 +1097,76 @@ async def test_sync_remembers_links_and_skips_duplicate_letters(
         second = await rosreestr_response_service.sync_mailbox(db)
     assert second.skipped == 2
     assert calls == [[], [link]]
+
+
+def test_recent_files_keeps_last_ten_newest_first(
+    mail_settings_dir: Path,
+) -> None:
+    """История файлов: новые сверху, повторы не дублируются, хранится 10."""
+    for index in range(1, 12):
+        mail_settings.remember_files([{"sha256": f"hash-{index}"}])
+    stored = mail_settings.recent_files()
+    assert len(stored) == mail_settings.FILE_HISTORY_LIMIT
+    assert [item["sha256"] for item in stored] == [
+        f"hash-{index}" for index in range(11, 1, -1)
+    ]
+    assert mail_settings.files_path().name == "recent_files.json"
+
+    repeated = mail_settings.remember_files([{"sha256": "hash-11"}])
+    assert [item["sha256"] for item in repeated].count("hash-11") == 1
+
+
+def test_recent_files_ignores_broken_file(mail_settings_dir: Path) -> None:
+    """Испорченный файл истории не ломает проверку почты."""
+    mail_settings.files_path().parent.mkdir(parents=True, exist_ok=True)
+    mail_settings.files_path().write_text("{не json", encoding="utf-8")
+    assert mail_settings.recent_files() == []
+    assert mail_settings.remember_files([{"sha256": "fresh"}]) == [
+        {"sha256": "fresh"}
+    ]
+
+
+async def test_sync_remembers_downloaded_files_and_passes_history(
+    session_maker: async_sessionmaker,
+    mail_settings_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Отпечатки скачанных файлов сохраняются и идут в следующую проверку."""
+    mail_settings.add_account(
+        host="imap.portal",
+        port=993,
+        login="portal@test",
+        password="portal-secret",
+    )
+    record: dict[str, object] = {
+        "sha256": "file-sha",
+        "file_name": "Выписка.zip",
+        "documents": [{"sha256": "pdf-sha"}],
+    }
+    history: list[list[dict[str, object]]] = []
+
+    def fake_fetch(
+        mailbox: mail_receiver.Mailbox | None = None,
+        recent_links: object = (),
+        recent_files: tuple[dict[str, object], ...] | list[
+            dict[str, object]
+        ] = (),
+    ) -> mail_receiver.MailFetchResult:
+        history.append(list(recent_files))
+        return mail_receiver.MailFetchResult(
+            used_files=(record,), duplicates=1
+        )
+
+    monkeypatch.setattr(mail_receiver, "fetch_attachments", fake_fetch)
+    async with session_maker() as db:
+        first = await rosreestr_response_service.sync_mailbox(db)
+    assert first.skipped == 1
+    assert mail_settings.recent_files() == [record]
+
+    async with session_maker() as db:
+        second = await rosreestr_response_service.sync_mailbox(db)
+    assert second.skipped == 1
+    assert history == [[], [record]]
 
 
 

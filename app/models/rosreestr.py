@@ -72,7 +72,8 @@ class RosreestrResponse(Base):
     # Результат классификации: 5 типов документов и корневой тег схемы
     doc_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     root_tag: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    # Человеческое имя для интерфейса: «Справка о правах отд. лица Иванов И.И.»
+    # Человеческое имя для интерфейса: «Справка о правах отдельного лица
+    # Иванов И.И.»; внутренний ключ типа остаётся сокращённым
     display_name: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     # Наследодатель (правообладатель) и первый объект — для поиска и списка

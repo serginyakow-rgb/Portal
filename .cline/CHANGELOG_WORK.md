@@ -6,6 +6,308 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 14.12.2026 — карточка ответа: «Тип документа» по одной вертикали, «№ дела» шире на 40%
+
+Требование: в карточке просмотра документа левый край поля «Тип документа»
+выровнять по левому краю полей «Кадастровый номер», «Адрес объекта»,
+«Имя файла»; ширину поля «№ дела» увеличить на 40%.
+
+`app/templates/rosreestr/detail.html` — кнопка «Просмотр документа» перенесена
+внутрь подписи «Тип документа»: `<span class="case-field__label
+case-field__label--action">` с якорем-кнопкой (прежние `btn btn--ghost
+btn--icon`, `icon_eye(18)`, `target="_blank" rel="noopener"`, `title` и
+`aria-label` «Просмотр документа (PDF файл из ответа)»), затем текст подписи;
+обёртка `.case-card__actions` в строке больше не нужна. Поле осталось
+`case-field case-field--grow` в `.case-row`, поэтому его сетка
+`[подпись --case-label-w | значение]` не меняется: поле ввода «Тип документа»
+начинается на той же вертикали, что значения «Кадастровый номер», «Адрес
+объекта» и «Имя файла». В блоке «Наследственное дело» поле «№ дела» получило
+модификатор `case-field--num-40`.
+
+`app/static/css/styles.css` — новые правила: `.case-field__label--action`
+(flex, `align-items: center`, `gap: 8px`) и `.case-field__label--action > .btn
+{ flex: 0 0 auto; }`; кнопка (40px) с зазором (8px) и текстом (~92px)
+укладываются в колонку подписи `--case-label-w` = 168px, высота строки
+остаётся 41px. `.case-field.case-field--num-40 > input { width: 213px; }`
+(152 × 1,4 = 212,8 → 213) — правило после `.case-field.case-field--num`,
+поэтому при равной специфичности выигрывает; в карточке и форме
+наследственного дела «№ дела» остаётся 152px. `app/templates/base.html` —
+`styles.css?v=53`. Миграции, модели, маршруты и зависимости не менялись.
+
+Проверки: `test_html_detail_pdf_preview_button` в `tests/test_rosreestr.py` —
+в строке «Тип документа» есть `case-field__label case-field__label--action`
+и `case-field--grow`, `.case-card__actions` в ней нет, кнопка с `title`
+идёт в разметке раньше текста «Тип документа»; открытие PDF и отсутствие
+кнопки у XML-ответа проверяются по-прежнему. `pytest -q` — весь набор зелёный.
+
+Документы: `docs/modules/rosreestr.md` (разметка строки, выравнивание,
+`case-field--num-40`, версия статики), `docs/modules/file_preview.md`
+(описание кнопки в карточке и правило подписи с кнопкой),
+`memory-bank/activeContext.md`, `memory-bank/progress.md`.
+
+## 14.12.2026 — кнопка просмотра в карточке ответа: перед подписью «Тип документа»
+
+Требование: в карточке просмотра документа (карточка ответа Росреестра) кнопка
+просмотра стоит **перед надписью** к полю «Тип документа», а не после поля.
+
+`app/templates/rosreestr/detail.html` — в строке `.case-row` блок
+`.case-card__actions` с кнопкой-глазом (`icon_eye(18)`) перенесён первым
+элементом, поле `case-field case-field--grow` с подписью «Тип документа» —
+вторым; комментарий к строке обновлён. Ссылка, подписи `title`/`aria-label`,
+условие вывода при `preview_url` и маршрут `/files/archive-pdf` не менялись.
+Стили не нужны: `.case-row` — флекс с `gap: 10px 18px`, `.case-row >
+.case-card__actions` берёт ширину по кнопке (`flex: 0 0 auto`), поле тянется
+на остаток строки; на узком экране (≤1180px) группа действий и так встаёт
+слева (`justify-content: flex-start`), а с ≤900px строка идёт в столбик, и
+кнопка остаётся над подписью. `styles.css` не менялся, версия статики
+`styles.css?v=52` прежняя; миграции и зависимости не менялись.
+
+Проверки: `test_html_detail_pdf_preview_button` в `tests/test_rosreestr.py`
+дополнен — в строке «Тип документа» есть `.case-card__actions` и
+`case-field--grow`, и кнопка с `title="Просмотр документа (PDF файл из
+ответа)"` идёт в разметке раньше подписи «Тип документа»; остальные проверки
+(открытие PDF, отсутствие кнопки у XML) прежние. `pytest -q` — весь набор
+зелёный.
+
+Документы: `docs/modules/rosreestr.md` (описание кнопки в карточке),
+`docs/modules/file_preview.md` (пример подключения), `memory-bank/activeContext.md`,
+`memory-bank/progress.md`.
+
+## 14.12.2026 — просмотр PDF из архива в списке «Ответов из Росреестра»
+
+Требование: в списке документов каждая строка получает кнопку просмотра
+документа — ту же, что в карточке ответа: иконка глаза открывает PDF из архива
+ответа в новой вкладке. По уточнению заказчика кнопка стоит **первым
+столбцом, перед «Получено»**, и заголовок «Просмотр» не выводится. Механика
+прежняя и общая (`services/file_preview.py` + `GET /files/archive-pdf`),
+новых маршрутов нет.
+
+`app/web/rosreestr_routes.py` — новый `_preview_links(items)`: по строкам
+страницы собирает `preview_urls` (id ответа → адрес), путь берёт у
+`rosreestr_response_service.file_path()`, а сам вызов уходит в
+`asyncio.to_thread` один раз на страницу — оглавления ZIP читаются в рабочем
+потоке (PAGE_SIZE = 15), содержимое PDF не читается. `_render_list` получает
+обязательный параметр `preview_urls`, `rosreestr_list` передаёт его в шаблон.
+
+`app/templates/rosreestr/list.html` — первый столбец: `btn btn--ghost
+btn--icon`, `icon_eye(16)`, `target="_blank" rel="noopener"`, `title` —
+«Просмотр документа (PDF файл из ответа)», `aria-label` — с именем документа;
+у ответа без архива или без PDF в ячейке тире (ссылки в 404 нет). Подписи
+у столбца нет: `<th aria-label="Просмотр"></th>` — пустая ячейка ради сетки
+таблицы и чтения с экрана; дальше «Получено», «Документ», «Объект», «Дело».
+Пустая строка «ответов пока нет» — `colspan="5"`.
+
+`app/static/css/styles.css` — `.table--rosreestr` пересчитан под новый порядок
+столбцов: «Просмотр» первым, 68px (ширину задаёт кнопка 40px + отступы
+ячейки, подписи нет), «Получено» стало `nth-child(2)` (104px), «Объект»
+и «Дело» — `nth-child(4)`/`(5)`, `min-width` 824 → 788px, ячейка кнопки
+центрирована и имеет вертикальные отступы 6px (строка не растёт на 20px),
+`overflow-wrap` остался на «Объекте» и «Деле». `app/templates/base.html`
+— `styles.css?v=52`. Миграции, модели и зависимости не менялись.
+
+Проверки: новый `test_html_list_pdf_preview_column` в `tests/test_rosreestr.py`
+— у первого `th` пустой видимый текст и `aria-label="Просмотр"`, порядок
+заголовков «(пусто), Получено, Документ, Объект, Дело», по 5 ячеек в строках,
+кнопка в первой ячейке (за ней дата, документ, кадастровый номер), одна
+кнопка на страницу (второй ответ без PDF — тире), открытие ссылки отдаёт
+`application/pdf` с побайтовым совпадением PDF. `pytest -q` — весь набор
+зелёный.
+
+Документы: `docs/modules/rosreestr.md` (состав страницы, маршрут списка,
+описание кнопки и столбца), `docs/modules/file_preview.md` (пачечный расчёт
+ссылок, шаг для списка), `PROJECT_MAP.md` (§9 — шаг 3 про `preview_urls`),
+`README.md`, `memory-bank/activeContext.md`, `memory-bank/progress.md`.
+
+## 14.12.2026 — просмотр PDF из архива в карточке ответа Росреестра
+
+Требование: рядом с полем «Тип документа» карточки ответа — кнопка «Просмотр
+документа» (иконка глаза, подсказка «Просмотр документа (PDF файл из ответа)»),
+которая открывает PDF из сохранённого архива в отдельной вкладке браузера.
+Механика сделана общей для всех разделов, а не росреестровской.
+
+`app/services/file_preview.py` (новый) — `sign_path`/`verify_token`:
+base64url(`<срок>.<абсолютный путь>`) + HMAC-SHA256 на `SECRET_KEY`, TTL
+`PREVIEW_TTL_SECONDS = 3600`; подпись не даёт подменить путь, `verify_token`
+дополнительно проверяет, что файл существует. `pdf_names`/`pdf_from_file`
+читают только центральный каталог ZIP (`zipfile`), отдельный `.pdf` отдают
+целиком, из нескольких PDF выбирают обычный документ — «Уведомление
+о получении ответа» остаётся запасным (та же очерёдность, что в
+`adapters/rosreestr_parser.pdf_document`), лимит `MAX_PDF_BYTES = 32 МиБ`.
+`preview_url()` возвращает `/files/archive-pdf?token=…` или `None`;
+`content_disposition()` — `inline` с именем в UTF-8 и запасным
+`document.pdf`.
+
+`app/web/files_routes.py` (новый) — `GET /files/archive-pdf`: `CurrentUser`,
+чтение файла в `asyncio.to_thread`, `200` с `application/pdf` +
+`Content-Disposition: inline`, `Cache-Control: private, no-store`,
+`X-Content-Type-Options: nosniff`; `404` на подделанную/просроченную ссылку,
+удалённый файл и архив без PDF; `303` на `/auth/login` без сессии. Роутер
+подключён в `app/main.py` после веб-маршрутов Росреестра.
+
+`app/web/rosreestr_routes.py` — `rosreestr_detail` получает путь
+у `rosreestr_response_service.file_path(response)` и строит `preview_url`
+в `asyncio.to_thread`. `app/templates/rosreestr/detail.html` — строка «Тип
+документа» стала `case-row`: поле `case-field--grow` и ссылка
+в `.case-card__actions` (`btn btn--ghost btn--icon`, `icon_eye`,
+`target="_blank" rel="noopener"`, `title`/`aria-label`), выводится только при
+`preview_url`. `styles.css` не менялся, версии `?v=` не поднимались; миграции
+не было, новых зависимостей нет (`hmac`, `hashlib`, `base64`, `zipfile`).
+
+Проверки: новый `tests/test_file_preview.py` — 7 тестов (подпись и срок,
+подделанный/просроченный токен, выбор PDF в архиве, ZIP без PDF и битый
+архив, выдача `inline` с побайтовым совпадением, `404` на битую ссылку
+и архив без PDF, `303` без сессии) и `test_html_detail_pdf_preview_button`
+в `tests/test_rosreestr.py` (кнопка и открытие PDF из карточки; у ответа
+без PDF кнопки нет). `pytest -q` — все тесты портала зелёные (1 skipped),
+целевые наборы проверены отдельно.
+
+Документы: новый `docs/modules/file_preview.md`, `docs/modules/rosreestr.md`,
+`PROJECT_MAP.md` (§4 — строка модуля, §5.1 — маршрут, §9 — как подключить
+просмотр в своём разделе), `memory-bank/activeContext.md`,
+`memory-bank/progress.md`.
+
+## 14.12.2026 — «Справка о правах отдельного лица» на экране
+
+Требование: тип документа показывается полным названием «Справка о правах
+отдельного лица» везде — в фильтре и списке ответов, в карточке ответа,
+в именах документов и на вкладке «Росреестр» карточки дела. Имя скачиваемого
+архива и `file_name` в БД не меняются.
+
+`app/adapters/rosreestr_rules.py` — в `DISPLAY_TITLES` подпись типа
+`DOC_TYPE_PERSON_RIGHTS` заменена на «Справка о правах отдельного лица»;
+внутренний ключ `Справка о правах отд. л.`, `DOCUMENT_TYPES` и `PREFIXES`
+не тронуты, поэтому импорт, фильтрация по `value` и имена файлов
+(`<тип>_<дата>_<ФИО>.zip`) остались прежними.
+
+`app/templates/cases/detail.html` — колонка «Тип» вкладки «Росреестр»
+показывала внутренний ключ (`Справка о правах отд. л.`), теперь берёт
+подпись из `display_titles`; `app/web/routes.py` (`cases_detail`) передаёт
+`display_titles=DISPLAY_TITLES` (импорт из `app.adapters.rosreestr_rules`).
+Остальные места уже использовали `DISPLAY_TITLES` (фильтр `rosreestr/list.html`,
+поле карточки `rosreestr/detail.html`) или сохранённый `display_name`.
+
+`alembic/versions/0008_rosreestr_person_title.py` — миграция (PostgreSQL):
+у строк `doc_type = 'Справка о правах отд. л.'` заменяется только префикс
+`display_name` («Справка о правах отд. лица» → полное название; покрыты также
+варианты «отд. л.» и «Справка о правах»), ФИО в хвосте сохраняется. UPDATE
+идемпотентны (`NOT LIKE` пропускает уже переименованные строки),
+`downgrade()` возвращает прежний префикс. Внутренний ключ и `file_name`
+не меняются. Идентификатор ревизии — 27 символов: `alembic_version.version_num`
+имеет тип `varchar(32)` (первый вариант id длиной 34 уронил запись версии,
+откат транзакции оставил БД на `0007`).
+
+Тесты `tests/test_rosreestr.py`: ожидания подписей и `display_name`
+обновлены (фильтр, список, карточка, `test_display_name_rules`,
+`test_download_file_name_follows_person_rights_rule`, HTML-тест), в тест
+вкладки дела добавлена проверка, что внутреннего ключа «Справка о правах
+отд. л.» на экране нет; тесты имени файла и `Content-Disposition`
+не менялись.
+
+Документация: `docs/modules/rosreestr.md` (абзац о подписях типов и миграции,
+имя файла для справки), комментарии в `app/models/rosreestr.py`,
+`app/adapters/mail_receiver.py`, `app/services/rosreestr_files.py`.
+
+Проверки: `pytest tests/test_rosreestr.py -q` — 90 passed, 1 skipped;
+`pytest tests/test_cases.py -q` — 44 passed; `compileall app tests alembic` — 0;
+`alembic upgrade head` на рабочей БД → `0008_rosreestr_person_title`;
+`downgrade 0007` + `upgrade head` вернули те же две строки, `file_name`
+не изменился; строки `id` 80 и 83 получили «Справка о правах отдельного лица
+Буракаева Т.Г.» и «Справка о правах отдельного лица Иванов Ю.Н.».
+
+## 14.12.2026 — скачивание ответа Росреестра под коротким именем файла
+
+Требование: браузер сохраняет архив как
+`<тип>_<дата>_<тип объекта>_<улица>, <дом>-<квартира>.zip`; это же имя
+показывает поле «Имя файла» в карточке и получает копия в папке дела,
+а заголовок карточки, список, поиск и `file_name` в БД остаются прежними.
+
+`app/adapters/rosreestr_parser.py` — в `ParsedProperty` новое поле
+`address_short` (в БД не пишется). Оно собирается из структурированного
+адреса XML: ближайший блок `address`/`address_gar`/`address_fias` вокруг
+первого `street` (`_street_block`), название улицы (`_street_name`:
+`name_street`/`name`), дом и квартира (`_house_and_flat`: `house/name`,
+`level1/name_level1`, `apartment/name_apartment`), затем `_short_address_tail`
+берёт сегмент с улицей и всё, что после неё, и заменяет дом/квартиру на
+`дом-квартира`. Дом без квартиры — `улица, дом` без «д.», для единообразия
+с `дом-квартира`. Границы слов ищутся регуляркой, поэтому слитные
+`ул.Октябрьская`/`д.29` распознаются; список квартир («кв. 1, 2, 3…»)
+остаётся как в XML. Полный `address` не меняется.
+
+`app/adapters/mail_receiver.py` — `short_download_name(data, received_at)`
+строит `<тип>_<дата>_<объект>_<address_short>` через новый `_finalize_name`
+(он же теперь отвечает за расширение, санитизацию и лимит длины
+в `_download_file_name` — поведение импорта прежнее, байт в байт); дата —
+новый `_issued_on` (вынесен из `_template_file_name`). Пустая строка — имя
+менять не нужно: справка о правах отд. лица, тип не определён, нет объектов,
+нет улицы, неразборчивый архив.
+
+`app/services/rosreestr_files.py` — `download_name(stored_path, fallback,
+received_at)` читает архив в потоке (`asyncio.to_thread`), только если он
+не больше `MAX_ATTACHMENT_BYTES`, и возвращает короткое имя или сохранённое.
+Функция живёт рядом с `copy_to_case_folder`: одно имя на скачивание, карточку
+и папку дела, без цикла импортов между сервисами.
+`app/services/rosreestr_response_service.py` — `shown_file_name(response)`
+зовёт её для ORM-записи (`stored_path` / `file_name` / `received_at`).
+`app/web/rosreestr_routes.py` и `app/api/v1/rosreestr.py` — оба маршрута
+скачивания отдают `FileResponse` с этим именем. Карточка
+(`rosreestr_detail` → `file_name_shown`, `templates/rosreestr/detail.html`)
+показывает то же имя в поле «Имя файла»; `link_response`
+(`rosreestr_link_service`) передаёт его в `copy_to_case_folder`, поэтому
+копия в папке дела называется как скачанный файл. `file_name`,
+`display_name`, список и поиск не тронуты, миграций и бэкфилла нет.
+
+Тесты (`tests/test_rosreestr.py`):
+`test_short_download_name_uses_street_house_and_flat`, `…_keeps_house_without_flat`,
+`…_keeps_land_tail`, `…_keeps_apartment_list`, `…_skips_territory_without_street`,
+`…_keeps_person_rights_fio`, `test_parse_address_short_does_not_replace_address`,
+`test_download_gets_short_name_while_stored_name_is_kept` (оба маршрута: заголовок
+`Content-Disposition` с коротким именем, поле «Имя файла» = короткое имя,
+заголовок карточки = `display_name`, `file_name` в БД прежнее),
+`test_detail_file_name_falls_back_without_short_address` (справка о правах
+отд. лица: карточка и скачивание — сохранённое имя),
+`test_detail_file_name_falls_back_without_archive` (файл удалён: карточка
+открывается и показывает `file_name`),
+`test_link_copies_short_name_to_case_folder` (копия в папке дела = имя
+скачивания, повторная привязка не создаёт дубль). Фикстуры `GAR_ROOM_ADDRESS`,
+`FIAS_ROOM_ADDRESS` и `vypiska_with_address()` повторяют реальные блоки
+`address_gar`/`address_fias` из `test-zip`.
+
+Документация: `rosreestr_rules.md` раздел 11, `docs/modules/rosreestr.md`.
+
+**Проверки:** `pytest -q` — 251 passed, 1 skipped; прогон нового кода по всем
+`test-zip/*.zip` (`%TEMP%\check_short.py`) даёт ожидаемые имена, в том числе
+`…_Помещение_ул.Бурангулова, 29.zip` (дом без квартиры),
+`…_Квартира_ул. Ленина, 30-20.zip`, `…_Квартира_ул. Калинина, д. 39, кв. 1, 2, 3, 4, 5, 6.zip`
+(список квартир); справки о правах отд. лица и архивы с `снт`/`тер.` — без изменений.
+
+## 14.12.2026 — дубли ответов Росреестра по содержимому файла
+
+Причина повторов: Росреестр выдаёт на один документ новую ссылку с одноразовым
+`token`, поэтому история ссылок дубль не ловила и письмо скачивалось дважды.
+
+`app/adapters/rosreestr_fingerprint.py` (новый) — отпечаток скачанного файла:
+SHA-256 каждого PDF в ZIP (подписи `.sig` не учитываются), при отсутствии PDF —
+XML, нечитаемый архив — SHA-256 всего файла; `is_duplicate` срабатывает на
+любое совпадение, `history_hashes` разбирает историю, `make_record` пишет
+запись для JSON. `app/services/mail_settings.py` — история последних десяти
+скачанных файлов `config/rosreestr/recent_files.json` (`recent_files()`,
+`remember_files()`, `files_path()`; атомарная запись, чтение устойчиво к порче).
+`app/adapters/mail_receiver.py` — `fetch_attachments(..., recent_files=())`:
+файл с известным отпечатком не импортируется, письмо только помечается
+прочитанным; если в письме есть новые файлы, импортируются только они;
+`MailFetchResult.used_files` отдаёт отпечатки в историю.
+`app/services/rosreestr_response_service.py` — `sync_mailbox` читает
+`recent_files`, передаёт их в адаптер и сохраняет `used_files`; дубли
+прибавляются к `skipped`. Ручная загрузка ZIP/XML не проверяется — сотрудник
+может загрузить «двойник» уже импортированного файла. Документация:
+`docs/modules/rosreestr.md`. Тесты: `tests/test_rosreestr_fingerprint.py`
+(новый), в `tests/test_rosreestr.py` — 4 теста дедупликации писем, в
+`tests/test_mail_settings.py` — история файлов и передача её в проверку почты.
+
+**Проверки:** `pytest tests/test_rosreestr.py tests/test_mail_settings.py
+tests/test_rosreestr_fingerprint.py -q` — 126 passed, 1 skipped; три пары
+дубликатов из `test-zip` — SHA-256 PDF внутри ZIP совпадает.
+
 ## 13.12.2026 — порядок кнопок фильтров: «Найти» слева, «Обновить» слева
 
 `app/templates/cases/list.html` и `app/templates/rosreestr/list.html` —

@@ -21,7 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import mail_receiver
 from app.adapters.mail_receiver import MailAttachment
-from app.adapters.rosreestr_parser import ParseError, ParsedDocument, parse_attachment
+from app.adapters.rosreestr_parser import (
+    PDF_NOTICE_PREFIX,
+    ParseError,
+    ParsedDocument,
+    ParsedPdf,
+    parse_attachment,
+    pdf_document,
+)
 from app.core.errors import RosreestrNotFound
 from app.models.rosreestr import Property, RosreestrResponse
 from app.repositories import rosreestr_repository as repository
@@ -61,6 +68,9 @@ async def import_attachment(
     Повторный импорт того же письма возвращает существующую строку и False.
     Ошибка разбора XML записывается в ``error``, архив при этом остаётся:
     документ можно разобрать вручную или связать по кадастровому номеру.
+    Если XML в архиве нет, печатная форма PDF всё равно даёт имя документа
+    («Уведомление о получении ответа: <имя PDF>») и дату: служебные части
+    имени PDF («report-<uuid>-», « ЭП») снимаются.
     «Получено» — дата создания файла в архиве (свойства ZIP-записи, «Создан»;
     00:00 UTC): она одна для письма и для ручной загрузки. Если ZIP такую
     дату не хранит, берётся дата из имени XML (``Vedomstvo-<дата>``), затем —
@@ -81,6 +91,13 @@ async def import_attachment(
     except ParseError as exc:
         errors.append(str(exc))
 
+    # XML нет или он не читается: печатная форма PDF — единственный источник
+    print_form: ParsedPdf | None = (
+        await asyncio.to_thread(pdf_document, attachment.data)
+        if parsed is None
+        else None
+    )
+
     stored_path: str | None = None
     try:
         path = await asyncio.to_thread(
@@ -99,12 +116,20 @@ async def import_attachment(
                 "Разбор «%s»: %s", attachment.file_name, "; ".join(parsed.warnings)
             )
 
+    # Имя документа: по XML, а без него — «Уведомление о получении ответа: <PDF>»
+    display = parsed.display_name if parsed is not None else None
+    if display is None and print_form is not None:
+        display = f"{PDF_NOTICE_PREFIX}: {print_form.name}"
+
     # «Получено» — дата создания файла в архиве, как в свойствах («Создан»);
     # она одинакова и для письма, и для ручной загрузки. Без неё — дата из
-    # имени XML, затем дата письма / момент загрузки. Времени нет — 00:00 UTC.
+    # имени XML (или записи PDF), затем дата письма / момент загрузки.
+    # Времени нет — 00:00 UTC.
     document_date = parsed.archive_date if parsed is not None else None
     if document_date is None and parsed is not None:
         document_date = parsed.document_date
+    if document_date is None and print_form is not None:
+        document_date = print_form.archive_date
     received_at = attachment.received_at
     if document_date is not None:
         received_at = datetime.combine(
@@ -122,7 +147,7 @@ async def import_attachment(
             "stored_path": stored_path,
             "doc_type": parsed.doc_type if parsed is not None else None,
             "root_tag": parsed.root_tag if parsed is not None else None,
-            "display_name": parsed.display_name if parsed is not None else None,
+            "display_name": display,
             "person_fio": parsed.person_fio if parsed is not None else None,
             "person_birth_date": (
                 parsed.person_birth_date if parsed is not None else None
@@ -195,7 +220,10 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
     Сбой одного вложения не отменяет остальные: причина попадает в ``errors``.
     Ссылки полностью обработанных писем сохраняются в истории (последние 10):
     письмо с уже использованной ссылкой пропускается, только помечается
-    прочитанным, а число таких писем прибавляется к ``skipped``.
+    прочитанным, а число таких писем прибавляется к ``skipped``. Скачанные
+    файлы запоминаются отдельной историей — отпечатки содержимого
+    (``recent_files.json``): письмо, в котором документ уже встречался,
+    пропускается и тогда, когда ссылка в нём новая.
     """
     account = await asyncio.to_thread(mail_settings.effective_account)
     mailbox = mail_receiver.Mailbox(
@@ -207,9 +235,10 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
         sender_filter=account.sender_filter,
     )
     try:
-        recent = await asyncio.to_thread(mail_settings.recent_links)
+        recent_links = await asyncio.to_thread(mail_settings.recent_links)
+        recent_files = await asyncio.to_thread(mail_settings.recent_files)
         fetched = await asyncio.to_thread(
-            mail_receiver.fetch_attachments, mailbox, recent
+            mail_receiver.fetch_attachments, mailbox, recent_links, recent_files
         )
     except mail_receiver.MailError as exc:
         return RosreestrSyncResult(errors=[str(exc)])
@@ -222,12 +251,16 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
         await asyncio.to_thread(
             mail_settings.remember_links, fetched.used_links
         )
+    if fetched.used_files:
+        await asyncio.to_thread(
+            mail_settings.remember_files, fetched.used_files
+        )
 
     result = await _import_batch(
         db, fetched.attachments, scanned=fetched.scanned, errors=fetched.errors
     )
-    # Письма с уже использованной ссылкой не импортируются: в итоге проверки
-    # они считаются пропущенными, чтобы это было видно в баннере раздела
+    # Пропущенные письма и файлы не импортируются: в итоге проверки они
+    # считаются пропущенными, чтобы это было видно в баннере раздела
     result.skipped += fetched.duplicates
     return result
 
@@ -363,3 +396,15 @@ async def delete_property(
 def file_path(response: RosreestrResponse):
     """Путь к сохранённому архиву ответа или None (файл удалён/утерян)."""
     return rosreestr_files.resolve_path(response.stored_path)
+
+
+async def shown_file_name(response: RosreestrResponse) -> str:
+    """Имя файла, которое видит сотрудник: то же, что получит браузер.
+
+    Одно имя на карточку (поле «Имя файла»), скачивание и копию в папке дела —
+    ``rosreestr_files.download_name`` по сохранённому архиву. Без архива
+    (``stored_path`` пуст или файл удалён) остаётся ``file_name`` записи.
+    """
+    return await rosreestr_files.download_name(
+        response.stored_path, response.file_name, response.received_at
+    )

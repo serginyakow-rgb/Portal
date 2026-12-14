@@ -20,13 +20,20 @@
 
 Чтение и запись блокирующие: сервисы вызывают функции через
 ``asyncio.to_thread``, страница настроек — через ``run_in_threadpool``.
+
+Рядом с ``mail.json`` лежат две истории проверки почты: ``recent_links.json``
+(последние 10 ссылок) и ``recent_files.json`` (последние 10 скачанных файлов
+с отпечатками содержимого). Вторая нужна потому, что Росреестр присылает на
+один документ новую ссылку с одноразовым ``token``; отпечаток собирает
+``adapters/rosreestr_fingerprint.py``. Обе истории — подсказки: их потеря или
+порча не мешают импорту.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
@@ -42,6 +49,11 @@ SETTINGS_FILE_NAME = "mail.json"
 # с той же ссылкой не скачивали один и тот же файл повторно
 LINKS_FILE_NAME = "recent_links.json"
 RECENT_LINKS_LIMIT = 10
+# История скачанных файлов: отпечатки содержимого (данные из
+# adapters/rosreestr_fingerprint), чтобы ответ, присланный второй раз по другой
+# ссылке, не импортировался повторно
+FILES_FILE_NAME = "recent_files.json"
+FILE_HISTORY_LIMIT = 10
 
 # Имя папки входящих: поле «Другая папка» учитывается только у custom
 INBOX_FOLDER = "INBOX"
@@ -204,6 +216,73 @@ def remember_links(links: Iterable[str]) -> list[str]:
         logger.warning("История ссылок не сохранена: %s", exc)
         return recent_links()
     return stored
+
+
+def recent_files() -> list[dict[str, object]]:
+    """Последние скачанные файлы: новые сверху, не больше десяти.
+
+    Каждая запись — отпечаток содержимого, который собрал
+    ``adapters/rosreestr_fingerprint``: SHA-256 архива и его документов. Пустой
+    список, если файла ещё нет или он испорчен: история — подсказка, а не
+    обязательные данные, и её потеря не должна ломать проверку почты.
+    """
+    try:
+        raw = files_path().read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    files = data.get("files")
+    if not isinstance(files, list):
+        return []
+    return [
+        dict(item)
+        for item in files
+        if isinstance(item, dict)
+        and isinstance(item.get("sha256"), str)
+        and item["sha256"]
+    ][:FILE_HISTORY_LIMIT]
+
+
+def remember_files(files: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """Запоминает скачанные файлы: новые сверху, без повторов, не больше десяти.
+
+    Повтор узнаётся по SHA-256 самого файла: тот же архив, скачанный второй
+    раз, не занимает место в истории. Ошибка записи не отменяет импорт
+    документов: история нужна только для пропуска писем-дублей, поэтому
+    причина уходит в журнал.
+    """
+    stored: list[dict[str, object]] = []
+    for item in [*files, *recent_files()]:
+        record = dict(item)
+        key = record.get("sha256")
+        if not isinstance(key, str) or not key:
+            continue
+        if any(existing.get("sha256") == key for existing in stored):
+            continue
+        stored.append(record)
+        if len(stored) >= FILE_HISTORY_LIMIT:
+            break
+    if not stored:
+        return []
+    SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+    temp_path = SETTINGS_DIR / f"{FILES_FILE_NAME}.tmp"
+    try:
+        temp_path.write_text(
+            json.dumps({"files": stored}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temp_path, files_path())
+    except OSError as exc:
+        logger.warning("История скачанных файлов не сохранена: %s", exc)
+        return recent_files()
+    return stored
+
+
+def files_path() -> Path:
+    """Путь к файлу истории скачанных файлов рядом с настройками почты."""
+    return SETTINGS_DIR / FILES_FILE_NAME
 
 
 def _text(value: object, limit: int) -> str:

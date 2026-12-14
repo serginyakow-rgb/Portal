@@ -40,6 +40,7 @@ from app.models import case as case_models  # noqa: F401 (таблица notary_
 # Ответы Росреестра: таблицы rosreestr_responses и properties
 from app.models import rosreestr as rosreestr_models  # noqa: F401
 from app.services.rosreestr_scheduler import start_scheduler, stop_scheduler
+from app.web.files_routes import router as files_web_router
 from app.web.rosreestr_routes import router as rosreestr_web_router
 from app.web.routes import router as cases_web_router
 
@@ -185,6 +186,10 @@ app.include_router(cases_web_router)
 # (/rosreestr/) — список ответов и карточка документа
 app.include_router(rosreestr_api_router, prefix="/api/v1")
 app.include_router(rosreestr_web_router)
+
+# Общий просмотр PDF из сохранённого файла (/files/archive-pdf): ссылку на него
+# строит любой раздел через app.services.file_preview.preview_url
+app.include_router(files_web_router)
 
 
 @app.get("/")

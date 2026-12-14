@@ -5,19 +5,28 @@
 расширением: одинаковые имена вложений из разных писем не перетирают друг
 друга, а исходное имя остаётся в базе.
 
+Имя, которое видит сотрудник, одно на все три места: скачивание из браузера,
+поле «Имя файла» в карточке ответа и копия в папке наследственного дела.
+Его строит ``download_name`` по XML архива — ``<тип>_<дата>_<объект>_
+<улица>, <дом>-<квартира>.zip``. Если короткое имя построить не удалось,
+остаётся имя, сохранённое при импорте.
+
 Запись и удаление блокирующие; сервис вызывает их через asyncio.to_thread.
 Удаление проверяет, что путь находится внутри STORAGE_DIR: значение из базы
 не должно позволить стереть чужой файл.
 """
 from __future__ import annotations
 
+import asyncio
 import filecmp
 import logging
 import os
 import shutil
+from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
+from app.adapters import mail_receiver
 from app.core.case_folder import clean_name
 from app.core.config import get_settings
 
@@ -73,6 +82,43 @@ def resolve_path(stored_path: str | None) -> Path | None:
     except (OSError, ValueError):
         return None
     return resolved if resolved.is_file() else None
+
+
+async def download_name(
+    stored_path: str | None, fallback: str, received_at: datetime | None = None
+) -> str:
+    """Имя, под которым архив видят и получают: короткое по XML, иначе сохранённое.
+
+    Одно имя для трёх мест — скачивания из браузера (``Content-Disposition``),
+    поля «Имя файла» в карточке ответа и копии в папке наследственного дела:
+    ``<тип>_<дата>_<объект>_<улица>, <дом>-<квартира>.zip``, а для архива без
+    XML — ``Документ_<дата> <имя PDF>.zip``. Строится в момент обращения,
+    поэтому уже сохранённые ответы получают его без переименования в базе
+    и без миграций.
+
+    ``received_at`` — дата получения из записи: она же заполняла имя при
+    импорте, если в XML нет даты выдачи. ``fallback`` возвращается, если файл
+    потерян, больше ``MAX_ATTACHMENT_BYTES`` или имя не строится: справка
+    о правах отдельного лица, тип не определён, в адресе нет улицы (садовые
+    товарищества, адрес по ориентиру), в архиве нет XML и нет PDF с датой.
+    """
+    path = resolve_path(stored_path)
+    if path is None:
+        return fallback
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return fallback
+    if size <= 0 or size > mail_receiver.MAX_ATTACHMENT_BYTES:
+        return fallback
+    try:
+        data = await asyncio.to_thread(path.read_bytes)
+    except OSError:
+        return fallback
+    short = await asyncio.to_thread(
+        mail_receiver.short_download_name, data, received_at
+    )
+    return short or fallback
 
 
 def remove_file(stored_path: str | None) -> bool:

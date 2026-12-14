@@ -14,11 +14,20 @@ XML: берётся первый по алфавиту, остальные да�
   ``construction_record`` с ``object/common_data/cad_number``; кадастровый
   номер, тип, адрес (``readable_address``) и доля (``share_description``
   или ``shares/share``) собираются в одну строку на объект;
+* короткий адрес (``address_short``) — улица, дом и квартира из
+  структурированного блока адреса (``address``, ``address_gar``,
+  ``address_fias``) в виде «ул. Ленина, 30-20»: только для имени файла при
+  скачивании, экранные имена берутся из полного ``address``;
 * дата в имени XML внутри архива (``report-…-Vedomstvo-<дата>-…``) —
   ``document_date``: по ней строится имя файла по правилам;
 * дата создания файла в архиве (``ZipInfo.date_time``, свойства «Создан») —
   ``archive_date``: ею заполняется поле «Получено». Если ZIP её не хранит,
   берётся дата из имени XML, затем дата письма / момент загрузки.
+
+Архив может прийти без XML: Росреестр прикладывает только печатную форму PDF.
+:func:`parse_attachment` тогда сообщает об ошибке (``ParseError``), а
+:func:`pdf_document` отдаёт имя PDF без служебных частей и дату создания
+файла — по ним раздел называет документ «Уведомление о получении ответа: …».
 
 Парсер ничего не пишет в БД и не знает про HTTP: его результат — неизменяемые
 dataclass-объекты.
@@ -30,8 +39,10 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
 
+from app.adapters.rosreestr_fingerprint import REPORT_PREFIX_RE
 from app.adapters.rosreestr_rules import classify_document, display_name
 
 # Лимиты из правил Росреестра: защита от zip-бомб
@@ -48,12 +59,26 @@ RECORD_TYPES: dict[str, str] = {
     "construction_record": "Сооружение",
 }
 
+# Блоки структурированного адреса: в них лежат улица, дом и квартира
+ADDRESS_BLOCK_TAGS = {"address", "address_gar", "address_fias"}
+# Сколько уровней подниматься от ``street`` до блока адреса (ФИАС: улица →
+# detailed_level → address_fias)
+ADDRESS_BLOCK_DEPTH = 6
+
 # Даты в XML: ISO (YYYY-MM-DD) и российский формат (ДД.ММ.ГГГГ)
 ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 RU_DATE_RE = re.compile(r"(\d{2})\.(\d{2})\.(\d{4})")
 BIRTH_RE = re.compile(r"дата рождения:\s*(\d{2}\.\d{2}\.\d{4})", re.IGNORECASE)
 # Дата выдачи в имени XML внутри архива: report-…-Vedomstvo-<дата>-<номер>…
 MEMBER_DATE_RE = re.compile(r"Vedomstvo-(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+
+# Архив без XML: единственный источник имени и даты — печатная форма PDF.
+# По её имени строятся имя документа на экране и имя файла при скачивании
+PDF_NOTICE_PREFIX = "Уведомление о получении ответа"
+PDF_FILE_PREFIX = "Документ"
+# Служебные части имени PDF: «report-<uuid>-» (константа отпечатков) и хвост
+# « ЭП» — отметка подписи; в имени документа их нет
+PDF_SIGN_TAIL_RE = re.compile(r"\s+ЭП$", re.IGNORECASE)
 
 
 class ParseError(Exception):
@@ -68,6 +93,9 @@ class ParsedProperty:
     object_type: str | None = None
     address: str | None = None
     share: str | None = None
+    # Короткий адрес для имени файла при скачивании («ул. Ленина, 30-20»);
+    # в БД не сохраняется — используется только при скачивании архива
+    address_short: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +115,14 @@ class ParsedDocument:
     person_birth_date: date | None = None
     properties: tuple[ParsedProperty, ...] = ()
     warnings: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class ParsedPdf:
+    """Печатная форма из архива без XML: имя документа и дата создания файла."""
+
+    name: str
+    archive_date: date | None = None
 
 
 def _local(tag: object) -> str | None:
@@ -171,6 +207,48 @@ def _archive_date(info: zipfile.ZipInfo) -> date | None:
     except (TypeError, ValueError):
         return None
     return value if value.year >= 1990 else None
+
+
+def _pdf_name(member: str) -> str:
+    """Имя PDF без каталога, расширения и служебных частей Росреестра."""
+    stem = PurePosixPath((member or "").replace("\\", "/")).name
+    stem = re.sub(r"\.pdf$", "", stem, flags=re.IGNORECASE)
+    stem = REPORT_PREFIX_RE.sub("", stem)
+    stem = PDF_SIGN_TAIL_RE.sub("", stem)
+    return " ".join(stem.split())
+
+
+def pdf_document(data: bytes) -> ParsedPdf | None:
+    """Первый по алфавиту PDF в ZIP: имя документа и дата создания файла.
+
+    Нужен, когда XML в архиве нет и содержимое не расшифровать
+    (:class:`ParseError`): печатная форма остаётся единственным источником
+    имени и даты. Дата — ``date_time`` записи ZIP (свойства «Создан»), как
+    и у XML: по ней заполняется «Получено». Из имени снимаются служебные
+    части «report-<uuid>-» и хвост « ЭП». ``None`` — файл не ZIP, архив
+    не читается или PDF в нём нет.
+    """
+    if not data or data[:2] != b"PK":
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = sorted(
+                (
+                    info
+                    for info in archive.infolist()
+                    if not info.is_dir() and info.filename.lower().endswith(".pdf")
+                ),
+                key=lambda info: info.filename,
+            )
+            if not members:
+                return None
+            member = members[0]
+            name = _pdf_name(member.filename)
+            if not name:
+                return None
+            return ParsedPdf(name=name, archive_date=_archive_date(member))
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
+        return None
 
 
 def _fio_key(value: str | None) -> str:
@@ -280,6 +358,153 @@ def _readable_address(record: ET.Element) -> str | None:
     return None
 
 
+def _words(value: str) -> list[str]:
+    """Слова строки без пунктуации по краям — для сравнения без регистра."""
+    return [
+        word.strip(".,;:()").casefold()
+        for word in (value or "").split()
+        if word.strip(".,;:()")
+    ]
+
+
+def _mentions(segment: str, value: str) -> bool:
+    """Есть ли ``value`` в сегменте адреса целыми словами (регистр не важен).
+
+    Сравнение по словам ловит вариант с лишними пробелами, а регулярное
+    выражение по границам слова — слитную запись «ул.Октябрьская».
+    """
+    if not (value or "").strip():
+        return False
+    wanted, words = _words(value), _words(segment)
+    if any(
+        words[i : i + len(wanted)] == wanted
+        for i in range(len(words) - len(wanted) + 1)
+    ):
+        return True
+    pattern = rf"(?<![0-9a-zа-яё]){re.escape(value.casefold())}(?![0-9a-zа-яё])"
+    return bool(re.search(pattern, (segment or "").casefold()))
+
+
+def _has_number(segment: str, number: str) -> bool:
+    """Есть ли номер целым словом: «5» не совпадает с «15» и «5А»."""
+    if not (number or "").strip():
+        return False
+    pattern = rf"(?<![0-9a-zа-яё]){re.escape(number.casefold())}(?![0-9a-zа-яё])"
+    return bool(re.search(pattern, (segment or "").casefold()))
+
+
+def _street_block(record: ET.Element) -> tuple[ET.Element, ET.Element] | None:
+    """Улица и блок адреса, в котором она лежит.
+
+    Дом и квартира берутся из ближайшего блока ``address`` / ``address_gar`` /
+    ``address_fias``: в нём же лежат остальные части адреса, поэтому чужие
+    ветки документа на короткий адрес не влияют.
+    """
+    parents = {child: parent for parent in record.iter() for child in parent}
+    for item in record.iter():
+        if _local(item.tag) != "street":
+            continue
+        scope = item
+        for _ in range(ADDRESS_BLOCK_DEPTH):
+            parent = parents.get(scope)
+            if parent is None:
+                break
+            scope = parent
+            if _local(scope.tag) in ADDRESS_BLOCK_TAGS:
+                return item, scope
+    return None
+
+
+def _street_name(node: ET.Element) -> str:
+    """Название улицы: ``name_street`` (ФИАС) или ``name`` (ГАР)."""
+    for tag in ("name_street", "name"):
+        text = _text(_child(node, tag))
+        if text:
+            return text
+    return ""
+
+
+def _house_and_flat(scope: ET.Element) -> tuple[str, str]:
+    """Номер дома и квартиры из структурированного блока адреса.
+
+    ГАР пишет ``house/name`` и ``apartment/name``, ФИАС — ``level1/name_level1``
+    и ``apartment/name_apartment``. Первый найденный номер выигрывает:
+    в блоке адреса он один.
+    """
+    house = ""
+    flat = ""
+    for node in scope.iter():
+        tag = _local(node.tag)
+        if tag == "house" and not house:
+            house = _text(_child(node, "name"))
+        elif tag == "level1" and not house:
+            house = _text(_child(node, "name_level1")) or _text(
+                _child(node, "name")
+            )
+        elif tag == "apartment" and not flat:
+            flat = _text(_child(node, "name_apartment")) or _text(
+                _child(node, "name")
+            )
+    return house, flat
+
+
+def _short_address_tail(
+    readable: str, street: str, house: str, flat: str
+) -> str | None:
+    """Улица с домом и квартирой: «ул. Ленина, 30-20».
+
+    Из полного адреса берётся сегмент с улицей и всё, что после неё; дом
+    и квартира заменяются короткой записью через дефис. Если квартиры нет,
+    остаётся «улица, дом» без «д.». Список квартир («кв. 1, 2, 3…») в такой
+    формат не укладывается — адрес остаётся как в XML. ``None`` — улица
+    в тексте адреса не найдена, имя файла менять не нужно.
+    """
+    segments = [
+        part.strip() for part in (readable or "").split(",") if part.strip()
+    ]
+    index = next(
+        (i for i, part in enumerate(segments) if _mentions(part, street)), None
+    )
+    if index is None:
+        return None
+    head, rest = segments[index], segments[index + 1 :]
+    if not house or "," in house or "," in flat:
+        return ", ".join([head, *rest])
+    kept: list[str] = []
+    house_dropped = False
+    flat_dropped = not flat
+    for part in rest:
+        if not house_dropped and _has_number(part, house):
+            house_dropped = True
+            continue
+        if not flat_dropped and _has_number(part, flat):
+            flat_dropped = True
+            continue
+        kept.append(part)
+    tail = f"{head}, {house}-{flat}" if flat else f"{head}, {house}"
+    return ", ".join([tail, *kept])
+
+
+def _address_short(record: ET.Element, readable: str | None) -> str | None:
+    """Короткий адрес для имени файла: улица, дом и квартира из XML.
+
+    ``None`` — нет полного адреса, в XML нет структурированной улицы (садовые
+    товарищества, адрес по ориентиру) или название улицы не совпало
+    с ``readable_address``: тогда имя файла при скачивании остаётся прежним.
+    """
+    if not readable:
+        return None
+    block = _street_block(record)
+    if block is None:
+        return None
+    street_node, scope = block
+    street = _street_name(street_node)
+    if not street:
+        return None
+    house, flat = _house_and_flat(scope)
+    return _short_address_tail(readable, street, house, flat)
+
+
 def _extract_properties(
     root: ET.Element, person_fio: str | None
 ) -> list[ParsedProperty]:
@@ -287,7 +512,8 @@ def _extract_properties(
 
     Записи без ``object/common_data/cad_number`` пропускаются: связать их
     с делом нечем. Повторы (один объект в разных ветках) схлопываются по
-    кадастровому номеру и адресу.
+    кадастровому номеру и адресу. Короткий адрес для имени файла считается
+    здесь же, по структурированному адресу той же записи.
     """
     properties: list[ParsedProperty] = []
     seen: set[tuple[str, str]] = set()
@@ -308,6 +534,7 @@ def _extract_properties(
                 object_type=_object_type(record),
                 address=address,
                 share=_share_for(record, root, person_fio),
+                address_short=_address_short(record, address),
             )
         )
     return properties

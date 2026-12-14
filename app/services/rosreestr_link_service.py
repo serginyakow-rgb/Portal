@@ -232,7 +232,9 @@ async def link_response(
 
     Если ответ уже был связан с другим делом, его прежние строки удаляются:
     один ответ относится к одному делу. После коммита архив копируется в папку
-    наследственного дела (``case.case_folder``), если ``copy_file`` включён.
+    наследственного дела (``case.case_folder``), если ``copy_file`` включён, —
+    под тем же именем, что сотрудник видит в карточке и получает при
+    скачивании (``rosreestr_files.download_name``).
     Ошибка копирования не отменяет привязку — она возвращается в
     ``LinkOutcome.file_error``. Настройка «Скачивать файл ответа в папку
     дела» передаётся сюда вызывающими функциями.
@@ -276,12 +278,17 @@ async def link_response(
     file_path: Path | None = None
     file_error: str | None = None
     if copy_file:
+        # Копия в папке дела называется так же, как скачанный файл и поле
+        # «Имя файла» в карточке: короткое имя по XML, иначе сохранённое
+        copy_name = await rosreestr_files.download_name(
+            response.stored_path, response.file_name, response.received_at
+        )
         try:
             file_path = await asyncio.to_thread(
                 rosreestr_files.copy_to_case_folder,
                 response.stored_path,
                 case.case_folder,
-                response.file_name,
+                copy_name,
             )
         except OSError as exc:
             file_error = f"Файл ответа не скопирован в папку дела: {exc}"

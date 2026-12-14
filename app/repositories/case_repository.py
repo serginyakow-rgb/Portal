@@ -92,7 +92,6 @@ def _conditions(
     *,
     opened_flag: bool | None = None,
     search: str | None = None,
-    deceased: str | None = None,
     case_number: str | None = None,
     opened_year: int | None = None,
     closed_year: int | None = None,
@@ -103,8 +102,11 @@ def _conditions(
 
     Параметры приходят словарём CaseListParams.filters(): ``opened_flag``
     и ``search`` — прежние условия API, остальные — поля панели фильтров
-    страницы списка. Год начала и год окончания сравниваются с EXTRACT
-    (year FROM …): отдельного года в таблице нет, а по дате индекс работает.
+    страницы списка. Отбора по наследодателю (``deceased``) здесь нет:
+    регистр кириллицы в PostgreSQL с локалью C не сворачивается, поэтому
+    этот фильтр применяет сервис (case_service.list_cases). Год начала
+    и год окончания сравниваются с EXTRACT (year FROM …): отдельного года
+    в таблице нет, а по дате индекс работает.
     """
     conditions: list[ColumnElement[bool]] = []
     if opened_flag is not None:
@@ -117,8 +119,6 @@ def _conditions(
                 fio_expression().ilike(pattern, escape="\\"),
             )
         )
-    if deceased:
-        conditions.append(fio_expression().ilike(_like_pattern(deceased), escape="\\"))
     if case_number:
         conditions.append(
             Case.case_number.ilike(_like_pattern(case_number), escape="\\")
@@ -152,8 +152,8 @@ async def get_case_by_number(db: AsyncSession, case_number: str) -> Case | None:
 async def list_cases(
     db: AsyncSession,
     *,
-    limit: int,
-    offset: int,
+    limit: int | None = None,
+    offset: int = 0,
     sort_by: str = "number",
     sort_dir: str = "asc",
     **filters: Any,
@@ -161,13 +161,19 @@ async def list_cases(
     """Порция дел: условия — из filters(), порядок — sort_by/sort_dir.
 
     ``filters`` — словарь CaseListParams.filters(); без условий остаётся
-    полный реестр. Сортировка по умолчанию прежняя: номер по возрастанию.
+    полный реестр. ``limit`` не задан — возвращаются все строки под
+    условиями (так сервис отбирает дела по наследодателю в Python).
+    Сортировка по умолчанию прежняя: номер по возрастанию.
     """
     stmt = select(Case)
     conditions = _conditions(**filters)
     if conditions:
         stmt = stmt.where(*conditions)
-    stmt = stmt.order_by(*_order_by(sort_by, sort_dir)).limit(limit).offset(offset)
+    stmt = stmt.order_by(*_order_by(sort_by, sort_dir))
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    if offset:
+        stmt = stmt.offset(offset)
     return list((await db.scalars(stmt)).all())
 
 

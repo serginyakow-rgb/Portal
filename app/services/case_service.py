@@ -71,8 +71,35 @@ async def list_cases(
 
     Условия и порядок берутся из params целиком: панель фильтров страницы
     и параметры JSON-API собираются в один CaseListParams.
+
+    Отбор по наследодателю (``deceased``) идёт в Python: LIKE в PostgreSQL
+    с локалью C не сворачивает регистр кириллицы, поэтому поиск «иванов»
+    не нашёл бы «Иванов». Правило то же, что в «Базе знаний» и «Задачах»:
+    дела под остальными условиями выбираются запросом, затем отбираются
+    по ФИО без учёта регистра и режутся на страницу.
     """
     filters = params.filters()
+    deceased = filters.pop("deceased", None)
+    if deceased:
+        needle = " ".join(deceased.casefold().split())
+        rows = await repository.list_cases(
+            db,
+            sort_by=params.sort_by,
+            sort_dir=params.sort_dir,
+            **filters,
+        )
+        found = [
+            case
+            for case in rows
+            if needle
+            in _fio_key(
+                case.deceased_last_name,
+                case.deceased_first_name,
+                case.deceased_middle_name,
+            )
+        ]
+        page = found[params.offset : params.offset + params.limit]
+        return page, len(found)
     total = await repository.count_cases(db, **filters)
     items = await repository.list_cases(
         db,

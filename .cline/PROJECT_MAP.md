@@ -114,6 +114,7 @@ Portal/
 | Логин/роли/cookie | `app/modules/auth/*`, `app/core/security.py` |
 | Единый формат ошибок API | `app/core/errors.py` |
 | Синхронизация экранов | `app/core/sync.py` + `app/static/js/sync.js` |
+| Кнопка «Назад» по истории браузера | `app/static/js/app.js` (`[data-back]`); `href` кнопок — запасной адрес для браузера без скрипта, новой вкладки и POST-редиректа на ту же страницу (проверка referrer) |
 | Стили | `app/static/css/styles.css` (единственный файл; корневой архив удалён 11.12.2026) |
 | Настольная сборка | `desktop/build.py` → `desktop/output/Portal-Setup-<версия>.exe` |
 

@@ -317,14 +317,46 @@ async def import_files(
     )
 
 
+def _matches_search(item: RosreestrResponse, needle: str) -> bool:
+    """Совпадение поисковой строки хотя бы с одним полем ответа.
+
+    Сравнение идёт в Python: ILIKE в PostgreSQL с локалью C не сворачивает
+    кириллицу, поэтому поиск «космонавтов» не нашёл бы «Космонавтов» —
+    то же правило, что в «Базе знаний» и «Задачах».
+    """
+    fields = (
+        item.display_name,
+        item.person_fio,
+        item.cadastral_number,
+        item.address,
+        item.file_name,
+        item.subject,
+    )
+    return any(needle in (value or "").casefold() for value in fields)
+
+
 async def list_responses(
     db: AsyncSession, params: RosreestrListParams
 ) -> tuple[list[RosreestrResponse], int, dict[int, str]]:
-    """Порция ответов, общее число и номера связанных дел для списка."""
-    items = await repository.list_responses(
-        db, limit=params.limit, offset=params.offset, **params.filters()
-    )
-    total = await repository.count_responses(db, **params.filters())
+    """Порция ответов, общее число и номера связанных дел для списка.
+
+    Поиск по тексту выполняется в Python (см. _matches_search): ответы под
+    остальными фильтрами выбираются запросом, затем отбираются по полям
+    и режутся на страницу.
+    """
+    filters = params.filters()
+    search = filters.pop("search", None)
+    if search:
+        needle = search.casefold()
+        rows = await repository.list_responses(db, **filters)
+        found = [item for item in rows if _matches_search(item, needle)]
+        items = found[params.offset : params.offset + params.limit]
+        total = len(found)
+    else:
+        items = await repository.list_responses(
+            db, limit=params.limit, offset=params.offset, **filters
+        )
+        total = await repository.count_responses(db, **filters)
     numbers = await repository.case_numbers(
         db, [item.case_id for item in items if item.case_id is not None]
     )

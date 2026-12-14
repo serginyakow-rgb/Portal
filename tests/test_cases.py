@@ -413,6 +413,13 @@ async def test_html_list_pager_above_and_below_table(client: AsyncClient) -> Non
     assert second.status_code == 200
     assert "Стр. 2 из 2" in second.text
     assert "Назад" in second.text
+    # Пагинация листает страницы реестра, а не историю браузера:
+    # data-back (история) у ссылок «Назад» пагинации нет
+    pager = second.text.split('aria-label="Страницы реестра"', 1)[1].split("</nav>", 1)[0]
+    assert 'href="/cases/?page=1' in pager
+    assert "Назад" in pager
+    assert "data-back" not in pager
+    assert "data-back" not in second.text
 
 
 async def test_list_panel_filters_and_sorting(client: AsyncClient) -> None:
@@ -448,11 +455,14 @@ async def test_list_panel_filters_and_sorting(client: AsyncClient) -> None:
         assert response.status_code == 200, (params, response.text)
         return response.text
 
-    # Наследодатель: поиск подстрокой. Регистр — как в данных: в этой БД
-    # ctype=C, поэтому ILIKE не понижает регистр кириллицы
+    # Наследодатель: поиск подстрокой без учёта регистра — и в образце,
+    # и в карточке (отбор идёт в Python: в этой БД ctype=C, ILIKE кириллицу
+    # не понижает)
     by_name = await listing(deceased="етров")
     assert "Петров Семён" in by_name
     assert "Иванов Пётр" not in by_name
+    assert "Петров Семён" in await listing(deceased="петров")
+    assert "Петров Семён" in await listing(deceased="ПЕТРОВ СЕМЁН")
 
     # Номер дела
     by_number = await listing(number="03/2026")
@@ -780,32 +790,56 @@ async def test_html_detail_shows_end_date_and_transfer(client: AsyncClient) -> N
 
 
 async def test_html_detail_tabs(client: AsyncClient) -> None:
-    """Карточка дела: вкладки «Подробно» / «Запросы» живут в адресе.
+    """Карточка дела: вкладки «Подробно» / «Запросы» / «Росреестр» в адресе.
 
-    «Запросы» показывает папку наследственного дела (поле DraftState базы
-    нотариуса) и тексты запросов для Росреестра; неизвестное значение tab
-    (опечатка в ссылке) не должно давать пустую карточку.
+    Активна ровно одна вкладка — выбранная. «Запросы» показывает папку
+    наследственного дела и тексты запросов для Росреестра; неизвестное
+    значение tab (опечатка в ссылке) показывает «Подробно» и не даёт пустую
+    карточку.
     """
+    def assert_active_tab(html: str, expected: str) -> None:
+        """В блоке вкладок ровно одна активная ссылка с aria-current."""
+        nav = html.split('<nav class="case-tabs"', 1)[1].split("</nav>", 1)[0]
+        assert nav.count("is-active") == 1
+        assert nav.count('aria-current="page"') == 1
+        active = []
+        for chunk in nav.split("<a ")[1:]:
+            tag, _, body = chunk.partition(">")
+            if "is-active" in tag:
+                active.append(body.split("</a>", 1)[0].strip())
+        assert active == [expected]
+
     created = await create_case(client, case_number="41/2026")
 
     detail = await client.get(f"/cases/{created['id']}")
     assert detail.status_code == 200
+    # «Назад» возвращает по истории браузера (data-back, app.js), а href="/cases/"
+    # остаётся запасным адресом для браузера без скрипта и открытия в новой вкладке
+    assert '<a class="btn btn--ghost" href="/cases/" data-back>Назад</a>' in detail.text
     assert "Подробно" in detail.text
     assert "Запросы" in detail.text
-    assert 'aria-current="page"' in detail.text
+    assert "Росреестр" in detail.text
+    assert_active_tab(detail.text, "Подробно")
     assert "ФИО наследодателя" in detail.text
     assert "Папка наследственного дела" not in detail.text
 
     requests = await client.get(f"/cases/{created['id']}?tab=requests")
     assert requests.status_code == 200
+    assert_active_tab(requests.text, "Запросы")
     assert "Папка наследственного дела" in requests.text
     assert "Текст запросов для Росреестра" in requests.text
     assert "Необходимы сведения в отношении следующего лица" in requests.text
     assert "Для выдачи свидетельства о праве на наследство" in requests.text
     assert "ФИО наследодателя" not in requests.text
 
+    rosreestr = await client.get(f"/cases/{created['id']}?tab=rosreestr")
+    assert rosreestr.status_code == 200
+    assert_active_tab(rosreestr.text, "Росреестр")
+    assert "Ответы из Росреестра" in rosreestr.text
+
     junk = await client.get(f"/cases/{created['id']}?tab=junk")
     assert junk.status_code == 200
+    assert_active_tab(junk.text, "Подробно")
     assert "ФИО наследодателя" in junk.text
     assert "Текст запросов для Росреестра" not in junk.text
 

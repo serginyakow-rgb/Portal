@@ -12,7 +12,7 @@
   <div class="panel__head">
     <h1 class="panel__title">Корзина</h1>
     <span class="panel__hint">Карточек: {{ trash_count }}</span>
-    <a class="btn btn--ghost" href="/tasks/" title="Вернуться к доске задач">Назад к доске</a>
+    <a class="btn btn--ghost" href="/tasks/" data-back title="Вернуться к доске задач">Назад к доске</a>
   </div>
 
   {% if restored %}{{ status_done("Карточка возвращена на доску.") }}{% endif %}

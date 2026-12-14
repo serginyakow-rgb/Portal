@@ -12,7 +12,7 @@
   <div class="panel__head">
     <h1 class="panel__title">{{ icon_contacts(20) }} Контакты</h1>
     <span class="panel__hint">Всего: {{ contacts|length }}</span>
-    <a class="btn btn--ghost" href="/tasks/" title="Вернуться к доске задач">Назад к доске</a>
+    <a class="btn btn--ghost" href="/tasks/" data-back title="Вернуться к доске задач">Назад к доске</a>
   </div>
 
   {% if created %}{{ status_done("Контакт добавлен в справочник.") }}{% endif %}

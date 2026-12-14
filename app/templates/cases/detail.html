@@ -12,6 +12,7 @@
 {% block content %}
 {% set fio = case.deceased_last_name ~ ' ' ~ case.deceased_first_name
    ~ (' ' ~ case.deceased_middle_name if case.deceased_middle_name else '') %}
+{% set is_details = tab == 'details' %}
 {% set is_requests = tab == 'requests' %}
 {% set is_rosreestr = tab == 'rosreestr' %}
 
@@ -19,16 +20,17 @@
   <div class="panel__head">
     <h1 class="panel__title">Дело № {{ case.case_number }} {{ fio }}</h1>
     <div class="calc__row">
-      <a class="btn btn--ghost" href="/cases/">Назад</a>
+      <a class="btn btn--ghost" href="/cases/" data-back>Назад</a>
     </div>
   </div>
 
   {# Вкладки — ссылки: состояние живёт в адресе (?tab=requests) и не зависит
-     от скриптов; активная помечена aria-current для чтения с экрана #}
+     от скриптов; активная ровно одна — выбранная, и помечена aria-current
+     для чтения с экрана #}
   <nav class="case-tabs" aria-label="Разделы карточки дела">
-    <a class="case-tabs__item{% if not is_requests %} is-active{% endif %}"
+    <a class="case-tabs__item{% if is_details %} is-active{% endif %}"
        href="/cases/{{ case.id }}"
-       {% if not is_requests %}aria-current="page"{% endif %}>Подробно</a>
+       {% if is_details %}aria-current="page"{% endif %}>Подробно</a>
     <a class="case-tabs__item{% if is_requests %} is-active{% endif %}"
        href="/cases/{{ case.id }}?tab=requests"
        {% if is_requests %}aria-current="page"{% endif %}>Запросы</a>

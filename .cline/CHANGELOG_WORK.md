@@ -8,6 +8,146 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 14.12.2026 — карточка ответа: надпись «Дата» сдвинута на два символа
+
+Требование: в карточке ответа Росреестра надпись к полю «Дата» сдвинуть
+вправо на два символа (как будто перед «Д» поставили два пробела); остальные
+поля и подписи — на прежних местах.
+
+`app/templates/rosreestr/detail.html` — в подписи поля «Дата»
+(`case-field__label case-field__label--action`) текст заменён на
+`<span>&nbsp;&nbsp;Дата</span>`: два неразрывных пробела перед «Д» сдвигают
+только эту надпись (обычные пробелы во flex-подписи схлопнулись бы). Кнопка
+просмотра, поле ввода, ширина колонки `case-field--doc` и остальная разметка
+не менялись; CSS не трогали.
+
+`tests/test_rosreestr.py::test_html_detail_pdf_preview_button` — проверка
+порядка ищет `<span>&nbsp;&nbsp;Дата</span>`.
+
+Проверки: не запускались по просьбе пользователя (проверит вручную).
+
+## 14.12.2026 — поиск наследодателя и «Поиск» Росреестра без учёта регистра
+
+Требование: поиск «Наследодатель» в реестре дел (`/cases/`, параметр
+`deceased`) и поле «Поиск» в «Ответах из Росреестра» (`/rosreestr/`, параметр
+`search`) не должны зависеть от регистра кириллицы; схема БД и интерфейс
+не меняются.
+
+Причина: база создана с `datcollate`/`datctype = 'C'`, поэтому `ILIKE` и
+`lower()` в PostgreSQL не сворачивают регистр кириллицы
+(`'Космонавтов' ILIKE '%космонавт%'` ложно). Как в «Базе знаний»
+(`templates_db`) и `tasks._matches_query`, сравнение делается в Python через
+`casefold()`.
+
+`app/repositories/case_repository.py` — условие по `deceased` убрано из
+`_conditions`; `list_cases(limit: int | None = None, offset: int = 0)` при
+`limit=None` не добавляет `LIMIT/OFFSET` (выборка целиком для фильтрации).
+`app/services/case_service.py` — при заданном `deceased` строки берутся из
+репозитория с прочими фильтрами и сортировкой, фильтруются в Python по
+`_fio_key`/`casefold()` (пробелы в запросе нормализуются), затем срез
+страницы и точный `total`. `app/repositories/rosreestr_repository.py` —
+SQL-условие `search` и `_like_pattern` убраны,
+`list_responses(limit: int | None = None, offset: int = 0)`.
+`app/services/rosreestr_response_service.py` — `_matches_search(item, needle)`
+по шести полям (`display_name`, `person_fio`, `cadastral_number`, `address`,
+`file_name`, `subject`) на `casefold()`; при заданном `search` — фильтрация
+в Python и срез, иначе прежний SQL-путь с пагинацией. Автопривязка
+(`rosreestr_link_service`) тоже стала регистронезависимой — она вызывает
+`case_service.list_cases(deceased=...)`. Устаревший JSON-API
+`CaseListParams.search` не тронут (по-прежнему SQL `ILIKE`).
+
+`tests/test_cases.py` — в `test_list_panel_filters_and_sorting` добавлены
+`deceased="петров"` и `deceased="ПЕТРОВ СЕМЁН"`; `tests/test_rosreestr.py` —
+в `test_import_autolinks_by_fio_and_api` добавлены `?search=СПРАВКА` и
+`?search=иванов`.
+
+Проверки: точечные прогоны `test_list_panel_filters_and_sorting` и
+`test_import_autolinks_by_fio_and_api` — passed (вывод снят из временных
+файлов: shell integration терминала не отдавала результат).
+
+## 14.12.2026 — «База знаний»: кнопки строки поиска у правого края
+
+Требование: кнопки «Найти», «Сбросить фильтр», «Добавить» и «Добавить раздел»
+(кнопка со знаком «+») сдвинуть к правой стороне страницы; раньше они шли
+сразу после поля «Поиск по тегам».
+
+`app/static/css/styles.css` — третья колонка сетки `.calc__form .cards`
+стала `1fr` вместо `max-content`, а
+`.calc__form .cards > .field:last-child > .calc__row` получила
+`justify-content: flex-end`: колонка занимает остаток строки, кнопки прижаты
+к правому краю панели. На окнах до 1240px ряд кнопок по-прежнему переносится
+под поля целиком (медиазапрос) и тоже выровнен вправо.
+`app/templates/templates_db/index.html` — обновлён комментарий к строке
+поиска. `app/templates/base.html` — `styles.css?v=54`.
+
+Документы: `docs/modules/templates_db.md`, `memory-bank/activeContext.md`,
+`memory-bank/progress.md`.
+
+**Проверки:** парность скобок `styles.css` — 385/385; headless Chrome на
+макете с настоящим `styles.css`: окно 1366px — колонки `400px 300px 488px`,
+ряд кнопок `justify-content: flow-end`, зазор от последней кнопки до правого
+края ряда 0px; окно 1024px — медиазапрос переносит кнопки под поля, ряд тоже
+`flow-end`, зазор 0px; Jinja-разбор изменённых шаблонов — OK;
+`git diff --check` — чисто.
+
+## 14.12.2026 — карточка дела: активна только выбранная вкладка
+
+Требование: на вкладках «Подробно» / «Запросы» / «Росреестр» карточки
+наследственного дела активным должен быть заголовок только выбранной
+вкладки. Причина ошибки — в `app/templates/cases/detail.html` вкладка
+«Подробно» проверялась условием `not is_requests`: при `?tab=rosreestr`
+она оставалась активной вместе с «Росреестром».
+
+`app/templates/cases/detail.html` — добавлен явный признак
+`is_details = tab == 'details'`; «Подробно» получает `is-active` и
+`aria-current="page"` только при `details`, «Запросы» — при `requests`,
+«Росреестр» — при `rosreestr`.
+
+`tests/test_cases.py::test_html_detail_tabs` — проверяет все три вкладки и
+неизвестный `tab=junk`: в `.case-tabs` ровно один `is-active`, один
+`aria-current="page"` и активна именно выбранная вкладка.
+`docs/modules/cases.md` — описаны три вкладки и единственная активная.
+
+Проверки: `pytest tests/test_cases.py::test_html_detail_tabs` и
+`tests/test_rosreestr.py::test_html_list_detail_and_case_tab` — 2 passed;
+`git diff --check` — чисто.
+
+## 14.12.2026 — кнопки «Назад»: возврат по истории браузера (`data-back`)
+
+Требование: кнопки «Назад» в портале возвращают на предыдущую страницу
+браузера, а не на жёстко прописанный `href`. Дополнение пользователя: для
+страниц с POST-редиректом на ту же страницу (например, «Корзина» →
+`/tasks/trash?restored=1`) проверять referrer и отдавать обычный переход
+по `href`.
+
+`app/static/js/app.js` — второй IIFE: делегированный обработчик клика по
+`[data-back]` (обходит предков от `event.target`). Если `history.length > 1`,
+`document.referrer` задан и путь referrer не совпадает с текущим (другой
+origin/host или pathname), делается `preventDefault()` и `history.back()`.
+Иначе (нет истории, прямой вход/закладка, referrer пуст или ведёт на тот же
+pathname после `POST` → `303` на `?restored=1`/`?purged=1`) ссылка работает
+обычно по `href`. Клики с Ctrl/Cmd/Shift/Alt не перехватываются. Ссылки
+пагинации (`?page=N-1`) не тронуты — они листают список, а не историю.
+
+`app/templates/cases/detail.html`, `rosreestr/detail.html`,
+`tasks/contacts.html`, `tasks/trash.html`, `templates_db/block_view.html` —
+на кнопки «Назад» добавлен `data-back`, `href` сохранён запасным адресом.
+`app/templates/base.html` — `js/app.js?v=1`.
+
+Проверки: `node --check app/static/js/app.js` — код 0, `python -m compileall -q
+app` — код 0, разбор всех 44 Jinja-шаблонов, `git diff --check` — чисто.
+Точечно прогнаны `tests/test_cases.py::test_html_detail_tabs`,
+`test_html_list_pager_above_and_below_table` и
+`tests/test_rosreestr.py::test_html_list_detail_and_case_tab` — 3 passed. В
+`tests/test_cases.py` проверяется `data-back` и `href` у кнопки карточки дела
+и отсутствие `data-back` в пагинации реестра; в `tests/test_rosreestr.py` —
+кнопка карточки ответа.
+
+Документы: `docs/modules/cases.md`, `rosreestr.md`, `tasks.md`,
+`templates_db.md` (включая таблицу скриптов и версию `app.js?v=1`),
+`.cline/PROJECT_MAP.md`, `.cline/CONVENTIONS.md`, `memory-bank/activeContext.md`,
+`memory-bank/progress.md`.
+
 ## 14.12.2026 — карточка ответа: «Тип документа» по одной вертикали, «№ дела» шире на 40%
 
 Требование: в карточке просмотра документа левый край поля «Тип документа»

@@ -6,30 +6,24 @@
 """
 from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.case import Case
 from app.models.rosreestr import Property, RosreestrResponse
 
 
-def _like_pattern(search: str) -> str:
-    """Шаблон ILIKE: символы % и _ в запросе ищутся буквально."""
-    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
 def _conditions(
     *,
     doc_type: str | None = None,
     status: str | None = None,
-    search: str | None = None,
 ) -> list[ColumnElement[bool]]:
     """Условия фильтра и поиска — общие для выборки строк и подсчёта total.
 
     ``status = linked`` — у ответа есть дело, ``unlinked`` — дела нет.
-    Поиск идёт по человеческому имени документа, ФИО наследодателя,
-    кадастровому номеру, адресу, имени файла и теме письма.
+    Поиска по тексту здесь нет: регистр кириллицы в PostgreSQL с локалью C
+    не сворачивается, поэтому совпадения по полям ищет сервис
+    (rosreestr_response_service.list_responses).
     """
     conditions: list[ColumnElement[bool]] = []
     if doc_type:
@@ -38,40 +32,32 @@ def _conditions(
         conditions.append(RosreestrResponse.case_id.is_not(None))
     elif status == "unlinked":
         conditions.append(RosreestrResponse.case_id.is_(None))
-    if search:
-        pattern = _like_pattern(search)
-        conditions.append(
-            or_(
-                RosreestrResponse.display_name.ilike(pattern, escape="\\"),
-                RosreestrResponse.person_fio.ilike(pattern, escape="\\"),
-                RosreestrResponse.cadastral_number.ilike(pattern, escape="\\"),
-                RosreestrResponse.address.ilike(pattern, escape="\\"),
-                RosreestrResponse.file_name.ilike(pattern, escape="\\"),
-                RosreestrResponse.subject.ilike(pattern, escape="\\"),
-            )
-        )
     return conditions
 
 
 async def list_responses(
     db: AsyncSession,
     *,
-    limit: int,
-    offset: int,
+    limit: int | None = None,
+    offset: int = 0,
     **filters: Any,
 ) -> list[RosreestrResponse]:
-    """Порция ответов: свежие сверху, затем по id для устойчивости."""
+    """Порция ответов: свежие сверху, затем по id для устойчивости.
+
+    ``limit`` не задан — возвращаются все строки под условиями: так сервис
+    ищет совпадения по тексту в Python.
+    """
     stmt = select(RosreestrResponse)
     conditions = _conditions(**filters)
     if conditions:
         stmt = stmt.where(*conditions)
-    stmt = (
-        stmt.order_by(
-            RosreestrResponse.received_at.desc(), RosreestrResponse.id.desc()
-        )
-        .limit(limit)
-        .offset(offset)
+    stmt = stmt.order_by(
+        RosreestrResponse.received_at.desc(), RosreestrResponse.id.desc()
     )
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    if offset:
+        stmt = stmt.offset(offset)
     return list((await db.scalars(stmt)).all())
 
 

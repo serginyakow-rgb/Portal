@@ -51,3 +51,61 @@
     });
   });
 })();
+
+// data-back — кнопка «Назад» возвращает на предыдущую страницу браузерной
+// истории, а не на жёстко заданный адрес. href остаётся запасным адресом:
+// без скрипта, при открытии в новой вкладке и когда возвращаться некуда
+// (истории нет, страница открыта по прямому адресу или предыдущая запись —
+// эта же страница после POST-редиректа, например «Корзина» →
+// /tasks/trash?restored=1), переход идёт по href.
+(function () {
+  "use strict";
+
+  function backTarget(clicked) {
+    var node = clicked;
+    while (node && node !== document) {
+      if (node.nodeType === 1 && node.hasAttribute("data-back")) {
+        return node;
+      }
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  // После POST → 303 на ту же страницу (например, ?saved=1 или ?restored=1)
+  // referrer указывает на тот же путь: history.back() вернул бы на эту же
+  // страницу без параметров, поэтому такой случай отдаём обычному href.
+  function isSamePageReferrer() {
+    if (!document.referrer) {
+      return false;
+    }
+    var referrer = document.createElement("a");
+    referrer.href = document.referrer;
+    return (
+      referrer.protocol === window.location.protocol &&
+      referrer.host === window.location.host &&
+      referrer.pathname === window.location.pathname
+    );
+  }
+
+  document.addEventListener("click", function (event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    // Ctrl/Cmd/Shift/Alt — открытие в новой вкладке/окне: не мешаем ссылке
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+
+    if (!backTarget(event.target)) {
+      return;
+    }
+
+    if (window.history.length <= 1 || !document.referrer || isSamePageReferrer()) {
+      return;
+    }
+
+    event.preventDefault();
+    window.history.back();
+  });
+})();

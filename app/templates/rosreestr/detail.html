@@ -22,7 +22,7 @@
   <div class="panel__head">
     <h1 class="panel__title">{{ response.display_name or response.file_name }}</h1>
     <div class="calc__row">
-      <a class="btn btn--ghost" href="/rosreestr/">Назад</a>
+      <a class="btn btn--ghost" href="/rosreestr/" data-back>Назад</a>
       {% if response.stored_path %}
       <a class="btn btn--primary" href="/rosreestr/{{ response.id }}/download">Скачать архив</a>
       {% endif %}
@@ -57,21 +57,32 @@
   <div class="case-card">
     <div class="case-card__title">Документ</div>
     <div class="case-card__body">
-      {# Кнопка «Просмотр документа» — перед надписью «Тип документа», в самой
-         колонке подписи: открывает PDF из сохранённого архива в новой вкладке
-         (маршрут /files/archive-pdf, app/services/file_preview.py). Колонка
-         подписи остаётся общей ширины (--case-label-w), поэтому поле ввода
-         «Тип документа» начинается на одной вертикали с «Кадастровым номером»,
-         «Адресом объекта» и «Именем файла». Нет архива или в нём нет PDF —
-         кнопки нет. #}
+      {# Первая строка: поле «Дата» с кнопкой «Просмотр документа» — кнопка
+         стоит в колонке подписи перед надписью «Дата» и открывает PDF из
+         сохранённого архива в новой вкладке (маршрут /files/archive-pdf,
+         app/services/file_preview.py); за полем идёт «Тип документа». Кнопка
+         не сдвигает поле: колонка подписи та же (--case-label-w), поэтому
+         «Дата» и «Кадастровый номер» начинаются на одной вертикали и одной
+         ширины, как и «Тип документа» с «Типом объекта». Нет архива или в нём
+         нет PDF — кнопки нет. #}
       <div class="case-row">
-        <div class="case-field case-field--grow">
+        {# «Дата» — ширина как у «Кадастрового номера» (case-field--doc, 152px);
+           только дата, без времени — как в столбце «Дата» списка.
+           Надпись сдвинута вправо на два символа: перед «Д» стоят два &nbsp;,
+           остальные поля и подписи на прежних местах #}
+        <div class="case-field case-field--doc">
           <span class="case-field__label case-field__label--action">
             {% if preview_url %}<a class="btn btn--ghost btn--icon" href="{{ preview_url }}" target="_blank" rel="noopener"
                title="Просмотр документа (PDF файл из ответа)"
                aria-label="Просмотр документа (PDF файл из ответа)">{{ icon_eye(18) }}</a>{% endif %}
-            <span>Тип документа</span>
+            <span>&nbsp;&nbsp;Дата</span>
           </span>
+          <input type="text" disabled class="mono" value="{{ response.received_at.strftime('%d.%m.%Y') }}">
+        </div>
+        {# «Тип документа» — тот же модификатор --grow, что у «Типа объекта»:
+           поле тянется на остаток строки #}
+        <div class="case-field case-field--grow">
+          <span class="case-field__label">Тип документа</span>
           <input type="text" disabled value="{{ display_titles.get(response.doc_type or '', response.doc_type or 'Не определён') }}">
         </div>
       </div>
@@ -135,7 +146,9 @@
         <button class="btn btn--primary" type="submit">Связать</button>
       </form>
       {% if response.person_fio and not candidates %}
-      <p class="panel__hint">По ФИО наследодателя подходящих дел не найдено — укажите номер дела вручную.</p>
+      {# Подсказка — во всю ширину карточки (12 колонок .case-card__body),
+         иначе текст лежит в одной колонке сетки и переносится по слогам #}
+      <p class="panel__hint case-field--12">По ФИО наследодателя подходящих дел не найдено — укажите номер дела вручную.</p>
       {% endif %}
       {% for candidate in candidates %}
       <form class="case-field case-field--12 case-field--folder"

@@ -502,6 +502,13 @@ async def test_import_autolinks_by_fio_and_api(
     found = (await client.get(f"{API}?search=02:59:000000:1")).json()
     assert found["total"] == 1
 
+    # Поиск не зависит от регистра: образец «СПРАВКА»/«иванов» находит
+    # документ «Справка о правах … Иванов И.И.»
+    upper = (await client.get(f"{API}?search=СПРАВКА")).json()
+    assert upper["total"] == 1
+    lower = (await client.get(f"{API}?search=иванов")).json()
+    assert lower["total"] == 1
+
     download = await client.get(f"{API}/{response_id}/download")
     assert download.status_code == 200
     assert download.content[:2] == b"PK"
@@ -2223,6 +2230,9 @@ async def test_html_list_detail_and_case_tab(
 
     detail = await client.get(f"/rosreestr/{response_id}")
     assert detail.status_code == 200
+    # «Назад» возвращает по истории браузера (data-back, app.js), href остаётся
+    # запасным адресом для браузера без скрипта и открытия в новой вкладке
+    assert '<a class="btn btn--ghost" href="/rosreestr/" data-back>Назад</a>' in detail.text
     # Блок «Объекты недвижимости» из карточки ответа убран: объекты остаются
     # в карточке дела, а в ответе видны только реквизиты документа
     assert "Объекты недвижимости" not in detail.text
@@ -2246,7 +2256,7 @@ async def test_html_detail_pdf_preview_button(
     session_maker: async_sessionmaker,
     client: AsyncClient,
 ) -> None:
-    """В строке «Тип документа» — кнопка просмотра PDF из сохранённого архива.
+    """В первой строке блока «Документ»: кнопка просмотра PDF, «Дата», «Тип документа».
 
     Кнопка открывает общий маршрут /files/archive-pdf в новой вкладке и
     отдаёт PDF из ZIP; у архива без PDF её нет — ссылка вела бы в 404.
@@ -2267,24 +2277,31 @@ async def test_html_detail_pdf_preview_button(
         )
         xml_only, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
         with_pdf_id, without_pdf_id = with_pdf.id, xml_only.id
+        # В поле «Дата» — только дата, без времени (как столбец «Дата» списка)
+        date_shown = with_pdf.received_at.strftime("%d.%m.%Y")
 
     page = await client.get(f"/rosreestr/{with_pdf_id}")
     assert page.status_code == 200
     assert "Тип документа" in page.text
     assert 'title="Просмотр документа (PDF файл из ответа)"' in page.text
     assert 'target="_blank"' in page.text
-    # Кнопка стоит в колонке подписи перед надписью «Тип документа»:
-    # поле собрано из .case-field, поэтому ввод начинается на той же
-    # вертикали, что у «Кадастрового номера», «Адреса объекта» и «Имени файла»
+    # Кнопка — в колонке подписи «Дата», перед надписью; за «Датой» идёт
+    # «Тип документа». Поле «Дата» шириной как «Кадастровый номер»
+    # (case-field--doc), «Тип документа» — тот же --grow, что у «Типа объекта»;
+    # отдельным элементом строки кнопка не стоит и поля не сдвигает
     label_at = page.text.index("Тип документа")
     row_at = page.text.rindex('class="case-row"', 0, label_at)
     doc_row = page.text[row_at:page.text.index('class="case-row"', label_at)]
     assert 'class="case-field__label case-field__label--action"' in doc_row
-    assert "case-field case-field--grow" in doc_row
+    assert 'class="case-field case-field--doc"' in doc_row
+    assert 'class="case-field case-field--grow"' in doc_row
     assert "case-card__actions" not in doc_row
+    assert f'class="mono" value="{date_shown}"' in doc_row
     assert (
-        doc_row.index('class="btn btn--ghost btn--icon"')
+        doc_row.index('class="case-field case-field--doc"')
+        < doc_row.index('class="btn btn--ghost btn--icon"')
         < doc_row.index('title="Просмотр документа (PDF файл из ответа)"')
+        < doc_row.index("<span>&nbsp;&nbsp;Дата</span>")
         < doc_row.index("Тип документа")
     )
     token = page.text.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
@@ -2306,7 +2323,7 @@ async def test_html_list_pdf_preview_column(
 ) -> None:
     """В списке первый столбец — кнопка просмотра PDF из архива, без заголовка.
 
-    Столбец стоит перед «Получено» и подписи не выводит (пустая ячейка th
+    Столбец стоит перед «Дата» и подписи не выводит (пустая ячейка th
     с aria-label); кнопка-глаз открывает тот же общий маршрут
     /files/archive-pdf в новой вкладке и отдаёт PDF из ZIP. У ответа без PDF
     в архиве на месте кнопки тире — ссылки в 404 нет.
@@ -2337,13 +2354,13 @@ async def test_html_list_pdf_preview_column(
     assert ths[0][1].strip() == ""
     assert [text.strip() for _, text in ths] == [
         "",
-        "Получено",
+        "Дата",
         "Документ",
         "Объект",
         "Дело",
     ]
 
-    # Строки таблицы: кнопка — в первом столбце, перед «Получено»
+    # Строки таблицы: кнопка — в первом столбце, перед «Дата»
     rows = re.findall(r"<tr>(.*?)</tr>", page.text, re.S)
     cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
     cells = [row for row in cells if row]
@@ -2387,6 +2404,15 @@ async def test_html_link_form_by_number(
         response, _ = await import_xml(db, VYPISKA_XML)
         response_id = response.id
         assert response.case_id is None
+
+    # До привязки: подходящих дел по ФИО нет — подсказка во всю ширину
+    # карточки (12 колонок сетки), а не в одной колонке
+    unlinked_page = await client.get(f"/rosreestr/{response_id}")
+    assert unlinked_page.status_code == 200
+    assert (
+        "По ФИО наследодателя подходящих дел не найдено" in unlinked_page.text
+    )
+    assert 'class="panel__hint case-field--12"' in unlinked_page.text
 
     reply = await client.post(
         f"/rosreestr/{response_id}/link", data={"case_number": "55/2026"}

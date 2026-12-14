@@ -19,9 +19,9 @@ RESPONSE_STATUSES: tuple[str, ...] = ("linked", "unlinked")
 LINK_SOURCES: tuple[str, ...] = ("auto_fio", "auto_cadastral", "manual")
 
 LINK_SOURCE_LABELS: dict[str, str] = {
-    "auto_fio": "автоматически по ФИО",
-    "auto_cadastral": "автоматически по кадастровому номеру",
-    "manual": "вручную",
+    "auto_fio": "связано по ФИО",
+    "auto_cadastral": "связано по кад. номеру",
+    "manual": "связано вручную",
 }
 
 

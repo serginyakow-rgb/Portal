@@ -619,7 +619,7 @@ def parse_attachment(file_name: str, data: bytes) -> ParsedDocument:
         doc_type=doc_type,
         method=method,
         root_tag=root_tag,
-        display_name=display_name(name, doc_type),
+        display_name=display_name(name, doc_type, person_fio),
         member=member,
         document_date=_member_date(member),
         archive_date=archive_date,

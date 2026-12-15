@@ -74,22 +74,6 @@ def _int_param(value: str | None) -> int:
         return 0
 
 
-def _preview_links(items: list[RosreestrResponse]) -> dict[int, str]:
-    """Ссылки просмотра PDF для строк списка: id ответа → адрес страницы.
-
-    Считается один раз на страницу: `preview_url` читает оглавление архива,
-    поэтому вызов уходит в рабочий поток (`asyncio.to_thread`) — пятнадцать
-    файлов не держат событийный цикл. Ответ без архива или без PDF в ссылки
-    не попадает: в строке будет тире, а не кнопка.
-    """
-    links: dict[int, str] = {}
-    for item in items:
-        url = file_preview.preview_url(rosreestr_response_service.file_path(item))
-        if url:
-            links[item.id] = url
-    return links
-
-
 def _render_list(
     request: Request,
     user: User,
@@ -171,7 +155,9 @@ async def rosreestr_list(
     items, total, numbers = await rosreestr_response_service.list_responses(
         db, params
     )
-    preview_urls = await asyncio.to_thread(_preview_links, items)
+    preview_urls = await asyncio.to_thread(
+        rosreestr_response_service.preview_links, items
+    )
     pages = max(1, math.ceil(total / PAGE_SIZE))
     sync_result = (
         {

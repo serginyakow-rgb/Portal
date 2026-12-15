@@ -11,6 +11,7 @@ POST, поэтому правка и удаление — POST-маршруты 
 добавляет профиль, роль и метку «Задачи» из request.state — без них base.html
 прячет пункты «Мой профиль», «Настройки» и «Выйти».
 """
+import asyncio
 import math
 from datetime import datetime
 from typing import Annotated, Any
@@ -22,7 +23,6 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.adapters.rosreestr_rules import DISPLAY_TITLES
 from app.core.case_folder import (
     FolderError,
     build_folder_name,
@@ -622,6 +622,15 @@ async def cases_detail(
         if tab_name == "rosreestr"
         else []
     )
+    # Ссылки просмотра PDF для таблицы ответов — те же кнопки, что в списке
+    # «Ответы из Росреестра»; оглавление архивов читается в рабочем потоке
+    preview_urls = (
+        await asyncio.to_thread(
+            rosreestr_response_service.preview_links, responses
+        )
+        if tab_name == "rosreestr"
+        else {}
+    )
     properties = (
         await rosreestr_response_service.list_properties(db, case.id)
         if tab_name == "rosreestr"
@@ -635,10 +644,8 @@ async def cases_detail(
         case=case,
         tab=tab_name,
         responses=responses,
+        preview_urls=preview_urls,
         properties=properties,
-        # Вкладка «Росреестр»: тип документа — стандартным названием,
-        # как в списке ответов и карточке ответа (не внутренним ключом)
-        display_titles=DISPLAY_TITLES,
         folder_name=folder_name,
         folder_name_error=folder_name_error,
         folder_base=inheritance_export.get_default_directory(),

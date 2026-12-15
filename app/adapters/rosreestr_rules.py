@@ -16,7 +16,9 @@
 
 Классификация не использует имя файла и текстовые значения — только
 структуру XML. Имя файла нужно лишь для ``display_name`` (раздел 11
-документа): заголовок типа плюс адрес или «Фамилия И.О.».
+документа): заголовок типа плюс адрес или «Фамилия И.О.». Исключение —
+справка о правах отдельного лица: её ФИО показывается полностью, без
+сокращения до инициалов (из ``person_fio`` XML, иначе из хвоста имени).
 """
 from __future__ import annotations
 
@@ -137,16 +139,30 @@ def classify_document(
     return None, "none"
 
 
-def display_name(file_name: str, doc_type: str | None) -> str:
-    """Человеческое имя документа: заголовок типа и адрес или «Фамилия И.О.».
+def display_name(
+    file_name: str, doc_type: str | None, person_fio: str | None = None
+) -> str:
+    """Человеческое имя документа: заголовок типа и адрес или ФИО.
+
+    Хвост имени файла — адрес объекта, а у справки о правах отдельного лица
+    ФИО. Здесь оно показывается полностью: из ``person_fio`` (XML), если
+    передано, иначе как записано в имени файла. Если ФИО есть, а имя файла
+    произвольное (не по шаблону), имя документа всё равно собирается из
+    заголовка и ФИО. Остальные типы с хвостом-ФИО сокращают его до
+    «Фамилия И.О.» по правилам раздела 11.
 
     Имя не по шаблону ``<тип>_<дата>_<объект>`` не трогаем: вернуть его как
-    есть. Пустое имя и неизвестный тип тоже не переименовываются.
+    есть (кроме справки о правах с известным ФИО, см. выше). Пустое имя
+    и неизвестный тип тоже не переименовываются.
     """
     original = (file_name or "").strip()
+    title = DISPLAY_TITLES.get(doc_type or "", doc_type or "")
+    full_fio = " ".join((person_fio or "").split())
+    person_rights = doc_type == DOC_TYPE_PERSON_RIGHTS
+    if person_rights and full_fio:
+        return f"{title} {full_fio}".strip()
     if not original:
         return doc_type or ""
-    title = DISPLAY_TITLES.get(doc_type or "", doc_type or "")
     base = COPY_RE.sub(
         "", re.sub(r"\.(?:zip|xml)$", "", original, flags=re.IGNORECASE)
     )
@@ -159,7 +175,7 @@ def display_name(file_name: str, doc_type: str | None) -> str:
         if not DATE_RE.match(part) and part.lower() not in OBJECT_WORDS
     )
     tail = re.sub(r"\s+([,;])", r"\1", " ".join(tail.split())).strip(" ,;")
-    if tail and FIO_RE.match(tail):
+    if tail and FIO_RE.match(tail) and not person_rights:
         words = tail.split()
         tail = f"{words[0]} {''.join(word[0].upper() + '.' for word in words[1:3])}"
     return f"{title} {tail}".strip() if title else original

@@ -789,6 +789,50 @@ async def test_html_detail_shows_end_date_and_transfer(client: AsyncClient) -> N
     assert fragment.count("</div>") == 1
 
 
+async def test_html_detail_title_with_death_date(client: AsyncClient) -> None:
+    """Заголовок карточки: к номеру и ФИО добавлена дата смерти наследодателя.
+
+    «Дело № … ФИО (дата смерти ДД.ММ.ГГГГ г.)» — формат даты как в полях
+    карточки. Без даты смерти заголовок прежний, без скобок. Заголовок стоит
+    в шапке панели, поэтому одинаков на всех вкладках дела.
+    """
+    with_date = await create_case(
+        client,
+        case_number="44187267-244/2026",
+        deceased_last_name="Любина",
+        deceased_first_name="Ирина",
+        deceased_middle_name="Семеновна",
+        deceased_death_date="2026-11-14",
+    )
+    expected = (
+        '<h1 class="panel__title">Дело № 44187267-244/2026 '
+        "Любина Ирина Семеновна (дата смерти 14.11.2026 г.)</h1>"
+    )
+    for url in (
+        f"/cases/{with_date['id']}",
+        f"/cases/{with_date['id']}?tab=requests",
+        f"/cases/{with_date['id']}?tab=rosreestr",
+    ):
+        response = await client.get(url)
+        assert response.status_code == 200
+        assert expected in response.text
+
+    without_date = await create_case(
+        client,
+        case_number="12/2026",
+        deceased_last_name="Иванов",
+        deceased_first_name="Иван",
+        deceased_middle_name="Иванович",
+    )
+    page = await client.get(f"/cases/{without_date['id']}")
+    assert page.status_code == 200
+    assert (
+        '<h1 class="panel__title">Дело № 12/2026 Иванов Иван Иванович</h1>'
+        in page.text
+    )
+    assert "(дата смерти" not in page.text
+
+
 async def test_html_detail_tabs(client: AsyncClient) -> None:
     """Карточка дела: вкладки «Подробно» / «Запросы» / «Росреестр» в адресе.
 

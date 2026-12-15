@@ -1,12 +1,14 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon_eye, status_warn, status_done %}
+{% from "_macros.html" import icon_eye, icon_download, status_warn, status_done %}
 
 {# Ответы из Росреестра: письма с ZIP-архивами, их тип, первый объект
    (кадастровый номер и вид объекта; адрес не дублируется — он есть в
-   названии документа) и связанное дело. Первый столбец — кнопка-глаз
-   просмотра PDF из архива в новой вкладке, без заголовка (перед «Получено»):
-   ссылки для строк строит rosreestr_list (preview_urls,
-   app/services/file_preview.py), у ответов без PDF на месте кнопки — тире.
+   названии документа) и связанное дело. Первый столбец — кнопки действий
+   без заголовка (перед «Дата»): глаз открывает PDF из архива в новой
+   вкладке — ссылки для строк строит rosreestr_list (preview_urls,
+   app/services/file_preview.py), за ним кнопка скачивания архива по тому же
+   маршруту, что «Скачать архив» в карточке (/rosreestr/{id}/download).
+   У ответа без PDF остаётся только скачивание, без файла — тире.
    Проверка почты и загрузка ZIP —
    POST-формы в шапке; результат приходит в адресе страницы (PRG). Панель
    фильтров обновляет список сама (data-autosubmit — app.js), кнопка
@@ -122,9 +124,9 @@
     <table class="table table--registry table--rosreestr">
       <thead>
         <tr>
-          {# У первого столбца подписи нет: в нём только кнопка-глаз. Ячейка th
-             остаётся ради сетки таблицы (table-layout: fixed), а название
-             столбца для чтения с экрана даёт aria-label #}
+          {# У первого столбца подписи нет: в нём кнопки просмотра и скачивания.
+             Ячейка th остаётся ради сетки таблицы (table-layout: fixed),
+             а название столбца для чтения с экрана даёт aria-label #}
           <th aria-label="Просмотр"></th>
           <th>Дата</th>
           <th>Документ</th>
@@ -137,14 +139,22 @@
         <tr>
           {# PDF из сохранённого архива: та же кнопка и тот же общий маршрут,
              что в карточке ответа (/files/archive-pdf); ссылка подписана
-             и живёт час. Нет архива или PDF в нём — тире #}
+             и живёт час. За ней — кнопка скачивания архива: маршрут тот же,
+             что у «Скачать архив» в карточке (/rosreestr/{id}/download),
+             файл браузер сохраняет под коротким именем. Кнопок нет — тире #}
           <td>
             {% if preview_urls.get(item.id) %}
             <a class="btn btn--ghost btn--icon" href="{{ preview_urls.get(item.id) }}"
                target="_blank" rel="noopener"
                title="Просмотр документа (PDF файл из ответа)"
                aria-label="Просмотр документа: {{ item.display_name or item.file_name }}">{{ icon_eye(16) }}</a>
-            {% else %}—{% endif %}
+            {% endif %}
+            {% if item.stored_path %}
+            <a class="btn btn--ghost btn--icon" href="/rosreestr/{{ item.id }}/download"
+               title="Скачать архив"
+               aria-label="Скачать архив: {{ item.display_name or item.file_name }}">{{ icon_download(16) }}</a>
+            {% endif %}
+            {% if not preview_urls.get(item.id) and not item.stored_path %}—{% endif %}
           </td>
           <td class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</td>
           <td>

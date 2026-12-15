@@ -8,6 +8,216 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 15.12.2026 — вкладка «Росреестр» карточки дела: кнопки просмотра и скачивания
+
+Требование: в таблице «Ответы из Росреестра» вкладки «Росреестр» карточки
+наследственного дела перед столбцом «Дата» добавить кнопки «Просмотр
+документа» и «Скачать архив» с теми же свойствами и функционалом, что
+аналогичные кнопки в списке раздела «Ответы из Росреестра».
+
+`app/services/rosreestr_response_service.py` — `preview_links(items)`:
+расчёт ссылок просмотра (`id ответа → /files/archive-pdf?token=…`) перенесён
+из `_preview_links` в `app/web/rosreestr_routes.py`; один расчёт на список
+и на вкладку дела. `app/web/rosreestr_routes.py` — `rosreestr_list` вызывает
+`rosreestr_response_service.preview_links`, локальная `_preview_links` удалена.
+
+`app/web/routes.py` — `cases_detail` считает `preview_urls`
+(`asyncio.to_thread(preview_links, responses)`) только для вкладки
+«Росреестр» и передаёт в шаблон; добавлен `import asyncio`.
+
+`app/templates/cases/detail.html` — в таблице «Ответы из Росреестра» первым
+столбцом `<th aria-label="Просмотр"></th>` и ячейка `.table__actions` с теми
+же кнопками, что в `rosreestr/list.html`: глаз (`/files/archive-pdf?token=…`,
+`target="_blank" rel="noopener"`, title/aria-label) при наличии PDF в архиве,
+скачивание (`/rosreestr/{id}/download`, title «Скачать архив») при
+`stored_path`, иначе тире. Импорт макросов `icon_eye`, `icon_download`.
+
+`app/static/css/styles.css` — `.table__actions { white-space: nowrap; }`;
+`app/templates/base.html` — `styles.css?v=56`.
+
+Тесты `tests/test_rosreestr.py`: `test_html_list_detail_and_case_tab` и
+`test_case_rosreestr_tab_columns` — четыре столбца (`["", "Дата", "Документ",
+"Объект"]`, `aria-label="Просмотр"` в шапке); новый
+`test_case_rosreestr_tab_preview_buttons` — кнопки, порядок «глаз → скачивание»,
+токен открывает тот же PDF, без PDF только скачивание, без архива тире.
+
+Проверки: `py_compile`, компиляция Jinja — чисто; целевые 7 тестов — passed;
+весь `tests/test_rosreestr.py` + `tests/test_cases.py` — 1 skipped (реальные
+архивы), остальные passed.
+
+Документы: `docs/modules/cases.md`, `docs/modules/rosreestr.md`,
+`memory-bank/activeContext.md`, `memory-bank/progress.md`.
+
+## 15.12.2026 — вкладка «Росреестр» карточки дела: «Дата», без «Тип» и адреса
+
+Требование: в карточке наследственного дела на вкладке «Росреестр» в столбце
+«Объект» убрать адрес объекта под кадастровым номером; убрать столбец «Тип»;
+столбец «Получено» переименовать в «Дата» и показывать дату документа по тем
+же правилам, что столбец «Дата» в списке раздела «Ответы из Росреестра».
+Блок «Объекты недвижимости» не менялся.
+
+`app/templates/cases/detail.html` — в таблице «Ответы из Росреестра» три
+столбца: «Дата», «Документ», «Объект». Дата — `item.received_at` в формате
+`%d.%m.%Y`, то же выражение, что в `rosreestr/list.html` (правила совпадали,
+поэтому менялась только подпись). Ячейка «Тип» (`display_titles`) удалена;
+в «Объекте» остался только кадастровый номер (`—`, если пуст), блок адреса
+`.panel__hint` убран.
+
+`app/web/routes.py` — `cases_detail` больше не передаёт `display_titles` и не
+импортирует `DISPLAY_TITLES`: в шаблоне он больше не используется. Список и
+карточка ответа Росреестра по-прежнему показывают подписи типов из
+`DISPLAY_TITLES` через свои маршруты.
+
+Тесты `tests/test_rosreestr.py`: обновлён `test_html_list_detail_and_case_tab`
+(заголовки `Дата / Документ / Объект`), новый `test_case_rosreestr_tab_columns`
+(кадастровый номер без адреса и типа объекта, дата совпадает со столбцом
+«Дата» в `/rosreestr/`, блок «Объекты недвижимости» прежний).
+
+Проверки: baseline 3 passed (`test_html_list_detail_and_case_tab`,
+`test_html_delete_property_from_case_card`, `test_cases.py::test_html_detail_tabs`);
+после правок те же три + `test_case_rosreestr_tab_columns` — 4 passed;
+дополнительно `test_html_detail_shows_end_date_and_transfer`,
+`test_html_detail_title_with_death_date`,
+`test_html_document_fields_in_form_and_card`, `test_html_create_redirects_to_card`
+— 4 passed; компиляция всех шаблонов Jinja, `py_compile`, `git diff --check` —
+чисто.
+
+Документы: `docs/modules/rosreestr.md`, `docs/modules/cases.md`,
+`memory-bank/activeContext.md`, `memory-bank/progress.md`.
+
+## 15.12.2026 — карточка дела: дата смерти в заголовке
+
+Требование: в заголовке карточки наследственного дела рядом с номером и ФИО
+наследодателя показывать дату смерти — «Дело № 44187267-244/2026 Любина
+Ирина Семеновна (дата смерти 14.11.2026 г.)».
+
+`app/templates/cases/detail.html` — рядом с `fio` вычисляются
+`death_date_text` (`deceased_death_date` в формате `%d.%m.%Y`) и
+`case_title`; `<h1 class="panel__title">` выводит `case_title`. Без даты
+смерти — прежний «Дело № … ФИО», без скобок. Заголовок в шапке панели,
+поэтому одинаков на всех вкладках («Подробно» / «Запросы» / «Росреестр»).
+`<title>` страницы не менялся. Модель, JSON-API, маршруты, миграции, CSS и
+версия статики не затронуты.
+
+Тесты `tests/test_cases.py`: новый `test_html_detail_title_with_death_date`
+(заголовок с датой на всех вкладках; без даты — прежний вид).
+
+Проверки: не запускались по просьбе заказчика (проверит сам).
+
+Документы: `docs/modules/cases.md`, `memory-bank/activeContext.md`,
+`memory-bank/progress.md`.
+
+## 15.12.2026 — справка о правах отдельного лица: полное ФИО в названии
+
+Требование: у документов типа «Справка о правах отдельного лица» в названии
+(в списке «Ответы из Росреестра» и в шапке карточки) показывать ФИО
+полностью — «Любина Ирина Семеновна» вместо «Любина И.С.».
+
+`app/adapters/rosreestr_rules.py` — `display_name(file_name, doc_type,
+person_fio=None)`: у `DOC_TYPE_PERSON_RIGHTS` хвост не сокращается
+до «Фамилия И.О.», полное ФИО берётся из `person_fio` (пробелы
+схлопываются); при известном ФИО имя документа собирается и для архива
+с произвольным названием. Без `person_fio` остаётся хвост имени файла как
+есть; остальные типы не изменились (хвост-ФИО по-прежнему сокращается).
+
+`app/adapters/rosreestr_parser.py` — `parse_attachment` передаёт `person_fio`
+третьим аргументом `display_name`. Комментарий к `display_name` в
+`app/models/rosreestr.py` обновлён.
+
+`alembic/versions/0009_person_rights_fio.py` — миграция (PostgreSQL):
+у строк `doc_type = 'Справка о правах отд. л.'` с непустым `person_fio`
+`display_name` = «Справка о правах отдельного лица » + полное ФИО
+(`btrim` + `regexp_replace`, `IS DISTINCT FROM` — идемпотентно);
+`downgrade` возвращает прежнее сокращение (фамилия и инициалы, строки
+из 2–3 слов). `doc_type`, `file_name` и остальные поля не меняются, поэтому
+имя скачиваемого архива и копии в папку дела прежние.
+
+Шаблоны (`rosreestr/list.html`, `rosreestr/detail.html`, `cases/detail.html`)
+не менялись: они уже выводят `display_name` — полное ФИО появилось и
+в `aria-label` кнопок, тексте подтверждения удаления и JSON-API. CSS
+и версия статики не менялись.
+
+Тесты `tests/test_rosreestr.py`: новый
+`test_display_name_person_rights_full_fio` (4 случая: полный хвост,
+приоритет `person_fio`, произвольное имя архива, сокращение у другого типа),
+обновлены `test_display_name_rules`, `test_parse_person_rights`,
+`test_import_autolinks_by_fio_and_api`,
+`test_download_file_name_follows_person_rights_rule`,
+`test_html_list_detail_and_case_tab` (список, `<h1>` карточки, вкладка дела;
+проверка, что «Иванов И.И.» на странице нет).
+
+Проверки: `pytest tests/test_rosreestr.py -q` — 96 passed, 1 skipped;
+полный `pytest -q` — 270 passed, 1 skipped; `compileall app alembic tests` —
+0; `alembic upgrade head` на рабочей БД → `0009_person_rights_fio`, строки
+80, 83, 108, 109 получили полное ФИО («Буракаева Тамара Геннадьевна»,
+«Иванов Юрий Николаевич», «Королев Владимир Дмитриевич», «Любина Ирина
+Семеновна»), `downgrade 0008` вернул прежние «Т.Г.», «Ю.Н.», «В.Д.»,
+«И.С.», повторный `upgrade head` — снова полные; `git diff --check` чисто.
+
+Документы: `docs/modules/rosreestr.md`, `memory-bank/activeContext.md`,
+`memory-bank/progress.md`.
+
+## 15.12.2026 — карточка ответа: кнопка «Скачать архив» рядом с «Просмотр документа»
+
+Требование: в карточке ответа Росреестра после кнопки «Просмотр документа»
+добавить такую же кнопку «Скачать архив» с теми же свойствами и функционалом;
+подпись «Дата» сдвинуть вправо, расположение поля «Дата» и других полей
+не меняется.
+
+`app/templates/rosreestr/detail.html` — импорт `icon_download`; в подписи поля
+«Дата» (`case-field__label case-field__label--action`) после кнопки-глаза
+добавлена ссылка `btn btn--ghost btn--icon` на `/rosreestr/{id}/download`
+с `title="Скачать архив"` и `aria-label="Скачать архив: <имя документа>"`,
+иконка `icon_download(18)`; показывается при `response.stored_path` (то же
+условие, что у кнопки «Скачать архив» в шапке карточки). Подпись «Дата»
+уезжает вправо на ширину второй кнопки с зазором (42 + 8 = 50px), два `&nbsp;`
+перед «Д» сохранены; колонка подписи `--case-label-w` = 168px не менялась,
+содержимое подписи ≈135px, поэтому поле «Дата» и остальные поля остаются
+на прежних местах.
+
+`app/static/css/styles.css` — только комментарий у
+`.case-field__label--action` (правила не менялись, `styles.css?v=55`).
+
+`tests/test_rosreestr.py::test_html_detail_pdf_preview_button` — порядок
+«поле → глаз → скачивание → `<span>&nbsp;&nbsp;Дата</span>` → Тип документа»,
+две кнопки `btn btn--ghost btn--icon`, `title`/`aria-label` скачивания; архив
+без PDF — только скачивание; ответ с `stored_path=None` — кнопок в подписи
+нет.
+
+Проверки: `pytest tests/test_rosreestr.py -k html` — 10 passed; весь
+`tests/test_rosreestr.py` — 92 passed, 1 skipped; полный `pytest -q` —
+266 passed, 1 skipped.
+
+## 15.12.2026 — список ответов: кнопка «Скачать архив» в первом столбце
+
+Требование: в таблице «Ответов из Росреестра» рядом с кнопкой «Просмотр
+документа» добавить кнопку «Скачать архив», как в карточке. Согласовано:
+вариант 1 — обычная ссылка на `/rosreestr/{id}/download` (как кнопка
+в шапке карточки), без копирования в папку наследственного дела.
+
+`app/templates/_macros.html` — новая иконка `icon_download(size=16)`
+(Lucide «download»: полка и стрелка вниз, `stroke="currentColor"`).
+
+`app/templates/rosreestr/list.html` — импорт `icon_download`; в первой ячейке
+после кнопки-глаза — `<a class="btn btn--ghost btn--icon"
+href="/rosreestr/{{ item.id }}/download" title="Скачать архив"
+aria-label="Скачать архив: …">` при `item.stored_path`; тире — только если
+нет ни просмотра, ни сохранённого файла (XML без PDF получает кнопку
+скачивания). Комментарии шапки обновлены.
+
+`app/static/css/styles.css` — первый столбец `.table--rosreestr` 68 → 112px
+(40 + 4 + 40 кнопки, между ссылками пробел 4px, отступы ячейки 16 + 8),
+`min-width` 788 → 832px, комментарии-метрики пересчитаны;
+`app/templates/base.html` — `styles.css?v=54` → `?v=55`.
+
+`tests/test_rosreestr.py` — `test_html_list_pdf_preview_column` обновлён
+(у XML-ответа теперь кнопка скачивания, тире нет); новый
+`test_html_list_download_button` — порядок «глаз → скачивание», `title` /
+`aria-label`, XML без PDF, тире при `stored_path=None`, GET отдаёт тот же
+архив (`application/zip`, `attachment`, байты совпадают).
+
+Проверки: те же, что в записи выше.
+
 ## 14.12.2026 — карточка ответа: надпись «Дата» сдвинута на два символа
 
 Требование: в карточке ответа Росреестра надпись к полю «Дата» сдвинуть

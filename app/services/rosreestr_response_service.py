@@ -34,6 +34,7 @@ from app.models.rosreestr import Property, RosreestrResponse
 from app.repositories import rosreestr_repository as repository
 from app.schemas.rosreestr import RosreestrListParams, RosreestrSyncResult
 from app.services import (
+    file_preview,
     mail_settings,
     rosreestr_files,
     rosreestr_link_service,
@@ -428,6 +429,23 @@ async def delete_property(
 def file_path(response: RosreestrResponse):
     """Путь к сохранённому архиву ответа или None (файл удалён/утерян)."""
     return rosreestr_files.resolve_path(response.stored_path)
+
+
+def preview_links(items: Iterable[RosreestrResponse]) -> dict[int, str]:
+    """Ссылки просмотра PDF для строк: id ответа → адрес страницы.
+
+    Считается один раз на страницу: `preview_url` читает оглавление архива,
+    поэтому вызов уходит в рабочий поток (`asyncio.to_thread`) — пятнадцать
+    файлов не держат событийный цикл. Ответ без архива или без PDF в ссылки
+    не попадает: в строке будет тире, а не кнопка. Один расчёт на список
+    «Ответы из Росреестра» и на вкладку «Росреестр» карточки дела.
+    """
+    links: dict[int, str] = {}
+    for item in items:
+        url = file_preview.preview_url(file_path(item))
+        if url:
+            links[item.id] = url
+    return links
 
 
 async def shown_file_name(response: RosreestrResponse) -> str:

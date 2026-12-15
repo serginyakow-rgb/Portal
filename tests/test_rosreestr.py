@@ -270,7 +270,7 @@ def test_display_titles_are_standard_and_ordered() -> None:
             "\u0043правка о правах отд. л._2025-09-11_Миньков Владимир "
             "Александрович.zip",
             DOC_TYPE_PERSON_RIGHTS,
-            "Справка о правах отдельного лица Миньков В.А.",
+            "Справка о правах отдельного лица Миньков Владимир Александрович",
         ),
         ("scan_001.zip", None, "scan_001.zip"),
     ),
@@ -282,6 +282,46 @@ def test_display_name_rules(
     assert display_name(file_name, doc_type) == expected
 
 
+@pytest.mark.parametrize(
+    ("file_name", "doc_type", "person_fio", "expected"),
+    (
+        (
+            # Справка о правах: ФИО в хвосте имени файла не сокращается
+            f"{DOC_TYPE_PERSON_RIGHTS}_2026-01-15_Иванов Иван Иванович.zip",
+            DOC_TYPE_PERSON_RIGHTS,
+            None,
+            "Справка о правах отдельного лица Иванов Иван Иванович",
+        ),
+        (
+            # ФИО из XML важнее сокращённого хвоста старого имени файла
+            f"{DOC_TYPE_PERSON_RIGHTS}_2026-01-15_Любина И.С.zip",
+            DOC_TYPE_PERSON_RIGHTS,
+            "Любина Ирина Семеновна",
+            "Справка о правах отдельного лица Любина Ирина Семеновна",
+        ),
+        (
+            # Произвольное имя архива: имя документа всё равно по ФИО из XML
+            "spravka.zip",
+            DOC_TYPE_PERSON_RIGHTS,
+            "Иванов Иван Иванович",
+            "Справка о правах отдельного лица Иванов Иван Иванович",
+        ),
+        (
+            # Остальные типы по-прежнему сокращают хвост-ФИО до инициалов
+            f"{DOC_TYPE_CADASTRAL}_2025-09-11_Миньков Владимир Александрович.zip",
+            DOC_TYPE_CADASTRAL,
+            "Миньков Владимир Александрович",
+            "Справка о стоимости Миньков В.А.",
+        ),
+    ),
+)
+def test_display_name_person_rights_full_fio(
+    file_name: str, doc_type: str, person_fio: str | None, expected: str
+) -> None:
+    """Справка о правах: ФИО полностью, «Фамилия И.О.» не делаем."""
+    assert display_name(file_name, doc_type, person_fio) == expected
+
+
 def test_parse_person_rights() -> None:
     """Справка о правах: ФИО строкой, дата рождения, объект и доля."""
     parsed = parse_attachment(
@@ -290,6 +330,10 @@ def test_parse_person_rights() -> None:
     assert parsed.doc_type == DOC_TYPE_PERSON_RIGHTS
     assert parsed.method == "root_tag"
     assert parsed.person_fio == "Иванов Иван Иванович"
+    # В имени документа ФИО полностью, даже если архив назван произвольно
+    assert parsed.display_name == (
+        "Справка о правах отдельного лица Иванов Иван Иванович"
+    )
     assert parsed.person_birth_date == date(1980, 2, 1)
     assert len(parsed.properties) == 1
     item = parsed.properties[0]
@@ -480,7 +524,9 @@ async def test_import_autolinks_by_fio_and_api(
         assert response.case_id == case["id"]
         assert response.link_source == "auto_fio"
         assert response.doc_type == DOC_TYPE_PERSON_RIGHTS
-        assert response.display_name == "Справка о правах отдельного лица Иванов И.И."
+        assert response.display_name == (
+            "Справка о правах отдельного лица Иванов Иван Иванович"
+        )
         assert Path(response.stored_path or "").is_file()
         properties = await repository.list_properties_by_response(db, response.id)
         assert len(properties) == 1
@@ -503,7 +549,7 @@ async def test_import_autolinks_by_fio_and_api(
     assert found["total"] == 1
 
     # Поиск не зависит от регистра: образец «СПРАВКА»/«иванов» находит
-    # документ «Справка о правах … Иванов И.И.»
+    # документ «Справка о правах … Иванов Иван Иванович»
     upper = (await client.get(f"{API}?search=СПРАВКА")).json()
     assert upper["total"] == 1
     lower = (await client.get(f"{API}?search=иванов")).json()
@@ -958,7 +1004,7 @@ def test_download_file_name_follows_person_rights_rule() -> None:
     )
     assert name == f"{DOC_TYPE_PERSON_RIGHTS}_2026-01-15_Иванов Иван Иванович.zip"
     assert display_name(name, DOC_TYPE_PERSON_RIGHTS) == (
-        "Справка о правах отдельного лица Иванов И.И."
+        "Справка о правах отдельного лица Иванов Иван Иванович"
     )
 
 
@@ -2208,7 +2254,9 @@ async def test_html_list_detail_and_case_tab(
     page = await client.get("/rosreestr/")
     assert page.status_code == 200
     assert "Ответы из Росреестра" in page.text
-    assert "Справка о правах отдельного лица Иванов И.И." in page.text
+    # В списке ФИО справки полностью, без сокращения до инициалов
+    assert "Справка о правах отдельного лица Иванов Иван Иванович" in page.text
+    assert "Иванов И.И." not in page.text
     # Пункт меню ведёт в раздел (base.html)
     assert 'action="/rosreestr/"' in page.text
     assert "Связано" not in page.text or "12/2026" in page.text
@@ -2240,15 +2288,194 @@ async def test_html_list_detail_and_case_tab(
     assert "Отвязать" in detail.text
     # В карточке тип показан стандартным названием, а не внутренним ключом
     assert 'value="Справка о правах отдельного лица"' in detail.text
+    # Заголовок карточки — заголовок типа и ФИО полностью
+    assert (
+        '<h1 class="panel__title">'
+        "Справка о правах отдельного лица Иванов Иван Иванович</h1>"
+    ) in detail.text
+    assert "Иванов И.И." not in detail.text
 
     case_tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
     assert case_tab.status_code == 200
-    assert "Справка о правах отдельного лица Иванов И.И." in case_tab.text
-    # Колонка «Тип» — та же подпись, что в списке и карточке ответа;
-    # внутреннего ключа «Справка о правах отд. л.» на экране нет
+    assert "Справка о правах отдельного лица Иванов Иван Иванович" in case_tab.text
+    # Первый столбец таблицы ответов — без подписи: в нём кнопки просмотра
+    # и скачивания, как в списке («Просмотр» для чтения с экрана); дальше
+    # «Дата», «Документ», «Объект»; столбцов «Получено» и «Тип» нет
+    answers = case_tab.text.split(
+        '<div class="case-card__title">Ответы из Росреестра</div>', 1
+    )[1]
+    head = answers.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    ths = [
+        text.strip()
+        for _, text in re.findall(r"<th([^>]*)>(.*?)</th>", head, re.S)
+    ]
+    assert ths == ["", "Дата", "Документ", "Объект"]
+    assert 'aria-label="Просмотр"' in head
+    # Внутреннего ключа «Справка о правах отд. л.» на экране нет
     assert "Справка о правах отд. л." not in case_tab.text
     assert "Объекты недвижимости" in case_tab.text
     assert 'aria-current="page"' in case_tab.text
+
+
+async def test_case_rosreestr_tab_columns(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Вкладка «Росреестр» карточки дела: кнопки, «Дата», «Документ», «Объект».
+
+    Первый столбец — без подписи, как в списке ответов: кнопки просмотра
+    и скачивания («Просмотр» для чтения с экрана). В столбце «Объект» —
+    только кадастровый номер, без адреса под ним и без типа объекта;
+    столбцов «Получено» и «Тип» в таблице ответов нет. Дата берётся по тем
+    же правилам, что столбец «Дата» списка ответов (/rosreestr/): момент
+    получения ответа в формате ДД.ММ.ГГГГ. Блок «Объекты недвижимости»
+    не менялся: кадастровый номер, тип, адрес, доля и кнопка удаления.
+    """
+    case = await create_case(client)
+    async with session_maker() as db:
+        response, _ = await import_xml(db, SPRAVKA_XML)
+        response_id = response.id
+
+    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert tab.status_code == 200
+
+    title = '<div class="case-card__title">'
+    answers = tab.text.split(
+        title + "Ответы из Росреестра</div>", 1
+    )[1].split(title + "Объекты недвижимости</div>", 1)[0]
+    head = answers.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    ths = [
+        text.strip()
+        for _, text in re.findall(r"<th([^>]*)>(.*?)</th>", head, re.S)
+    ]
+    assert ths == ["", "Дата", "Документ", "Объект"]
+    assert 'aria-label="Просмотр"' in head
+    assert "Получено" not in head
+    assert "Тип" not in head
+
+    body = answers.split("</thead>", 1)[1]
+    rows = re.findall(r"<tr>(.*?)</tr>", body, re.S)
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
+    cells = [row for row in cells if row]
+    assert [len(row) for row in cells] == [4]
+    actions_cell, date_cell, doc_cell, object_cell = cells[0]
+    # В первой ячейке — кнопки, как в списке: у архива без PDF только
+    # скачивание, глаза нет (он вёл бы в 404)
+    assert 'title="Скачать архив"' in actions_cell
+    assert f'href="/rosreestr/{response_id}/download"' in actions_cell
+    assert "/files/archive-pdf" not in actions_cell
+    assert re.fullmatch(r"\d\d\.\d\d\.\d{4}", date_cell.strip())
+    assert "/rosreestr/" in doc_cell
+    # Кадастровый номер есть, адреса и вида объекта в столбце «Объект» нет
+    assert "02:59:000000:1" in object_cell
+    assert "Салават" not in object_cell
+    assert "ул. Ленина" not in object_cell
+    assert "Помещение" not in object_cell
+
+    # Дата в карточке дела — та же, что в столбце «Дата» списка ответов
+    listing = await client.get("/rosreestr/")
+    assert listing.status_code == 200
+    list_date = re.search(
+        r'<td class="mono">(\d\d\.\d\d\.\d{4})</td>', listing.text
+    ).group(1)
+    assert date_cell.strip() == list_date
+
+    # Блок «Объекты недвижимости» остался прежним
+    props = tab.text.split(title + "Объекты недвижимости</div>", 1)[1]
+    props_head = props.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    props_ths = [
+        text.strip()
+        for _, text in re.findall(r"<th([^>]*)>(.*?)</th>", props_head, re.S)
+    ]
+    assert props_ths == [
+        "Кадастровый номер",
+        "Тип",
+        "Адрес",
+        "Доля",
+        "Удалить",
+    ]
+    assert "Помещение" in props
+    assert "ул. Ленина" in props
+
+
+async def test_case_rosreestr_tab_preview_buttons(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Вкладка «Росреестр» карточки дела: кнопки, как в списке ответов.
+
+    Глаз открывает общий маршрут /files/archive-pdf в новой вкладке и отдаёт
+    PDF из ZIP, за ним — кнопка «Скачать архив» (/rosreestr/{id}/download).
+    У архива без PDF остаётся только скачивание, у ответа без сохранённого
+    архива — тире.
+    """
+    case = await create_case(client)
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
+        }
+    )
+    async with session_maker() as db:
+        with_pdf, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip",
+                data,
+            ),
+        )
+        xml_only, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
+        lost, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-3")
+        with_pdf_id, without_pdf_id, lost_id = with_pdf.id, xml_only.id, lost.id
+        lost.stored_path = None
+        await db.commit()
+
+    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert tab.status_code == 200
+    title = '<div class="case-card__title">'
+    answers = tab.text.split(
+        title + "Ответы из Росреестра</div>", 1
+    )[1].split(title + "Объекты недвижимости</div>", 1)[0]
+    body = answers.split("</thead>", 1)[1]
+    rows = re.findall(r"<tr>(.*?)</tr>", body, re.S)
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
+    cells = [row for row in cells if row]
+    assert [len(row) for row in cells] == [4, 4, 4]
+    # Строку узнаём по ссылке документа: в ней id ответа
+    by_id = {}
+    for row in cells:
+        found = re.search(r'href="/rosreestr/(\d+)"', row[2])
+        by_id[int(found.group(1))] = row
+
+    actions = by_id[with_pdf_id][0]
+    assert 'title="Просмотр документа (PDF файл из ответа)"' in actions
+    assert 'target="_blank" rel="noopener"' in actions
+    assert 'aria-label="Просмотр документа: ' in actions
+    assert f'href="/rosreestr/{with_pdf_id}/download"' in actions
+    assert 'title="Скачать архив"' in actions
+    assert 'aria-label="Скачать архив: ' in actions
+    assert actions.count('class="btn btn--ghost btn--icon"') == 2
+    # Сначала глаз, затем скачивание архива
+    assert (
+        actions.index("/files/archive-pdf?token=")
+        < actions.index(f"/rosreestr/{with_pdf_id}/download")
+    )
+    token = actions.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
+    opened = await client.get(f"/files/archive-pdf?token={token}")
+    assert opened.status_code == 200
+    assert opened.headers["content-type"] == "application/pdf"
+    assert opened.content == pdf
+
+    # Архив без PDF: глаза нет, скачивание остаётся
+    no_preview = by_id[without_pdf_id][0]
+    assert "/files/archive-pdf" not in no_preview
+    assert f'href="/rosreestr/{without_pdf_id}/download"' in no_preview
+
+    # Ответ без сохранённого архива: ни одной кнопки, тире
+    assert by_id[lost_id][0].strip() == "—"
 
 
 async def test_html_detail_pdf_preview_button(
@@ -2256,10 +2483,13 @@ async def test_html_detail_pdf_preview_button(
     session_maker: async_sessionmaker,
     client: AsyncClient,
 ) -> None:
-    """В первой строке блока «Документ»: кнопка просмотра PDF, «Дата», «Тип документа».
+    """В первой строке блока «Документ»: кнопки просмотра PDF и скачивания архива.
 
-    Кнопка открывает общий маршрут /files/archive-pdf в новой вкладке и
-    отдаёт PDF из ZIP; у архива без PDF её нет — ссылка вела бы в 404.
+    Глаз открывает общий маршрут /files/archive-pdf в новой вкладке и отдаёт
+    PDF из ZIP; стрелка скачивания — та же кнопка «Скачать архив», что в
+    списке ответов и в шапке карточки (маршрут /rosreestr/{id}/download).
+    У архива без PDF остаётся только скачивание (глаз вёл бы в 404), у ответа
+    без сохранённого архива нет ни одной кнопки.
     """
     pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
     data = zip_bytes(
@@ -2276,7 +2506,10 @@ async def test_html_detail_pdf_preview_button(
             ),
         )
         xml_only, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
-        with_pdf_id, without_pdf_id = with_pdf.id, xml_only.id
+        lost, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-3")
+        with_pdf_id, without_pdf_id, lost_id = with_pdf.id, xml_only.id, lost.id
+        lost.stored_path = None
+        await db.commit()
         # В поле «Дата» — только дата, без времени (как столбец «Дата» списка)
         date_shown = with_pdf.received_at.strftime("%d.%m.%Y")
 
@@ -2285,10 +2518,11 @@ async def test_html_detail_pdf_preview_button(
     assert "Тип документа" in page.text
     assert 'title="Просмотр документа (PDF файл из ответа)"' in page.text
     assert 'target="_blank"' in page.text
-    # Кнопка — в колонке подписи «Дата», перед надписью; за «Датой» идёт
-    # «Тип документа». Поле «Дата» шириной как «Кадастровый номер»
-    # (case-field--doc), «Тип документа» — тот же --grow, что у «Типа объекта»;
-    # отдельным элементом строки кнопка не стоит и поля не сдвигает
+    # Кнопки — в колонке подписи «Дата», перед надписью: сначала глаз, затем
+    # скачивание; за «Датой» идёт «Тип документа». Поле «Дата» шириной как
+    # «Кадастровый номер» (case-field--doc), «Тип документа» — тот же --grow,
+    # что у «Типа объекта»; отдельными элементами строки кнопки не стоят
+    # и поля не сдвигают
     label_at = page.text.index("Тип документа")
     row_at = page.text.rindex('class="case-row"', 0, label_at)
     doc_row = page.text[row_at:page.text.index('class="case-row"', label_at)]
@@ -2299,11 +2533,14 @@ async def test_html_detail_pdf_preview_button(
     assert f'class="mono" value="{date_shown}"' in doc_row
     assert (
         doc_row.index('class="case-field case-field--doc"')
-        < doc_row.index('class="btn btn--ghost btn--icon"')
         < doc_row.index('title="Просмотр документа (PDF файл из ответа)"')
+        < doc_row.index(f'href="/rosreestr/{with_pdf_id}/download"')
         < doc_row.index("<span>&nbsp;&nbsp;Дата</span>")
         < doc_row.index("Тип документа")
     )
+    assert doc_row.count('class="btn btn--ghost btn--icon"') == 2
+    assert 'title="Скачать архив"' in doc_row
+    assert 'aria-label="Скачать архив: ' in doc_row
     token = page.text.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
 
     opened = await client.get(f"/files/archive-pdf?token={token}")
@@ -2311,9 +2548,30 @@ async def test_html_detail_pdf_preview_button(
     assert opened.headers["content-type"] == "application/pdf"
     assert opened.content == pdf
 
+    # Архив без PDF: глаз не показывается, скачивание остаётся
     empty = await client.get(f"/rosreestr/{without_pdf_id}")
     assert empty.status_code == 200
     assert "Просмотр документа (PDF файл из ответа)" not in empty.text
+    empty_label_at = empty.text.index("Тип документа")
+    empty_doc_row = empty.text[
+        empty.text.rindex('class="case-row"', 0, empty_label_at):
+        empty.text.index('class="case-row"', empty_label_at)
+    ]
+    assert f'href="/rosreestr/{without_pdf_id}/download"' in empty_doc_row
+    assert 'title="Скачать архив"' in empty_doc_row
+    assert "<span>&nbsp;&nbsp;Дата</span>" in empty_doc_row
+
+    # Без сохранённого архива кнопок в подписи «Дата» нет
+    lost_page = await client.get(f"/rosreestr/{lost_id}")
+    assert lost_page.status_code == 200
+    lost_label_at = lost_page.text.index("Тип документа")
+    lost_doc_row = lost_page.text[
+        lost_page.text.rindex('class="case-row"', 0, lost_label_at):
+        lost_page.text.index('class="case-row"', lost_label_at)
+    ]
+    assert "/download" not in lost_doc_row
+    assert "btn--icon" not in lost_doc_row
+    assert "<span>&nbsp;&nbsp;Дата</span>" in lost_doc_row
 
 
 async def test_html_list_pdf_preview_column(
@@ -2321,12 +2579,12 @@ async def test_html_list_pdf_preview_column(
     session_maker: async_sessionmaker,
     client: AsyncClient,
 ) -> None:
-    """В списке первый столбец — кнопка просмотра PDF из архива, без заголовка.
+    """В списке первый столбец — кнопки просмотра и скачивания, без заголовка.
 
     Столбец стоит перед «Дата» и подписи не выводит (пустая ячейка th
     с aria-label); кнопка-глаз открывает тот же общий маршрут
     /files/archive-pdf в новой вкладке и отдаёт PDF из ZIP. У ответа без PDF
-    в архиве на месте кнопки тире — ссылки в 404 нет.
+    остаётся только кнопка скачивания архива — её проверяет отдельный тест.
     """
     pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
     data = zip_bytes(
@@ -2342,7 +2600,9 @@ async def test_html_list_pdf_preview_column(
                 "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip", data
             ),
         )
-        await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
+        xml_only, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
+        with_pdf_id = with_pdf.id
+        xml_only_id = xml_only.id
 
     page = await client.get("/rosreestr/")
     assert page.status_code == 200
@@ -2371,10 +2631,13 @@ async def test_html_list_pdf_preview_column(
     assert re.search(r"\d\d\.\d\d\.\d{4}", with_button[0][1])
     assert "/rosreestr/" in with_button[0][2]
     assert "02:59:000000:1" in with_button[0][3]
-    # У ответа с архивом без PDF на месте кнопки тире
+    # У ответа с архивом без PDF остаётся только кнопка скачивания архива
     without_button = [row for row in cells if "/files/archive-pdf?token=" not in row[0]]
     assert len(without_button) == 1
-    assert without_button[0][0].strip() == "—"
+    assert f'href="/rosreestr/{xml_only_id}/download"' in without_button[0][0]
+    assert "—" not in without_button[0][0]
+    # Кнопка скачивания есть и у строки с PDF — после кнопки-глаза
+    assert f'href="/rosreestr/{with_pdf_id}/download"' in with_button[0][0]
 
     assert 'title="Просмотр документа (PDF файл из ответа)"' in page.text
     assert 'target="_blank"' in page.text
@@ -2384,6 +2647,79 @@ async def test_html_list_pdf_preview_column(
     assert opened.status_code == 200
     assert opened.headers["content-type"] == "application/pdf"
     assert opened.content == pdf
+
+
+async def test_html_list_download_button(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """В списке за кнопкой просмотра — кнопка «Скачать архив».
+
+    Она ведёт на тот же маршрут /rosreestr/{id}/download, что кнопка
+    «Скачать архив» в карточке ответа: браузер сохраняет файл под коротким
+    именем. Кнопка есть у каждого ответа с сохранённым файлом (в том числе
+    у XML без PDF), а у ответа без файла в первом столбце тире.
+    """
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
+        }
+    )
+    async with session_maker() as db:
+        with_pdf, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip", data
+            ),
+        )
+        xml_only, _ = await import_xml(db, SPRAVKA_XML, message_id="download-2")
+        lost, _ = await import_xml(db, SPRAVKA_XML, message_id="download-3")
+        with_pdf_id, xml_only_id, lost_id = with_pdf.id, xml_only.id, lost.id
+        lost.stored_path = None
+        await db.commit()
+
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    rows = re.findall(r"<tr>(.*?)</tr>", page.text, re.S)
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
+    cells = [row for row in cells if row]
+    assert [len(row) for row in cells] == [5, 5, 5]
+
+    def _first_cell(response_id: int) -> str:
+        for row in cells:
+            if f'href="/rosreestr/{response_id}"' in row[2]:
+                return row[0]
+        raise AssertionError(f"строка ответа {response_id} не найдена в списке")
+
+    # Архив с PDF: глаз, затем скачивание с подсказкой «Скачать архив»
+    cell = _first_cell(with_pdf_id)
+    preview_at = cell.index("/files/archive-pdf?token=")
+    download_at = cell.index(f'href="/rosreestr/{with_pdf_id}/download"')
+    assert preview_at < download_at
+    assert 'class="btn btn--ghost btn--icon"' in cell
+    assert 'title="Скачать архив"' in cell
+    assert 'aria-label="Скачать архив: ' in cell
+
+    # XML без PDF: остаётся только скачивание, тире нет
+    cell = _first_cell(xml_only_id)
+    assert "/files/archive-pdf" not in cell
+    assert f'href="/rosreestr/{xml_only_id}/download"' in cell
+    assert "—" not in cell
+
+    # Нет сохранённого файла — кнопок нет, в ячейке тире
+    cell = _first_cell(lost_id)
+    assert "/download" not in cell
+    assert cell.strip() == "—"
+
+    # Нажатие отдаёт тот же архив, что «Скачать архив» в карточке
+    download = await client.get(f"/rosreestr/{with_pdf_id}/download")
+    assert download.status_code == 200
+    assert download.headers["content-type"] == "application/zip"
+    assert "attachment" in download.headers["content-disposition"]
+    assert download.content == data
 
 
 async def test_html_link_form_by_number(

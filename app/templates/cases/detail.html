@@ -1,9 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_done, status_warn, icon_copy, icon_trash %}
+{% from "_macros.html" import status_done, status_warn, icon_copy, icon_trash, icon_eye, icon_download %}
 
 {% block title %}Дело № {{ case.case_number }} — Нотариальная контора{% endblock %}
 
-{# Карточка наследственного дела: заголовок «Дело № … ФИО наследодателя»,
+{# Карточка наследственного дела: заголовок «Дело № … ФИО наследодателя»
+   (при заполненной дате смерти — «(дата смерти ДД.ММ.ГГГГ г.)»),
    вкладки «Подробно» / «Запросы» и группы реквизитов в рамках — как в
    настольной форме. Значения показаны полями только для чтения (disabled),
    правка — по кнопке «Редактировать», удаление — окно подтверждения
@@ -12,13 +13,20 @@
 {% block content %}
 {% set fio = case.deceased_last_name ~ ' ' ~ case.deceased_first_name
    ~ (' ' ~ case.deceased_middle_name if case.deceased_middle_name else '') %}
+{# Заголовок карточки: номер, ФИО наследодателя и дата смерти в скобках.
+   Формат даты — как в полях карточки; дата не заполнена — скобок нет.
+   Заголовок в шапке панели, поэтому одинаков на всех вкладках #}
+{% set death_date_text = case.deceased_death_date.strftime('%d.%m.%Y')
+   if case.deceased_death_date else '' %}
+{% set case_title = 'Дело № ' ~ case.case_number ~ ' ' ~ fio
+   ~ (' (дата смерти ' ~ death_date_text ~ ' г.)' if death_date_text else '') %}
 {% set is_details = tab == 'details' %}
 {% set is_requests = tab == 'requests' %}
 {% set is_rosreestr = tab == 'rosreestr' %}
 
 <section class="panel panel--case">
   <div class="panel__head">
-    <h1 class="panel__title">Дело № {{ case.case_number }} {{ fio }}</h1>
+    <h1 class="panel__title">{{ case_title }}</h1>
     <div class="calc__row">
       <a class="btn btn--ghost" href="/cases/" data-back>Назад</a>
     </div>
@@ -169,26 +177,47 @@
       <table class="table">
         <thead>
           <tr>
-            <th>Получено</th>
+            {# У первого столбца подписи нет: в нём кнопки просмотра и
+               скачивания, как в списке «Ответы из Росреестра». Ячейка th
+               остаётся ради сетки таблицы, название столбца для чтения
+               с экрана даёт aria-label #}
+            <th aria-label="Просмотр"></th>
+            <th>Дата</th>
             <th>Документ</th>
-            <th>Тип</th>
             <th>Объект</th>
           </tr>
         </thead>
         <tbody>
           {% for item in responses %}
           <tr>
+            {# Те же кнопки, что в списке «Ответы из Росреестра»: глаз открывает
+               PDF из сохранённого архива (/files/archive-pdf, ссылка подписана
+               и живёт час), стрелка скачивает архив (/rosreestr/{id}/download).
+               Кнопок нет — тире #}
+            <td class="table__actions">
+              {% if preview_urls.get(item.id) %}
+              <a class="btn btn--ghost btn--icon" href="{{ preview_urls.get(item.id) }}"
+                 target="_blank" rel="noopener"
+                 title="Просмотр документа (PDF файл из ответа)"
+                 aria-label="Просмотр документа: {{ item.display_name or item.file_name }}">{{ icon_eye(16) }}</a>
+              {% endif %}
+              {% if item.stored_path %}
+              <a class="btn btn--ghost btn--icon" href="/rosreestr/{{ item.id }}/download"
+                 title="Скачать архив"
+                 aria-label="Скачать архив: {{ item.display_name or item.file_name }}">{{ icon_download(16) }}</a>
+              {% endif %}
+              {% if not preview_urls.get(item.id) and not item.stored_path %}—{% endif %}
+            </td>
+            {# Дата документа — та же, что в столбце «Дата» списка ответов
+               (/rosreestr/): момент получения ответа, формат ДД.ММ.ГГГГ #}
             <td class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</td>
             <td>
               <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
             </td>
-            <td>{{ display_titles.get(item.doc_type or '', item.doc_type or 'Не определён') }}</td>
+            {# «Объект» — только кадастровый номер: адрес и вид объекта
+               показывает блок «Объекты недвижимости» ниже #}
             <td>
-              {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% endif %}
-              {% if item.address %}
-              <div class="panel__hint" title="{{ item.address }}">{{ item.address|truncate(80, True, '…') }}</div>
-              {% endif %}
-              {% if not item.cadastral_number and not item.address %}—{% endif %}
+              {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% else %}—{% endif %}
             </td>
           </tr>
           {% endfor %}

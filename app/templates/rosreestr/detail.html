@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_warn, status_done, icon_eye %}
+{% from "_macros.html" import status_warn, status_done, icon_eye, icon_download %}
 
 {% block title %}Ответ Росреестра — Нотариальная контора{% endblock %}
 
@@ -57,24 +57,34 @@
   <div class="case-card">
     <div class="case-card__title">Документ</div>
     <div class="case-card__body">
-      {# Первая строка: поле «Дата» с кнопкой «Просмотр документа» — кнопка
-         стоит в колонке подписи перед надписью «Дата» и открывает PDF из
-         сохранённого архива в новой вкладке (маршрут /files/archive-pdf,
-         app/services/file_preview.py); за полем идёт «Тип документа». Кнопка
-         не сдвигает поле: колонка подписи та же (--case-label-w), поэтому
-         «Дата» и «Кадастровый номер» начинаются на одной вертикали и одной
-         ширины, как и «Тип документа» с «Типом объекта». Нет архива или в нём
-         нет PDF — кнопки нет. #}
+      {# Первая строка: поле «Дата» с кнопками «Просмотр документа» и «Скачать
+         архив» — обе стоят в колонке подписи перед надписью «Дата»: глаз
+         открывает PDF из сохранённого архива в новой вкладке (маршрут
+         /files/archive-pdf, app/services/file_preview.py), стрелка отдаёт тот
+         же ZIP, что и «Скачать архив» в шапке карточки (/rosreestr/{id}/
+         download, та же кнопка, что в списке ответов: btn btn--ghost
+         btn--icon, подсказка «Скачать архив», имя файла — в aria-label); за
+         полем идёт «Тип документа». Кнопки не сдвигают поле: колонка подписи
+         та же (--case-label-w = 168px), поэтому «Дата» и «Кадастровый номер»
+         начинаются на одной вертикали и одной ширины, как и «Тип документа» с
+         «Типом объекта»; надпись «Дата» от второй кнопки уезжает вправо
+         (42 + 8 + 42 + 8 + два &nbsp; + «Дата» ≈ 135px < 168px). Нет архива
+         или в нём нет PDF — кнопки просмотра нет; нет сохранённого архива
+         (stored_path) — нет и кнопки скачивания. #}
       <div class="case-row">
         {# «Дата» — ширина как у «Кадастрового номера» (case-field--doc, 152px);
            только дата, без времени — как в столбце «Дата» списка.
            Надпись сдвинута вправо на два символа: перед «Д» стоят два &nbsp;,
-           остальные поля и подписи на прежних местах #}
+           а после кнопок — ещё на их ширину; остальные поля и подписи на
+           прежних местах #}
         <div class="case-field case-field--doc">
           <span class="case-field__label case-field__label--action">
             {% if preview_url %}<a class="btn btn--ghost btn--icon" href="{{ preview_url }}" target="_blank" rel="noopener"
                title="Просмотр документа (PDF файл из ответа)"
                aria-label="Просмотр документа (PDF файл из ответа)">{{ icon_eye(18) }}</a>{% endif %}
+            {% if response.stored_path %}<a class="btn btn--ghost btn--icon" href="/rosreestr/{{ response.id }}/download"
+               title="Скачать архив"
+               aria-label="Скачать архив: {{ response.display_name or response.file_name }}">{{ icon_download(18) }}</a>{% endif %}
             <span>&nbsp;&nbsp;Дата</span>
           </span>
           <input type="text" disabled class="mono" value="{{ response.received_at.strftime('%d.%m.%Y') }}">

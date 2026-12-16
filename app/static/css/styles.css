@@ -1792,7 +1792,8 @@ dialog:not([open]) { display: none; }
 }
 /* Кнопки «Создать» / «Открыть» в строке папки и «Создать» в строке XML —
    одной ширины: «Открыть» на 4px шире, и без min-width её левый край
-   сдвигался бы относительно «Редактировать» и второй кнопки */
+   сдвигался бы относительно «Редактировать» и кнопки строки XML. Кнопки
+   копирования текстов запросов под это правило не подпадают — см. ниже */
 .case-card__body .case-field--folder > .btn,
 .case-xml .btn { min-width: var(--case-btn-w); }
 /* Подпись строки папки — тем же шрифтом, что надпись строки XML
@@ -1814,9 +1815,20 @@ dialog:not([open]) { display: none; }
    снимается — см. правило .case-field--folder.case-field--request ниже */
 .case-card__body .case-field--request {
   grid-column: span 12;
-  grid-template-columns: var(--case-folder-label-w) minmax(0, 1fr) max-content;
+  grid-template-columns: var(--case-folder-label-w) minmax(0, 1fr) var(--case-btn-w);
   padding-right: calc(var(--case-rail-w) - 1px - 16px - var(--case-btn-w));
   align-items: start;   /* подпись — на уровне первой строки значения */
+}
+/* Кнопки копирования текстов — того же размера, что кнопки «Просмотр
+   документа» и «Скачать архив» на вкладке «Росреестр» (btn btn--icon:
+   иконка 16px + отступы 11px + рамка 1px = 40×41px), цвет остаётся свой —
+   btn--primary. Общую min-width кнопок строки папки снимаем, а колонка под
+   них остаётся шириной --case-btn-w: поля текстов не меняют ширину (она та
+   же, что у поля «Папка наследственного дела»), а кнопки встают по левому
+   краю колонки — на одну вертикаль с «Создать» строки папки и строки XML */
+.case-card__body .case-field--folder.case-field--request > .btn {
+  min-width: 0;
+  justify-self: start;
 }
 /* Подпись первого поля длиннее колонки --case-folder-label-w («Текст запросов
    для Росреестра») — переносится на вторую строку, а не вылезает за колонку */
@@ -2024,10 +2036,12 @@ dialog:not([open]) { display: none; }
   }
   /* Строки текстов запросов: подпись остаётся слева, но фиксированной
      ширины (как на широком экране) — у второй строки подпись пустая, и при
-     max-content она схлопывалась бы в ноль, а поле уезжало влево.
+     max-content она схлопывалась бы в ноль, а поле уезжало влево. Колонка
+     кнопок — той же ширины --case-btn-w, что и у строки папки: кнопки
+     копирования остаются на одной вертикали с «Создать».
      Специфичность выше правила строки папки — оно выше в этом блоке */
   .case-card__body .case-field--folder.case-field--request {
-    grid-template-columns: var(--case-folder-label-w) minmax(0, 1fr) max-content;
+    grid-template-columns: var(--case-folder-label-w) minmax(0, 1fr) var(--case-btn-w);
   }
   /* Строка XML: на узком экране строка папки занимает всю ширину карточки и
      кнопка стоит у её правого края — правый отступ «рельсы» не нужен */

@@ -8,6 +8,9 @@
   "use strict";
 
   var DEBOUNCE_MS = 500;
+  // id поля, из которого ушла форма: переживает перезагрузку и возвращает
+  // фокус с курсором в конец поля (см. блок ниже)
+  var FOCUS_KEY = "portal:autosubmit-focus";
 
   document.querySelectorAll("form").forEach(function (form) {
     var fields = form.querySelectorAll("[data-autosubmit]");
@@ -21,6 +24,19 @@
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
+      }
+      // Покинем страницу — запомним поле, где стоял курсор, чтобы после
+      // перезагрузки вернуть в него фокус и не набирать текст заново
+      var active = document.activeElement;
+      if (active && active.id && form.contains(active)
+          && active.tagName === "INPUT"
+          && (active.type === "text" || active.type === "search")
+          && active.hasAttribute("data-autosubmit")) {
+        try {
+          window.sessionStorage.setItem(FOCUS_KEY, active.id);
+        } catch (error) {
+          // без хранилища фокус просто не восстановится
+        }
       }
       form.submit();
     }
@@ -108,4 +124,34 @@
     event.preventDefault();
     window.history.back();
   });
+})();
+
+// Возврат фокуса после автоотправки: поле, из которого ушла форма, снова
+// получает фокус, а курсор встаёт в конец введённого текста. Ключ читается
+// один раз и сразу удаляется — на других страницах фокус не «залипает».
+(function () {
+  "use strict";
+
+  var FOCUS_KEY = "portal:autosubmit-focus";
+  var fieldId = null;
+  try {
+    fieldId = window.sessionStorage.getItem(FOCUS_KEY);
+    window.sessionStorage.removeItem(FOCUS_KEY);
+  } catch (error) {
+    return;
+  }
+  if (!fieldId) {
+    return;
+  }
+  var field = document.getElementById(fieldId);
+  if (!field || !field.hasAttribute("data-autosubmit")) {
+    return;
+  }
+  field.focus();
+  // setSelectionRange не поддерживает type="number", а сохраняем мы только
+  // текстовые поля и поиск — проверка на всякий случай
+  if ((field.type === "text" || field.type === "search") && field.value) {
+    var end = field.value.length;
+    field.setSelectionRange(end, end);
+  }
 })();

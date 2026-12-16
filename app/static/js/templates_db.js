@@ -1,5 +1,5 @@
-/* Модуль «База знаний»: копирование текста заготовок, окно правки карточки,
-   поиск по Tab при выходе из полей поиска и подтверждение удаления. */
+/* Модуль «База знаний»: копирование текста заготовок, окно правки карточки
+   и подтверждение удаления. Поиск запускает js/app.js по data-autosubmit. */
 (function () {
   "use strict";
 
@@ -188,56 +188,6 @@
     }
     window.location.assign(card.getAttribute("data-section-edit"));
   });
-
-  // Поиск в «Базе знаний» запускается и при выходе из полей поиска по клавише Tab,
-  // чтобы не тянуться к кнопке «Найти». Кнопка и Enter работают как раньше: их
-  // обрабатывает сама форма (method="get"), этот способ мы не переопределяем.
-  function isSearchField(element) {
-    return !!element && typeof element.hasAttribute === "function" &&
-      element.hasAttribute("data-search-field");
-  }
-
-  // Метка «клавиша Tab нажата» отличает уход по Tab от ухода по клику мышью
-  var tabPressed = false;
-
-  document.addEventListener("keydown", function (event) {
-    if (event.key !== "Tab") {
-      return;
-    }
-    // Ctrl+Tab и Alt+Tab переключают окна браузера — поиск запускать не нужно
-    tabPressed = !event.ctrlKey && !event.altKey && !event.metaKey;
-  });
-
-  // Страховка: если фокус ушёл мимо страницы, метка снимется по отпусканию клавиши
-  document.addEventListener("keyup", function (event) {
-    if (event.key === "Tab") {
-      tabPressed = false;
-    }
-  });
-
-  // Выход из любого поля поиска по Tab (Tab и Shift+Tab) отправляет форму так же,
-  // как кнопка «Найти»: уходят условия, заполненные на странице в этот момент
-  document.addEventListener("focusout", function (event) {
-    if (!tabPressed) {
-      return;
-    }
-    tabPressed = false;
-
-    var field = event.target;
-    if (!isSearchField(field)) {
-      return;
-    }
-    var form = field.form;
-    if (!form) {
-      return;
-    }
-    if (typeof form.requestSubmit === "function") {
-      form.requestSubmit();
-    } else {
-      form.submit();
-    }
-  });
-
 
   /* ── Окно правки карточки ─────────────────────────────────────────────── */
 

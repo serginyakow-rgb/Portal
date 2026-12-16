@@ -141,8 +141,9 @@
   {# Текст запросов для Росреестра: подпись — в колонке подписи, как у строки
      папки; значения — многострочные поля только для чтения, одинаковой ширины
      с полем «Папка наследственного дела», длинный текст переносится на
-     следующую строку. Кнопки копирования справа, на «рельсе» шапки
-     (js/cases.js, data-copy-target) #}
+     следующую строку. Кнопки копирования — квадратные, как кнопки просмотра
+     и скачивания ответа на вкладке «Росреестр»; стоят на «рельсе» шапки по
+     левому краю кнопки «Создать» (js/cases.js, data-copy-target) #}
   <div class="case-card">
     <div class="case-card__body">
       <div class="case-field case-field--12 case-field--folder case-field--request">
@@ -151,7 +152,7 @@
                   aria-label="Текст запроса о лице">{{ request_person_text }}</textarea>
         <button class="btn btn--primary btn--icon" type="button"
                 data-copy-target="case-request-person"
-                title="Скопировать текст в буфер обмена"
+                title="Копировать текст запроса в буфер обмена"
                 aria-label="Скопировать текст запроса о лице">{{ icon_copy() }}</button>
       </div>
       <div class="case-field case-field--12 case-field--folder case-field--request case-field--request-single">
@@ -160,7 +161,7 @@
                   aria-label="Текст запроса о выдаче свидетельства">{{ request_case_text }}</textarea>
         <button class="btn btn--primary btn--icon" type="button"
                 data-copy-target="case-request-case"
-                title="Скопировать текст в буфер обмена"
+                title="Копировать текст запроса в буфер обмена"
                 aria-label="Скопировать текст запроса о выдаче свидетельства">{{ icon_copy() }}</button>
       </div>
     </div>

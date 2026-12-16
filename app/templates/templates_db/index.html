@@ -3,7 +3,8 @@
 
 {% block content %}
 {# Поиск и фильтры: условия сохраняются в адресе страницы (?q, ?tag, ?section_id).
-   Поиск запускают кнопка «Найти», клавиша Enter в поле и выход из полей поиска по Tab (js/templates_db.js) #}
+   Поиск запускают кнопка «Найти», клавиша Enter и пауза в наборе (data-autosubmit —
+   js/app.js: отправка через 500 мс, фокус и курсор возвращаются в то же поле) #}
 <section class="panel panel--db-search">
   <div class="panel__head">
     <h1 class="panel__title">База знаний</h1>
@@ -46,13 +47,13 @@
     <div class="cards">
       <div class="field">
         <label for="q">Поиск в заголовке и в содержании</label>
-        <input id="q" name="q" type="text" value="{{ q }}" autocomplete="off" data-search-field
+        <input id="q" name="q" type="text" value="{{ q }}" autocomplete="off" data-autosubmit
                placeholder="Например: доверенность на автомобиль">
       </div>
 
       <div class="field">
         <label for="tag">Поиск по тегам</label>
-        <input id="tag" name="tag" type="text" value="{{ tag }}" autocomplete="off" data-search-field
+        <input id="tag" name="tag" type="text" value="{{ tag }}" autocomplete="off" data-autosubmit
                placeholder="Например: доверенность">
       </div>
 
@@ -219,5 +220,5 @@
 {% block scripts %}
 {# ?v= — версия статики: без него браузер сотрудника может взять из кеша
    старый templates_db.js, в котором ещё нет кнопки «Загрузить ещё…» #}
-<script src="{{ url_for('static', path='js/templates_db.js') }}?v=18"></script>
+<script src="{{ url_for('static', path='js/templates_db.js') }}?v=19"></script>
 {% endblock %}

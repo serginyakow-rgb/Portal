@@ -8,6 +8,143 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 17.12.2026 — «Проверить почту»: спиннер отодвинут от кнопки втрое
+
+Требование: в разделе «Ответы из Росреестра» расстояние между индикатором
+загрузки и кнопкой «Проверить почту» увеличить в три раза; сама кнопка
+остаётся на месте.
+
+`app/static/css/styles.css` — в `.registry-sync` зазор `gap: 8px` → `24px`
+(больше это правило нигде не используется: в импорте дел из
+`cases/export.html` — свой контейнер, общий только `.sync-loader`).
+Кнопка не сдвигается, потому что группа `.registry-actions` прижата
+к правому краю шапки (`margin-left: auto`): форма со спиннером растёт
+влево, спиннер отъезжает на 16px, а «Проверить почту» и «Загрузить ZIP»
+остаются на прежних местах. Комментарии к правилам обновлены.
+`app/templates/base.html` — `styles.css?v=60`. Тестов на CSS нет; разметка
+не менялась — прогон `tests/test_rosreestr.py::test_html_sync_and_upload_forms`
+(«Проверить почту» и «Загрузить ZIP») — 1 passed.
+
+Документация: `docs/modules/rosreestr.md`, `memory-bank/activeContext.md`.
+
+## 17.12.2026 — подсветка активных заголовков сортировки при наведении
+
+Требование: «Получено» в «Ответах из Росреестра» и «Номер дела» в реестре
+наследственных дел должны, как и остальные заголовки-ссылки сортировки,
+подсвечиваться при наведении курсора (`--gold`).
+
+Причина: оба столбца отсортированы по умолчанию (`sort=received` и
+`sort=number`) и помечены `is-sorted`; правило активного столбца
+`.table th.is-sorted .table__sort { color: var(--navy); }` (специфичность
+0,3,1) перекрывало базовое `.table__sort:hover { color: var(--gold); }`
+(0,2,0), поэтому у них цвет при наведении не менялся. У неактивных
+столбцов («Дата и документ», «ФИО наследодателя») подсветка работала.
+
+`app/static/css/styles.css` — добавлено
+`.table th.is-sorted .table__sort:hover { color: var(--gold); }` (0,4,1)
+с комментарием; правило общее для всех таблиц, так что подсветка теперь
+есть у любого активного заголовка. `app/templates/base.html` —
+`styles.css?v=59`. Тестов на CSS нет; прогон `tests/test_cases.py::
+test_html_list_page`, `tests/test_rosreestr.py::{test_html_list_sort_by_received,
+test_html_list_sort_by_document}` — 3 passed.
+
+Документация: `docs/modules/rosreestr.md`, `docs/modules/cases.md`,
+`memory-bank/activeContext.md`.
+
+## 17.12.2026 — сортировка списка ответов Росреестра: «Получено» и «Дата и документ»
+
+Требование: заголовки «Получено» и «Дата и документ» в списке раздела
+«Ответы из Росреестра» сортируют список по клику (как «ФИО наследодателя»
+и «Номер дела» в реестре дел); по умолчанию — по «Получено» вниз, дата
+и время. «Получено» — `created_at` (с датой и временем), «Дата и документ» —
+дата документа `received_at` (подтверждено заказчиком: отдельного поля даты
+документа нет).
+
+`app/schemas/rosreestr.py` — `ROSREESTR_SORT_FIELDS = ("received", "document")`,
+`RosreestrListParams.sort_by: Literal["received", "document"] = "received"`,
+`sort_dir = "desc"`. `app/repositories/rosreestr_repository.py` — маппинг
+`_SORT_COLUMNS` (`received` → `created_at`, `document` → `received_at`,
+неизвестный ключ → `created_at`), `id` — второй ключ. Сервис
+`list_responses` пробрасывает `sort_by`/`sort_dir` в обе ветки (включая
+поиск по тексту). `app/web/rosreestr_routes.py` — параметры `sort`/`order`
+(неизвестные → умолчания), `_sort_link(params, field)` (активный столбец
+переворачивает направление, неактивный включается по `desc`), `_list_query`
+несёт `sort`/`order` (пагинация сохраняет порядок). Шаблон
+`app/templates/rosreestr/list.html` — заголовки «Получено» и «Дата
+и документ» — ссылки `.table__sort` с `icon_sort()`, активный столбец —
+`is-sorted`/`aria-sort`, скрытые поля `sort`/`order` в форме фильтров. CSS:
+«Получено» 104px → 124px, `min-width` 832px → 852px, `styles.css?v=58`;
+«Дата и документ» — столбец с остаточной шириной (≥ 248px), правок
+не потребовалось. Миграция не нужна.
+
+`tests/test_rosreestr.py` — `test_html_list_sort_by_received`
+и `test_html_list_sort_by_document` (порядки по `created_at` и `received_at`
+намеренно различаются; дефолт, asc/desc, ссылки-переключатели, сохранение
+поиска, скрытые поля, мусорные значения), в `test_html_list_pdf_preview_column`
+подписи `th` сравниваются без разметки. Прогоны: 4 + 4 теста — 8 passed.
+
+Документация: `docs/modules/rosreestr.md`, `memory-bank/activeContext.md`.
+
+Проверка на рабочей базе (76 ответов, `id` 150/151 с датой документа
+10.12.2026 при `created_at` 17.12.2026): `received`/`desc` — `153, 152,
+151, 150, 149…`; `document`/`desc` — `153, 152, 148, 147, 149…` (записи
+с 10.12 уходят вниз); `document`/`asc` — `112, 113, 108, 70, 150, 151…`.
+Правки кода не потребовались: оба процесса uvicorn (`start.bat` 8000,
+`start_test.bat` 8010) были запущены раньше правок (9:44 и 10:04 против
+10:08) и держали в памяти старый маршрут без `sort`/`order` и
+`sort_links`; шаблоны Jinja (auto_reload) подхватились с диска, поэтому
+заголовки-ссылки были видны, но вели на ту же страницу. Серверы
+перезапущены (10:17), `/auth/login` — 200, `/rosreestr/` — 303 на вход.
+Вывод на будущее: после правок Python-кода портал нужно перезапускать,
+шаблоны и CSS перечитываются сами.
+
+## 17.12.2026 — «Получено»: время в часовом поясе компьютера
+
+Требование: время в столбце «Получено» должно совпадать с часами компьютера
+(документ получен в 09:37 — в списке показывалось 04:37). Причина: `created_at`
+— `DateTime(timezone=True)`, PostgreSQL отдаёт его в UTC, а шаблон печатал
+`strftime` без перевода в местный пояс (машина — UTC+5).
+
+`app/models/rosreestr.py` — свойство `RosreestrResponse.created_at_local`:
+момент с поясом переводится `astimezone()`, наивное значение считается UTC
+(`replace(tzinfo=timezone.utc).astimezone()`).
+
+`app/templates/rosreestr/list.html` — «Получено» берёт `item.created_at_local`
+(дата и время); `app/templates/rosreestr/detail.html` — «Запись создана»
+берёт `response.created_at_local` (то же время, что в списке). CSS, роуты,
+миграции и JSON-API не менялись.
+
+`tests/test_rosreestr.py` — `test_html_list_received_and_doc_columns` считает
+ожидание через `astimezone()` и проверяет «Запись создана» в карточке; новый
+`test_created_at_local_converts_utc_to_computer_time` (момент с поясом и наивное
+значение). Прогон 7 тестов — 7 passed.
+
+Документация: `docs/modules/rosreestr.md`, `memory-bank/activeContext.md`.
+
+## 17.12.2026 — список ответов Росреестра: «Получено» с временем, «Дата и документ»
+
+Требование: в списке раздела «Ответы из Росреестра» заголовок «Дата» заменить
+на «Получено», показывать дату и под ней время (значение — `created_at`, как
+«Запись создана» в карточке ответа); заголовок «Документ» заменить на «Дата и
+документ» — дата получения ответа (прежнее значение столбца «Дата»),
+разделитель « | » и прежнее имя документа.
+
+`app/templates/rosreestr/list.html` — `<th>Получено</th>` и
+`<th>Дата и документ</th>`; ячейка «Получено»: дата в `<span class="mono">`,
+под ней время в `<div class="panel__hint">` (две строки, как кадастровый номер
+и вид объекта в столбце «Объект»); ячейка «Дата и документ»: `received_at` в
+`.mono`, « | » и прежняя ссылка `<a class="table__link" href="/rosreestr/{id}">`;
+комментарии шапки шаблона обновлены.
+
+`tests/test_rosreestr.py` — `test_html_list_pdf_preview_column` (новые
+заголовки), `test_case_rosreestr_tab_columns` (дата списка ищется по
+`<span class="mono">…</span> |`), `test_upload_received_at_is_document_date`
+(ассерт по «Дата и документ»), новый `test_html_list_received_and_doc_columns`.
+
+CSS не менялся (дата и заголовок «ПОЛУЧЕНО» влезают в 104px столбца,
+`styles.css?v=57`), миграций нет. Проверка: 6 тестов `tests/test_rosreestr.py`
+— passed.
+
 ## 15.12.2026 — вкладка «Росреестр» карточки дела: кнопки просмотра и скачивания
 
 Требование: в таблице «Ответы из Росреестра» вкладки «Росреестр» карточки

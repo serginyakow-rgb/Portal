@@ -35,14 +35,32 @@ def _conditions(
     return conditions
 
 
+# Колонки сортировки списка: ключ — имя из ROSREESTR_SORT_FIELDS.
+# «received» — «Получено» (момент создания записи, дата и время),
+# «document» — «Дата и документ» (дата документа, по ней же индекс)
+_SORT_COLUMNS = {
+    "received": RosreestrResponse.created_at,
+    "document": RosreestrResponse.received_at,
+}
+
+
 async def list_responses(
     db: AsyncSession,
     *,
     limit: int | None = None,
     offset: int = 0,
+    sort_by: str = "received",
+    sort_dir: str = "desc",
     **filters: Any,
 ) -> list[RosreestrResponse]:
     """Порция ответов: свежие сверху, затем по id для устойчивости.
+
+    Столбец задаёт ``sort_by``: «received» — «Получено» (``created_at``
+    с датой и временем, тот же момент, что показан в списке), «document» —
+    «Дата и документ» (дата документа ``received_at``); неизвестный ключ
+    даёт «Получено». ``sort_dir`` — направление: ``desc`` — новые сверху
+    (по умолчанию), ``asc`` — старые сверху. ``id`` вторым ключом делает
+    порядок устойчивым при одинаковом значении.
 
     ``limit`` не задан — возвращаются все строки под условиями: так сервис
     ищет совпадения по тексту в Python.
@@ -51,9 +69,11 @@ async def list_responses(
     conditions = _conditions(**filters)
     if conditions:
         stmt = stmt.where(*conditions)
-    stmt = stmt.order_by(
-        RosreestrResponse.received_at.desc(), RosreestrResponse.id.desc()
-    )
+    column = _SORT_COLUMNS.get(sort_by, RosreestrResponse.created_at)
+    if sort_dir == "asc":
+        stmt = stmt.order_by(column.asc(), RosreestrResponse.id.asc())
+    else:
+        stmt = stmt.order_by(column.desc(), RosreestrResponse.id.desc())
     if limit is not None:
         stmt = stmt.limit(limit)
     if offset:

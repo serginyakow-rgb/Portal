@@ -39,6 +39,7 @@ from app.repositories import case_repository
 from app.schemas.rosreestr import (
     LINK_SOURCE_LABELS,
     RESPONSE_STATUSES,
+    ROSREESTR_SORT_FIELDS,
     RosreestrListParams,
 )
 from app.services import (
@@ -105,10 +106,16 @@ def _render_list(
             "status": params.status or "",
             "search": params.search or "",
             "limit": params.limit,
+            "sort": params.sort_by,
+            "order": params.sort_dir,
         },
         numbers=numbers,
         preview_urls=preview_urls,
         list_query=_list_query(params),
+        sort_links={
+            "received": _sort_link(params, "received"),
+            "document": _sort_link(params, "document"),
+        },
         doc_types=DOCUMENT_TYPES,
         display_titles=DISPLAY_TITLES,
         link_sources=LINK_SOURCE_LABELS,
@@ -128,6 +135,8 @@ async def rosreestr_list(
     doc_type: str = "",
     status_value: Annotated[str, Query(alias="status")] = "",
     search: str = "",
+    sort: str = "received",
+    order: str = "desc",
     synced: str = "",
     deleted: str = "",
     scanned: str = "",
@@ -138,19 +147,27 @@ async def rosreestr_list(
     uploaded: str = "",
     error: str | None = None,
 ) -> HTMLResponse:
-    """Список ответов: фильтры типа и статуса, поиск и пагинация.
+    """Список ответов: фильтры типа и статуса, поиск, сортировка и пагинация.
 
     Параметры ``synced``/``uploaded`` приходят после POST-действий и
     показывают строку итога; значения читаются строкой, потому что пустые
-    поля адреса не должны давать 422.
+    поля адреса не должны давать 422. ``sort``/``order`` — сортируемые
+    столбцы («received» — «Получено», «document» — «Дата и документ»)
+    и направление; неизвестные значения (правленый адрес) заменяются
+    умолчаниями: «Получено» по убыванию — свежие ответы сверху, как
+    в реестре наследственных дел.
     """
     page_number = _page_number(page)
+    sort_by = sort if sort in ROSREESTR_SORT_FIELDS else "received"
+    sort_dir = order if order in ("asc", "desc") else "desc"
     params = RosreestrListParams(
         limit=PAGE_SIZE,
         offset=(page_number - 1) * PAGE_SIZE,
         doc_type=doc_type if doc_type in DOCUMENT_TYPES else None,
         status=status_value if status_value in RESPONSE_STATUSES else None,
         search=search,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
     )
     items, total, numbers = await rosreestr_response_service.list_responses(
         db, params
@@ -445,11 +462,32 @@ async def rosreestr_download(
     return FileResponse(path, media_type=media_type, filename=filename)
 
 
-def _list_query(params: RosreestrListParams) -> str:
-    """Строка фильтров списка без номера страницы."""
-    values = {
+def _list_query(params: RosreestrListParams, **overrides: Any) -> str:
+    """Строка фильтров и сортировки списка без номера страницы.
+
+    ``overrides`` заменяет отдельные значения: ссылка заголовка сортируемого
+    столбца меняет столбец и направление, не теряя фильтров.
+    """
+    values: dict[str, Any] = {
         "doc_type": params.doc_type or "",
         "status": params.status or "",
         "search": params.search or "",
+        "sort": params.sort_by,
+        "order": params.sort_dir,
     }
+    values.update(overrides)
     return urlencode({key: value for key, value in values.items() if value})
+
+
+def _sort_link(params: RosreestrListParams, field: str) -> str:
+    """Адрес сортировки по столбцу: повторный клик меняет направление.
+
+    Активный столбец переворачивает порядок (``desc`` ↔ ``asc``); клик
+    по неактивному включает его по убыванию — «свежие сверху», как
+    у номера дела в реестре наследственных дел (оба столбца — даты).
+    """
+    if params.sort_by == field:
+        next_order = "asc" if params.sort_dir == "desc" else "desc"
+    else:
+        next_order = "desc"
+    return f"/rosreestr/?{_list_query(params, sort=field, order=next_order)}"

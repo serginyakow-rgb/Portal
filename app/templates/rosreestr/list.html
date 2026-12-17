@@ -1,10 +1,15 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon_eye, icon_download, status_warn, status_done %}
+{% from "_macros.html" import icon_eye, icon_download, icon_sort, status_warn, status_done %}
 
 {# Ответы из Росреестра: письма с ZIP-архивами, их тип, первый объект
    (кадастровый номер и вид объекта; адрес не дублируется — он есть в
-   названии документа) и связанное дело. Первый столбец — кнопки действий
-   без заголовка (перед «Дата»): глаз открывает PDF из архива в новой
+   названии документа) и связанное дело. Столбцы: «Получено» (момент
+   создания записи — дата и под ней время, как «Запись создана» в карточке)
+   и «Дата и документ» (дата получения ответа, « | » и имя документа) —
+   оба сортируемые: по умолчанию список идёт по «Получено» (новые сверху),
+   клик по заголовку меняет столбец и направление,
+   «Объект», «Дело». Первый столбец — кнопки действий
+   без заголовка (перед «Получено»): глаз открывает PDF из архива в новой
    вкладке — ссылки для строк строит rosreestr_list (preview_urls,
    app/services/file_preview.py), за ним кнопка скачивания архива по тому же
    маршруту, что «Скачать архив» в карточке (/rosreestr/{id}/download).
@@ -87,6 +92,10 @@
   {% endif %}
 
   <form class="calc__form registry-filters" method="get" action="/rosreestr/">
+    {# Столбец и направление сортировки едут скрытыми полями: «Найти»
+       и отправка формы по data-autosubmit не сбрасывают выбранный порядок #}
+    <input type="hidden" name="sort" value="{{ filters.sort }}">
+    <input type="hidden" name="order" value="{{ filters.order }}">
     <div class="field">
       <label for="filter-search">Поиск</label>
       <input id="filter-search" name="search" type="search" autocomplete="off"
@@ -128,8 +137,16 @@
              Ячейка th остаётся ради сетки таблицы (table-layout: fixed),
              а название столбца для чтения с экрана даёт aria-label #}
           <th aria-label="Просмотр"></th>
-          <th>Дата</th>
-          <th>Документ</th>
+          {# «Получено» и «Дата и документ» — сортируемые столбцы (как «ФИО
+             наследодателя» и «Номер дела» в реестре дел): клик по ссылке
+             меняет столбец или направление, активный столбец помечен
+             is-sorted и aria-sort #}
+          <th{% if filters.sort == 'received' %} class="is-sorted" aria-sort="{{ 'ascending' if filters.order == 'asc' else 'descending' }}"{% endif %}>
+            <a class="table__sort" href="{{ sort_links.received }}">Получено {{ icon_sort() }}</a>
+          </th>
+          <th{% if filters.sort == 'document' %} class="is-sorted" aria-sort="{{ 'ascending' if filters.order == 'asc' else 'descending' }}"{% endif %}>
+            <a class="table__sort" href="{{ sort_links.document }}">Дата и документ {{ icon_sort() }}</a>
+          </th>
           <th>Объект</th>
           <th>Дело</th>
         </tr>
@@ -156,8 +173,18 @@
             {% endif %}
             {% if not preview_urls.get(item.id) and not item.stored_path %}—{% endif %}
           </td>
-          <td class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</td>
+          {# «Получено» — момент создания записи (как «Запись создана» в карточке
+             ответа) в часовом поясе компьютера (created_at_local): дата
+             выводится как кадастровый номер, время под ней — как вид объекта
+             в столбце «Объект» #}
           <td>
+            <span class="mono">{{ item.created_at_local.strftime('%d.%m.%Y') }}</span>
+            <div class="panel__hint">{{ item.created_at_local.strftime('%H:%M') }}</div>
+          </td>
+          {# «Дата и документ»: дата получения ответа (дата файла в архиве),
+             разделитель « | » и прежняя ссылка с именем документа #}
+          <td>
+            <span class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</span> |
             <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
           </td>
           <td>

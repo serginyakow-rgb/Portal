@@ -343,19 +343,28 @@ async def list_responses(
 
     Поиск по тексту выполняется в Python (см. _matches_search): ответы под
     остальными фильтрами выбираются запросом, затем отбираются по полям
-    и режутся на страницу.
+    и режутся на страницу. Порядок задаёт ``params.sort_by``/``sort_dir``
+    («Получено» или «Дата и документ», по умолчанию — «Получено» по
+    убыванию); отбор по тексту его сохраняет.
     """
     filters = params.filters()
     search = filters.pop("search", None)
     if search:
         needle = search.casefold()
-        rows = await repository.list_responses(db, **filters)
+        rows = await repository.list_responses(
+            db, sort_by=params.sort_by, sort_dir=params.sort_dir, **filters
+        )
         found = [item for item in rows if _matches_search(item, needle)]
         items = found[params.offset : params.offset + params.limit]
         total = len(found)
     else:
         items = await repository.list_responses(
-            db, limit=params.limit, offset=params.offset, **filters
+            db,
+            limit=params.limit,
+            offset=params.offset,
+            sort_by=params.sort_by,
+            sort_dir=params.sort_dir,
+            **filters,
         )
         total = await repository.count_responses(db, **filters)
     numbers = await repository.case_numbers(

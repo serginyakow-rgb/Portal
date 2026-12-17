@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.adapters import mail_receiver, rosreestr_fingerprint
@@ -33,7 +34,7 @@ from app.adapters.rosreestr_rules import (
     display_name,
 )
 from app.models.case import Case
-from app.models.rosreestr import Property
+from app.models.rosreestr import Property, RosreestrResponse
 from app.repositories import rosreestr_repository as repository
 from app.services import rosreestr_files, rosreestr_response_service
 
@@ -2328,8 +2329,9 @@ async def test_case_rosreestr_tab_columns(
     и скачивания («Просмотр» для чтения с экрана). В столбце «Объект» —
     только кадастровый номер, без адреса под ним и без типа объекта;
     столбцов «Получено» и «Тип» в таблице ответов нет. Дата берётся по тем
-    же правилам, что столбец «Дата» списка ответов (/rosreestr/): момент
-    получения ответа в формате ДД.ММ.ГГГГ. Блок «Объекты недвижимости»
+    же правилам, что дата получения ответа в столбце «Дата и документ»
+    списка ответов (/rosreestr/): момент получения ответа в формате
+    ДД.ММ.ГГГГ. Блок «Объекты недвижимости»
     не менялся: кадастровый номер, тип, адрес, доля и кнопка удаления.
     """
     case = await create_case(client)
@@ -2373,11 +2375,13 @@ async def test_case_rosreestr_tab_columns(
     assert "ул. Ленина" not in object_cell
     assert "Помещение" not in object_cell
 
-    # Дата в карточке дела — та же, что в столбце «Дата» списка ответов
+    # Дата в карточке дела — та же, что дата получения ответа в столбце
+    # «Дата и документ» списка ответов (перед разделителем « | »; в «Получено»
+    # стоит момент создания записи, он может отличаться)
     listing = await client.get("/rosreestr/")
     assert listing.status_code == 200
     list_date = re.search(
-        r'<td class="mono">(\d\d\.\d\d\.\d{4})</td>', listing.text
+        r'<span class="mono">(\d\d\.\d\d\.\d{4})</span> \|', listing.text
     ).group(1)
     assert date_cell.strip() == list_date
 
@@ -2612,15 +2616,19 @@ async def test_html_list_pdf_preview_column(
     # с экрана; «Просмотр» заголовком не выводится
     assert ths[0][0].strip() == 'aria-label="Просмотр"'
     assert ths[0][1].strip() == ""
-    assert [text.strip() for _, text in ths] == [
+    # У «Получено» заголовок — ссылка сортировки с иконкой (как в реестре
+    # дел), поэтому видимый текст th берём без разметки
+    assert [re.sub(r"<[^>]+>", "", text).strip() for _, text in ths] == [
         "",
-        "Дата",
-        "Документ",
+        "Получено",
+        "Дата и документ",
         "Объект",
         "Дело",
     ]
+    assert 'class="table__sort"' in ths[1][1]
+    assert 'class="table__sort"' in ths[2][1]
 
-    # Строки таблицы: кнопка — в первом столбце, перед «Дата»
+    # Строки таблицы: кнопка — в первом столбце, перед «Получено»
     rows = re.findall(r"<tr>(.*?)</tr>", page.text, re.S)
     cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
     cells = [row for row in cells if row]
@@ -2720,6 +2728,265 @@ async def test_html_list_download_button(
     assert download.headers["content-type"] == "application/zip"
     assert "attachment" in download.headers["content-disposition"]
     assert download.content == data
+
+
+async def test_html_list_received_and_doc_columns(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Список ответов: «Получено» — дата и время записи, «Дата и документ» —
+    дата получения ответа, разделитель « | » и имя документа.
+
+    «Получено» повторяет «Запись создана» карточки ответа (created_at)
+    в часовом поясе компьютера: в БД момент с поясом (PostgreSQL отдаёт UTC),
+    поэтому для показа он переводится в местное (astimezone). Дата в .mono,
+    как кадастровый номер, под ней время в .panel__hint, как вид объекта.
+    В «Дата и документ» дата — та, что раньше стояла в столбце «Дата»
+    (received_at, дата файла в архиве), затем ссылка на карточку.
+    """
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
+        },
+        date_time=(2025, 9, 11, 11, 7, 6),
+    )
+    async with session_maker() as db:
+        response, _ = await rosreestr_response_service.import_attachment(
+            db, attachment("result.zip", data)
+        )
+        response_id = response.id
+        display = response.display_name or response.file_name
+        received = response.received_at.strftime("%d.%m.%Y")
+        local_created = response.created_at.astimezone()
+        created_date = local_created.strftime("%d.%m.%Y")
+        created_time = local_created.strftime("%H:%M")
+        created_card = local_created.strftime("%d.%m.%Y %H:%M")
+
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    rows = re.findall(r"<tr>(.*?)</tr>", page.text, re.S)
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
+    cells = [row for row in cells if row]
+    row = next(
+        row for row in cells if f'href="/rosreestr/{response_id}"' in row[2]
+    )
+
+    # «Получено»: дата в .mono, под ней время в .panel__hint — две строки
+    assert f'<span class="mono">{created_date}</span>' in row[1]
+    assert f'<div class="panel__hint">{created_time}</div>' in row[1]
+    assert row[1].index('class="mono"') < row[1].index('class="panel__hint"')
+    # «Дата и документ»: дата получения ответа, « | » и прежняя ссылка
+    assert f'<span class="mono">{received}</span> |' in row[2]
+    assert (
+        f'<a class="table__link" href="/rosreestr/{response_id}">{display}</a>'
+        in row[2]
+    )
+    # «Запись создана» карточки показывает то же местное время, что «Получено»
+    card = await client.get(f"/rosreestr/{response_id}")
+    assert card.status_code == 200
+    assert f"Запись создана: {created_card}" in card.text
+
+
+async def test_html_list_sort_by_received(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Список отсортирован по столбцу «Получено» (created_at), новые сверху.
+
+    Порядок — по дате и времени создания записи (created_at), а не по дате
+    получения (received_at) и не по id: три ответа получают время создания
+    намеренно не по порядку номеров. Ссылка в заголовке «Получено» меняет
+    направление (order=asc/desc) и сохраняет фильтры; активный столбец
+    помечен is-sorted и aria-sort; мусорные sort/order дают умолчания;
+    форма фильтров несёт sort/order скрытыми полями.
+    """
+    async with session_maker() as db:
+        first, _ = await import_xml(db, SPRAVKA_XML, message_id="sort-1")
+        second, _ = await import_xml(db, SPRAVKA_XML, message_id="sort-2")
+        third, _ = await import_xml(db, SPRAVKA_XML, message_id="sort-3")
+        created = {
+            first.id: datetime(2026, 2, 2, 12, 0, tzinfo=timezone.utc),
+            second.id: datetime(2026, 2, 2, 8, 30, tzinfo=timezone.utc),
+            third.id: datetime(2026, 2, 2, 10, 45, tzinfo=timezone.utc),
+        }
+        for response_id, moment in created.items():
+            await db.execute(
+                update(RosreestrResponse)
+                .where(RosreestrResponse.id == response_id)
+                .values(created_at=moment)
+            )
+        await db.commit()
+        newest_first = [first.id, third.id, second.id]
+        oldest_first = [second.id, third.id, first.id]
+
+    def listed(html: str) -> list[int]:
+        """Номера ответов в порядке строк таблицы (ссылка на документ)."""
+        return [
+            int(value)
+            for value in re.findall(
+                r'class="table__link" href="/rosreestr/(\d+)"', html
+            )
+        ]
+
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    assert listed(page.text) == newest_first
+    head = page.text.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    assert 'class="is-sorted" aria-sort="descending"' in head
+    assert 'href="/rosreestr/?sort=received&amp;order=asc"' in head
+    # Форма фильтров несёт сортировку скрытыми полями
+    assert '<input type="hidden" name="sort" value="received">' in page.text
+    assert '<input type="hidden" name="order" value="desc">' in page.text
+
+    asc = await client.get("/rosreestr/?sort=received&order=asc")
+    assert asc.status_code == 200
+    assert listed(asc.text) == oldest_first
+    head = asc.text.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    assert 'class="is-sorted" aria-sort="ascending"' in head
+    assert 'href="/rosreestr/?sort=received&amp;order=desc"' in head
+    assert '<input type="hidden" name="order" value="asc">' in asc.text
+
+    # Ссылка заголовка сохраняет фильтр поиска
+    filtered = await client.get("/rosreestr/?search=Иванов&order=asc")
+    assert filtered.status_code == 200
+    head = filtered.text.split("<thead>", 1)[1].split("</thead>", 1)[0]
+    assert 'class="table__sort"' in head
+    sort_href = head.split('class="table__sort" href="', 1)[1].split('"', 1)[0]
+    assert "order=desc" in sort_href and "search=" in sort_href
+
+    # Мусорные значения в адресе заменяются умолчаниями
+    broken = await client.get("/rosreestr/?sort=foo&order=up")
+    assert broken.status_code == 200
+    assert listed(broken.text) == newest_first
+
+
+async def test_html_list_sort_by_document(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Сортировка списка по столбцу «Дата и документ» (дата документа).
+
+    Дата документа — ``received_at`` (то, что показано в столбце): три
+    ответа получают даты документа в порядке, отличном от «Получено»
+    (created_at) и номеров записей. По умолчанию список идёт по «Получено»
+    (новые сверху), ссылка «Дата и документ» включает её по убыванию,
+    повторный клик — по возрастанию; активный столбец помечен is-sorted
+    и aria-sort, ссылки сохраняют фильтры, форма несёт sort/order
+    скрытыми полями, мусорные значения дают умолчания.
+    """
+    async with session_maker() as db:
+        first, _ = await import_xml(db, SPRAVKA_XML, message_id="doc-1")
+        second, _ = await import_xml(db, SPRAVKA_XML, message_id="doc-2")
+        third, _ = await import_xml(db, SPRAVKA_XML, message_id="doc-3")
+        # «Получено» (created_at): 12:00, 8:30, 10:45 → desc: [first, third, second]
+        created = {
+            first.id: datetime(2026, 2, 2, 12, 0, tzinfo=timezone.utc),
+            second.id: datetime(2026, 2, 2, 8, 30, tzinfo=timezone.utc),
+            third.id: datetime(2026, 2, 2, 10, 45, tzinfo=timezone.utc),
+        }
+        # «Дата и документ» (received_at): 15, 20, 10 января →
+        # desc: [second, first, third], asc: [third, first, second] —
+        # ни один не совпадает с порядком «Получено» и с номерами записей
+        received = {
+            first.id: datetime(2026, 1, 15, tzinfo=timezone.utc),
+            second.id: datetime(2026, 1, 20, tzinfo=timezone.utc),
+            third.id: datetime(2026, 1, 10, tzinfo=timezone.utc),
+        }
+        for response_id, moment in created.items():
+            await db.execute(
+                update(RosreestrResponse)
+                .where(RosreestrResponse.id == response_id)
+                .values(created_at=moment, received_at=received[response_id])
+            )
+        await db.commit()
+        newest_first = [first.id, third.id, second.id]
+        document_desc = [second.id, first.id, third.id]
+        document_asc = [third.id, first.id, second.id]
+
+    def listed(html: str) -> list[int]:
+        """Номера ответов в порядке строк таблицы (ссылка на документ)."""
+        return [
+            int(value)
+            for value in re.findall(
+                r'class="table__link" href="/rosreestr/(\d+)"', html
+            )
+        ]
+
+    def headers(html: str) -> list[tuple[str, str]]:
+        """Атрибуты и содержимое th шапки таблицы по порядку столбцов."""
+        return re.findall(
+            r"<th([^>]*)>(.*?)</th>",
+            html.split("<thead>", 1)[1].split("</thead>", 1)[0],
+            re.S,
+        )
+
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    assert listed(page.text) == newest_first
+    ths = headers(page.text)
+    assert 'class="is-sorted" aria-sort="descending"' in ths[1][0]
+    assert "is-sorted" not in ths[2][0]
+    # Клик по неактивному столбцу включает его по убыванию — свежие сверху
+    assert 'href="/rosreestr/?sort=document&amp;order=desc"' in ths[2][1]
+    assert 'href="/rosreestr/?sort=received&amp;order=asc"' in ths[1][1]
+
+    document = await client.get("/rosreestr/?sort=document")
+    assert document.status_code == 200
+    assert listed(document.text) == document_desc
+    ths = headers(document.text)
+    assert 'class="is-sorted" aria-sort="descending"' in ths[2][0]
+    assert "is-sorted" not in ths[1][0]
+    assert 'href="/rosreestr/?sort=received&amp;order=desc"' in ths[1][1]
+    assert 'href="/rosreestr/?sort=document&amp;order=asc"' in ths[2][1]
+    assert '<input type="hidden" name="sort" value="document">' in document.text
+    assert '<input type="hidden" name="order" value="desc">' in document.text
+
+    ascending = await client.get("/rosreestr/?sort=document&order=asc")
+    assert ascending.status_code == 200
+    assert listed(ascending.text) == document_asc
+    ths = headers(ascending.text)
+    assert 'class="is-sorted" aria-sort="ascending"' in ths[2][0]
+    assert 'href="/rosreestr/?sort=document&amp;order=desc"' in ths[2][1]
+
+    # Ссылка заголовка сохраняет поиск, порядок остаётся по дате документа
+    filtered = await client.get("/rosreestr/?search=Иванов&sort=document&order=asc")
+    assert filtered.status_code == 200
+    assert listed(filtered.text) == document_asc
+    ths = headers(filtered.text)
+    sort_href = ths[2][1].split('class="table__sort" href="', 1)[1]
+    sort_href = sort_href.split('"', 1)[0]
+    assert "order=desc" in sort_href and "search=" in sort_href
+
+    # Мусорные значения в адресе заменяются умолчаниями
+    broken = await client.get("/rosreestr/?sort=unknown&order=sideways")
+    assert broken.status_code == 200
+    assert listed(broken.text) == newest_first
+    ths = headers(broken.text)
+    assert 'class="is-sorted" aria-sort="descending"' in ths[1][0]
+
+
+def test_created_at_local_converts_utc_to_computer_time() -> None:
+    """«Получено» показывает время в часовом поясе компьютера.
+
+    В БД created_at — момент с часовым поясом (PostgreSQL отдаёт UTC),
+    наивное значение считается UTC. Местное время сверяется с astimezone():
+    на машине с поясом, отличным от UTC, оно отличается от хранимого.
+    """
+    moment = datetime(2026, 12, 17, 4, 37, tzinfo=timezone.utc)
+    response = RosreestrResponse(created_at=moment)
+    assert response.created_at_local == moment.astimezone()
+    assert (
+        response.created_at_local.strftime("%H:%M")
+        == moment.astimezone().strftime("%H:%M")
+    )
+
+    naive = RosreestrResponse(created_at=datetime(2026, 12, 17, 4, 37))
+    assert naive.created_at_local == moment.astimezone()
 
 
 async def test_html_link_form_by_number(
@@ -2955,8 +3222,8 @@ async def test_upload_received_at_is_document_date(
 
     page = await client.get("/rosreestr/")
     assert page.status_code == 200
-    # В списке поле «Получено» — только дата, без времени
-    assert "11.09.2025" in page.text
+    # В списке дата получения ответа — в столбце «Дата и документ»
+    assert '<span class="mono">11.09.2025</span> |' in page.text
 
 
 async def test_upload_pdf_only_archive_shows_notice_without_error(

@@ -15,6 +15,10 @@ MAX_LIMIT = 500
 
 # Статусы ответа: связан с делом или нет
 RESPONSE_STATUSES: tuple[str, ...] = ("linked", "unlinked")
+# Столбцы сортировки списка: ключ «received» — столбец «Получено»
+# (момент создания записи, created_at с датой и временем), «document» —
+# столбец «Дата и документ» (дата документа, received_at)
+ROSREESTR_SORT_FIELDS: tuple[str, ...] = ("received", "document")
 # Источники связи: по ФИО, по кадастровому номеру, вручную
 LINK_SOURCES: tuple[str, ...] = ("auto_fio", "auto_cadastral", "manual")
 
@@ -74,13 +78,22 @@ class RosreestrResponseRead(RosreestrResponseShort):
 
 
 class RosreestrListParams(BaseModel):
-    """Параметры списка: пагинация, тип документа, статус и поиск."""
+    """Параметры списка: пагинация, тип документа, статус, поиск и сортировка.
+
+    ``sort_by`` — столбец сортировки: «received» — «Получено» (момент
+    создания записи ``created_at`` с датой и временем) или «document» —
+    «Дата и документ» (дата документа ``received_at``); ``sort_dir`` —
+    направление: по умолчанию новые сверху (``desc``), как в реестре
+    наследственных дел.
+    """
 
     limit: int = Field(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     offset: int = Field(0, ge=0)
     doc_type: str | None = None
     status: Literal["linked", "unlinked"] | None = None
     search: str | None = None
+    sort_by: Literal["received", "document"] = "received"
+    sort_dir: Literal["asc", "desc"] = "desc"
 
     @field_validator("doc_type", "search")
     @classmethod

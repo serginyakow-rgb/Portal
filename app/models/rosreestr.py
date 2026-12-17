@@ -16,7 +16,7 @@
 Схема PostgreSQL задана в моделях, а не только в миграции: SQLAlchemy строит
 те же имена и в запросах, и в метаданных, из которых сверяется autogenerate.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     Date,
@@ -97,6 +97,18 @@ class RosreestrResponse(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+    @property
+    def created_at_local(self) -> datetime:
+        """Момент создания записи в часовом поясе компьютера.
+
+        В БД ``created_at`` хранится с часовым поясом (PostgreSQL отдаёт UTC),
+        поэтому для показа на страницах время переводится в местное — так же
+        компьютер показывает его в «Запись создана» и в столбце «Получено».
+        """
+        if self.created_at.tzinfo is None:
+            return self.created_at.replace(tzinfo=timezone.utc).astimezone()
+        return self.created_at.astimezone()
 
     def __repr__(self) -> str:  # pragma: no cover - отладочное представление
         return f"<RosreestrResponse id={self.id} file_name={self.file_name!r}>"

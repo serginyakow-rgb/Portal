@@ -138,7 +138,8 @@
                  value="{{ case.deceased_last_name }} {{ case.deceased_first_name }}{% if case.deceased_middle_name %} {{ case.deceased_middle_name }}{% endif %}">
         </div>
         <div class="case-card__actions">
-          <a class="btn btn--primary" href="/cases/{{ case.id }}">Открыть дело</a>
+          {# Кнопка ведёт в карточку дела сразу на вкладке «Росреестр» #}
+          <a class="btn btn--primary" href="/cases/{{ case.id }}?tab=rosreestr">Открыть дело</a>
           <form method="post" action="/rosreestr/{{ response.id }}/unlink"
                 data-confirm="Отвязать ответ от дела? Созданные им объекты будут удалены; сохранённый архив останется доступным для скачивания."
                 data-confirm-action="Отвязать">

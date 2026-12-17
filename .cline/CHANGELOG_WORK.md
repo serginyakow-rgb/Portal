@@ -9,6 +9,43 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 17.12.2026 — «Ответы из Росреестра»: переход в карточку дела открывает вкладку «Росреестр»
+
+Требование: при переходе из раздела «Ответы из Росреестра» в карточку
+наследственного дела — по номеру дела в столбце «Дело» списка или кнопкой
+«Открыть дело» в карточке ответа — активной должна быть вкладка «Росреестр»,
+а не «Подробно».
+
+Причина: обе ссылки вели на `/cases/{id}` без параметра, а `cases_detail`
+без `tab` показывает «Подробно». Сам маршрут уже умеет `?tab=rosreestr`
+(`tab_name == "rosreestr"` → `is_rosreestr` в `cases/detail.html`), поэтому
+менялись только адреса ссылок.
+
+`app/templates/rosreestr/list.html` — ссылка столбца «Дело» ведёт на
+`/cases/{{ item.case_id }}?tab=rosreestr`.
+
+`app/templates/rosreestr/detail.html` — кнопка «Открыть дело» ведёт на
+`/cases/{{ case.id }}?tab=rosreestr`.
+
+Маршруты (`app/web/routes.py`, `app/web/rosreestr_routes.py`), стили и
+скрипты не менялись; версии статики не поднимались; миграций нет.
+
+`tests/test_rosreestr.py` — новый тест `test_links_to_case_open_rosreestr_tab`:
+ручная привязка ответа к делу, в списке — `<a class="table__link"
+href="/cases/{id}?tab=rosreestr">`, в карточке ответа — `<a class="btn
+btn--primary" href="/cases/{id}?tab=rosreestr">Открыть дело</a>`, голого
+`href="/cases/{id}"` нет, переход по ссылке открывает «Ответы из
+Росреестра» в карточке дела.
+
+Проверка: `pytest tests/test_rosreestr.py::test_links_to_case_open_rosreestr_tab`
++ `test_html_list_detail_and_case_tab`, `test_html_link_form_by_number`,
+`test_manual_link_and_unlink` — 3 passed до правок (baseline), 4 passed после.
+
+Документы: `PROJECT_MAP.md` §9 (новая подсказка «Ссылка в карточку
+наследственного дела из другого раздела»), `docs/modules/rosreestr.md`
+(столбец «Дело» и кнопка «Открыть дело»), `memory-bank/activeContext.md`
+(«Последние изменения»).
+
 ## 17.12.2026 — «Ответы из Росреестра»: выписки после регистрации двух форматов
 
 Требование: в разделе «Ответы из Росреестра» архивы `test-zip/RegOld` должны

@@ -2605,6 +2605,58 @@ async def test_html_list_detail_and_case_tab(
     assert 'aria-current="page"' in case_tab.text
 
 
+async def test_links_to_case_open_rosreestr_tab(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Переходы из раздела «Ответы из Росреестра» открывают вкладку «Росреестр».
+
+    Столбец «Дело» в списке и кнопка «Открыть дело» в карточке ответа ведут
+    на /cases/{id}?tab=rosreestr, поэтому в карточке дела активна вкладка
+    «Росреестр», а не «Подробно».
+    """
+    case = await create_case(
+        client,
+        case_number="77/2026",
+        deceased_last_name="Сидоров",
+        deceased_first_name="Сидор",
+        deceased_middle_name="Сидорович",
+        deceased_birth_date="1990-01-01",
+    )
+    async with session_maker() as db:
+        response, _ = await import_xml(db, VYPISKA_XML)
+        response_id = response.id
+        assert response.case_id is None
+
+    reply = await client.post(
+        f"/rosreestr/{response_id}/link", data={"case_number": "77/2026"}
+    )
+    assert reply.status_code == 303
+
+    case_link = f'href="/cases/{case["id"]}?tab=rosreestr"'
+
+    # Список ответов: номер дела в столбце «Дело» ведёт на вкладку «Росреестр»
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    assert f'<a class="table__link" {case_link}>77/2026</a>' in page.text
+    assert f'href="/cases/{case["id"]}"' not in page.text
+
+    # Карточка ответа: кнопка «Открыть дело» ведёт туда же
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert (
+        f'<a class="btn btn--primary" {case_link}>Открыть дело</a>'
+        in detail.text
+    )
+    assert f'href="/cases/{case["id"]}"' not in detail.text
+
+    # Сама ссылка открывает карточку дела с активной вкладкой «Росреестр»
+    case_page = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert case_page.status_code == 200
+    assert "Ответы из Росреестра" in case_page.text
+
+
 async def test_case_rosreestr_tab_columns(
     storage: Path,
     session_maker: async_sessionmaker,

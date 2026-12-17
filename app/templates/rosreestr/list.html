@@ -194,7 +194,8 @@
           </td>
           <td>
             {% if item.case_id %}
-            <a class="table__link" href="/cases/{{ item.case_id }}">{{ numbers.get(item.case_id) or ('Дело #' ~ item.case_id) }}</a>
+            {# Переход из списка ответов открывает карточку дела сразу на вкладке «Росреестр» #}
+            <a class="table__link" href="/cases/{{ item.case_id }}?tab=rosreestr">{{ numbers.get(item.case_id) or ('Дело #' ~ item.case_id) }}</a>
             {% if item.link_source %}
             <div class="panel__hint">{{ link_sources.get(item.link_source, item.link_source) }}</div>
             {% endif %}

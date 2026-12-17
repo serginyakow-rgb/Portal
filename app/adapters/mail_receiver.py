@@ -349,6 +349,19 @@ def _issued_on(parsed: ParsedDocument, received_at: datetime | None) -> str:
     return (received_at or datetime.now(timezone.utc)).date().isoformat()
 
 
+def _typed_head(doc_type: str, issued_on: str) -> str:
+    """Начало имени файла: ``<тип>_<дата>`` или ``<тип без «:»>-<дата>``.
+
+    Внутренний ключ нового формата выписки после регистрации оканчивается
+    на «:» («Выписка после регистрации:»). Двоеточие в именах файлов Windows
+    запрещено, поэтому в имени файла тип пишется без него, а дата
+    отделяется дефисом: «Выписка после регистрации-2026-12-16».
+    """
+    if doc_type.endswith(":"):
+        return f"{doc_type[:-1]}-{issued_on}"
+    return f"{doc_type}_{issued_on}"
+
+
 def _template_file_name(data: bytes, received_at: datetime | None) -> str:
     """Имя по шаблону правил: ``<тип>_<дата ISO>_<объект>`` без расширения.
 
@@ -378,7 +391,7 @@ def _template_file_name(data: bytes, received_at: datetime | None) -> str:
         tail = ""
     if not tail:
         return ""
-    return f"{parsed.doc_type}_{issued_on}_{tail}"
+    return f"{_typed_head(parsed.doc_type, issued_on)}_{tail}"
 
 
 def short_download_name(data: bytes, received_at: datetime | None = None) -> str:
@@ -389,6 +402,7 @@ def short_download_name(data: bytes, received_at: datetime | None = None) -> str
     Адрес — улица, дом и квартира из структурированного адреса XML
     («ул. Ленина, 30-20»); без квартиры — «улица, дом». Список квартир
     («кв. 1, 2, 3…») в дефисный формат не укладывается — остаётся как в XML.
+    У типа с «:» в конце дата отделена дефисом (см. :func:`_typed_head`).
 
     Пустая строка — имя менять не нужно: справка о правах отдельного лица
     (в имени ФИО, как при импорте), тип не определён или в XML нет улицы (садовые
@@ -408,7 +422,7 @@ def short_download_name(data: bytes, received_at: datetime | None = None) -> str
     if not first.object_type or not first.address_short:
         return ""
     candidate = (
-        f"{parsed.doc_type}_{_issued_on(parsed, received_at)}_"
+        f"{_typed_head(parsed.doc_type, _issued_on(parsed, received_at))}_"
         f"{first.object_type}_{first.address_short}"
     )
     return _finalize_name(candidate, data)

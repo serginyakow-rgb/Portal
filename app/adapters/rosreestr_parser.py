@@ -5,6 +5,13 @@ XML: берётся первый по алфавиту, остальные да�
 поддерживается так же, как архив. Лимиты повторяют правила: 64 МиБ на файл,
 256 МиБ на XML внутри архива.
 
+Тип документа определяется по корневому тегу. У выписок о правах
+(``extract_base_params_*``) корень один, но приходят они в трёх видах,
+поэтому в классификацию передаются ещё пути всех элементов XML и имена
+атрибутов корня: по ним ``rosreestr_rules`` различает выписку после
+регистрации нового формата, старого формата и обычную выписку из ЕГРН
+о правах.
+
 Поля извлекаются по фактическим путям схем (проверены на архивах раздела):
 
 * ФИО — ``details_request/right_holder`` («ФИО; дата рождения: …») для
@@ -160,6 +167,28 @@ def _first_text(node: ET.Element | None, path: str) -> str:
         if current is None:
             return ""
     return _text(current)
+
+
+def _document_paths(root: ET.Element) -> frozenset[str]:
+    """Пути всех элементов XML через «/»: ``/root/child/leaf``.
+
+    Нужны классификации выписок о правах: корень у трёх видов один, а вид
+    различают элементы внутри (``details_statement``, ``record_info`` и др.).
+    Повторы схлопываются: проверяется только наличие пути.
+    """
+    paths: set[str] = set()
+
+    def walk(node: ET.Element, prefix: str) -> None:
+        tag = _local(node.tag)
+        if tag is None:
+            return
+        current = f"{prefix}/{tag}"
+        paths.add(current)
+        for child in node:
+            walk(child, current)
+
+    walk(root, "")
+    return frozenset(paths)
 
 
 def _first_node(node: ET.Element | None, name: str) -> ET.Element | None:
@@ -611,7 +640,9 @@ def parse_attachment(file_name: str, data: bytes) -> ParsedDocument:
         raise ParseError(f"не удалось разобрать XML: {exc}") from exc
 
     root_tag = _local(root.tag) or ""
-    doc_type, method = classify_document(root_tag)
+    doc_type, method = classify_document(
+        root_tag, _document_paths(root), tuple(root.attrib)
+    )
     if doc_type is None:
         warnings.append("тип документа не определён")
     person_fio, person_birth_date = _extract_person(root)

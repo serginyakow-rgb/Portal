@@ -1,12 +1,21 @@
 """Правила Росреестра: тип документа по корню XML и человеческое имя.
 
 Правила взяты из ``rosreestr_rules.md`` (schema_version = 1): девять схем
-документов отображаются в пять типов по локальному имени корневого тега.
+документов отображаются в пять типов по локальному имени корневого тега,
+а выписки о правах — ещё в два вида по структуре XML (всего семь типов).
 Константы ``DOC_TYPE_*`` — внутренние ключи: они лежат в БД
 (``rosreestr_responses.doc_type``) и участвуют в фильтрации, поэтому их
 значения не заменяются формулировками. Пользователю везде показываются
 стандартные названия из ``DISPLAY_TITLES``: фильтр «Тип документа», карточка
 ответа, вкладка «Росреестр» карточки дела и человеческое имя документа.
+
+Схемы ``extract_base_params_*`` (выписки о правах) по корню неразличимы, но
+приходят в трёх видах, поэтому для них тип уточняется по структуре XML:
+выписка после регистрации нового формата (``group_lower_requisites`` или
+``record_number``), выписка после регистрации старого формата (у корня нет
+``guid``/``qr`` и нет ``registration_number``) и обычная выписка из ЕГРН
+о правах. Структурные признаки собраны на архивах ``test-zip`` (каталоги
+EGRN, RegOld, RegNew); имена файлов и тексты в классификации не участвуют.
 
 В исходных правилах и в старых архивах «Справка о правах отд. л.» записана с
 латинской ``C`` (U+0043). Внутренний ключ портала — кириллический, а в
@@ -25,23 +34,33 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 
-# Пять типов документов раздела (внутренние ключи: БД и фильтры). Порядок —
+# Семь типов документов раздела (внутренние ключи: БД и фильтры). Порядок —
 # как в фильтре «Тип документа»
 DOC_TYPE_CADASTRAL = "Кадастр"
 DOC_TYPE_EXTRACT = "Выписка"
 DOC_TYPE_RIGHTS_EXTRACT = "Выписка рег. прав."
+# Выписки о правах, выданные после регистрации: старый и новый форматы XML.
+# Различаются структурой (см. AFTER_REG_* ниже), а не корнем.
+DOC_TYPE_RIGHTS_AFTER_REG = "Выписка после регистрации"
+# Новый формат: двоеточие в конце — так тип называется у заказчика.
+# В имени файла двоеточие запрещено Windows и заменяется дефисом даты
+# (см. mail_receiver._typed_head), на экране тип показывается как есть.
+DOC_TYPE_RIGHTS_AFTER_REG_NEW = "Выписка после регистрации:"
 DOC_TYPE_DOCUMENTS = "Справка о содержании документов"
 DOC_TYPE_PERSON_RIGHTS = "Справка о правах отд. л."
 
 DOCUMENT_TYPES: tuple[str, ...] = (
     DOC_TYPE_EXTRACT,
     DOC_TYPE_RIGHTS_EXTRACT,
+    DOC_TYPE_RIGHTS_AFTER_REG,
+    DOC_TYPE_RIGHTS_AFTER_REG_NEW,
     DOC_TYPE_PERSON_RIGHTS,
     DOC_TYPE_CADASTRAL,
     DOC_TYPE_DOCUMENTS,
 )
 
-# Слой 1: корневой тег → тип документа (9 схем)
+# Слой 1: корневой тег → тип документа (9 схем). Для ``extract_base_params_*``
+# значение — тип по умолчанию: classify_document уточняет его по структуре.
 ROOT_TAG_MAP: dict[str, str] = {
     "extract_cadastral_value_property": DOC_TYPE_CADASTRAL,
     "extract_about_property_room": DOC_TYPE_EXTRACT,
@@ -53,6 +72,26 @@ ROOT_TAG_MAP: dict[str, str] = {
     "extract_about_property_build": DOC_TYPE_EXTRACT,
     "extract_base_params_build": DOC_TYPE_RIGHTS_EXTRACT,
 }
+
+# Схемы «выписка о правах»: корень один, вид выписки различается структурой
+BASE_PARAMS_ROOTS: frozenset[str] = frozenset(
+    {"extract_base_params_room", "extract_base_params_land", "extract_base_params_build"}
+)
+
+# Слой 1а: уточнение для ``extract_base_params_*``. Пути — хвосты путей XML
+# (``/details_statement/…``), поэтому подходят любой из трёх схем.
+# Новый формат (выписка после регистрации): блок нижних реквизитов и/или
+# номер записи в записи объекта; проверено на каталоге RegNew.
+AFTER_REG_NEW_MARKERS: tuple[str, ...] = (
+    "/details_statement/group_lower_requisites",
+    "/room_record/record_info/record_number",
+)
+# Старый формат (выписка после регистрации, каталог RegOld): у корня нет
+# реквизитов ``guid``/``qr`` и нет номера регистрации ``registration_number``.
+# Отсутствие атрибутов само по себе не признак: у части выписок из ЕГРН
+# (каталог EGRN и старые архивы) их тоже нет, но ``registration_number`` есть.
+AFTER_REG_EGRN_ATTRS: frozenset[str] = frozenset({"guid", "qr"})
+REGISTRATION_NUMBER_TAIL = "/details_statement/group_top_requisites/registration_number"
 
 # Слой 2: резервные правила по корневым путям. Включаются, только если
 # корневой тег неизвестен; порядок значим — первое совпадение выигрывает.
@@ -74,6 +113,8 @@ FALLBACK_RULES: tuple[tuple[str, str], ...] = (
 DISPLAY_TITLES: dict[str, str] = {
     DOC_TYPE_EXTRACT: "Выписка из ЕГРН об объекте",
     DOC_TYPE_RIGHTS_EXTRACT: "Выписка из ЕГРН о правах",
+    DOC_TYPE_RIGHTS_AFTER_REG: "Выписка после регистрации",
+    DOC_TYPE_RIGHTS_AFTER_REG_NEW: "Выписка после регистрации:",
     DOC_TYPE_PERSON_RIGHTS: "Справка о правах отдельного лица",
     DOC_TYPE_CADASTRAL: "Справка о стоимости",
     DOC_TYPE_DOCUMENTS: "Справка о содержании документов",
@@ -94,6 +135,11 @@ LEGACY_PREFIXES: set[str] = {
 PREFIXES: set[str] = (
     set(DOCUMENT_TYPES) | set(DISPLAY_TITLES.values()) | LEGACY_PREFIXES
 )
+
+# Типы, оканчивающиеся на «:»: двоеточие в именах файлов Windows запрещено,
+# поэтому в имени файла тип пишется без него, а дата отделяется дефисом:
+# «Выписка после регистрации-2026-12-16_Помещение_…zip».
+COLON_PREFIXES: set[str] = {prefix for prefix in PREFIXES if prefix.endswith(":")}
 
 # Сегменты имени файла, которые не являются частью адреса
 OBJECT_WORDS: set[str] = {
@@ -121,22 +167,74 @@ COPY_RE = re.compile(r"\s*\(\d+\)\s*$")
 FIO_RE = re.compile(r"^[А-ЯЁ][а-яё-]+(?: [А-ЯЁ][а-яё-]+){1,2}$")
 
 
-def classify_document(
-    root_tag: str, paths: Collection[str] = ()
-) -> tuple[str | None, str]:
-    """Тип документа и метод: ``root_tag``, ``rule`` или ``none``.
+def _has_tail(paths: Collection[str], tail: str) -> bool:
+    """Есть ли в документе элемент с таким концом пути.
 
-    Сначала карта корневых тегов; для неизвестного корня — резервные правила
-    по путям в порядке массива. ``None`` означает «не определён»: документ
-    нельзя молча относить к ближайшему типу.
+    ``paths`` — пути всех элементов XML вида ``/root/child/leaf``, ``tail`` —
+    путь без корня (``/details_statement/…``): так признак не зависит от того,
+    какая из схем ``extract_base_params_*`` пришла.
+    """
+    return any(path.endswith(tail) for path in paths)
+
+
+def _after_registration_type(
+    root_tag: str, paths: Collection[str], attributes: Collection[str]
+) -> str | None:
+    """Вид выписки о правах по структуре XML; ``None`` — обычная выписка ЕГРН.
+
+    Корень у всех выписок о правах один (``extract_base_params_*``), поэтому
+    вид определяется структурой: новый формат (после регистрации) выдаёт блок
+    ``group_lower_requisites`` или ``record_number`` в записи объекта; старый
+    формат — отсутствие у корня ``guid``/``qr`` и отсутствие
+    ``registration_number``; иначе — обычная «Выписка рег. прав.».
+    """
+    if root_tag not in BASE_PARAMS_ROOTS:
+        return None
+    if any(_has_tail(paths, marker) for marker in AFTER_REG_NEW_MARKERS):
+        return DOC_TYPE_RIGHTS_AFTER_REG_NEW
+    has_egrn_attrs = any(attr in AFTER_REG_EGRN_ATTRS for attr in attributes)
+    if not has_egrn_attrs and not _has_tail(paths, REGISTRATION_NUMBER_TAIL):
+        return DOC_TYPE_RIGHTS_AFTER_REG
+    return None
+
+
+def classify_document(
+    root_tag: str,
+    paths: Collection[str] = (),
+    attributes: Collection[str] = (),
+) -> tuple[str | None, str]:
+    """Тип документа и метод: ``root_tag``, ``structure``, ``rule`` или ``none``.
+
+    Сначала карта корневых тегов; для ``extract_base_params_*`` тип уточняется
+    структурой XML (``structure``); для неизвестного корня — резервные правила
+    по путям в порядке массива. ``paths`` — пути всех элементов XML
+    (``/root/child/…``), ``attributes`` — имена атрибутов корня. ``None``
+    означает «не определён»: документ нельзя молча относить к ближайшему типу.
     """
     mapped = ROOT_TAG_MAP.get(root_tag)
     if mapped is not None:
+        refined = _after_registration_type(root_tag, paths, attributes)
+        if refined is not None:
+            return refined, "structure"
         return mapped, "root_tag"
     for path, doc_type in FALLBACK_RULES:
         if path in paths:
             return doc_type, "rule"
     return None, "none"
+
+
+def _known_head(head: str) -> bool:
+    """Заголовок имени файла: префикс типа или ``<тип без «:»>-<дата>``.
+
+    Второй вариант — имя файла с типом, оканчивающимся на «:»: двоеточие
+    заменено дефисом перед датой («Выписка после регистрации-2026-12-16»).
+    """
+    if head in PREFIXES:
+        return True
+    return any(
+        head.startswith(f"{prefix[:-1]}-") and DATE_RE.match(head[len(prefix) :])
+        for prefix in COLON_PREFIXES
+    )
 
 
 def display_name(
@@ -153,7 +251,10 @@ def display_name(
 
     Имя не по шаблону ``<тип>_<дата>_<объект>`` не трогаем: вернуть его как
     есть (кроме справки о правах с известным ФИО, см. выше). Пустое имя
-    и неизвестный тип тоже не переименовываются.
+    и неизвестный тип тоже не переименовываются. У типа с «:» в конце
+    (новый формат выписки после регистрации) дата в имени файла отделена
+    дефисом: «Выписка после регистрации-2026-12-16_…» — такой заголовок
+    тоже узнаётся.
     """
     original = (file_name or "").strip()
     title = DISPLAY_TITLES.get(doc_type or "", doc_type or "")
@@ -167,7 +268,7 @@ def display_name(
         "", re.sub(r"\.(?:zip|xml)$", "", original, flags=re.IGNORECASE)
     )
     parts = [part.strip() for part in base.split("_") if part.strip()]
-    if len(parts) < 2 or parts[0] not in PREFIXES:
+    if len(parts) < 2 or not _known_head(parts[0]):
         return original
     tail = " ".join(
         part

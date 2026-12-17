@@ -69,7 +69,7 @@ class RosreestrResponse(Base):
     file_name: Mapped[str] = mapped_column(String(500), nullable=False)
     stored_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
-    # Результат классификации: 5 типов документов и корневой тег схемы
+    # Результат классификации: 7 типов документов и корневой тег схемы
     doc_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     root_tag: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # Человеческое имя для интерфейса: «Выписка из ЕГРН о правах ул. Ленина,

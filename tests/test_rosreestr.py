@@ -1,6 +1,7 @@
 """Тесты раздела «Ответы из Росреестра».
 
-Проверяются правила классификации (9 схем → 5 типов), разбор синтетических
+Проверяются правила классификации (9 схем → 7 типов: два вида выписок после
+регистрации различаются структурой XML), разбор синтетических
 ZIP/XML, реальные архивы из папки Test (если она есть), импорт в тестовую
 базу, автопривязка по ФИО и кадастровому номеру, ручная привязка/отвязка,
 JSON-API и HTML-страницы. Почта в тестах не поднимается: IMAP подменяется.
@@ -26,8 +27,11 @@ from app.adapters.rosreestr_parser import ParseError, parse_attachment, pdf_docu
 from app.adapters.rosreestr_rules import (
     DISPLAY_TITLES,
     DOC_TYPE_CADASTRAL,
+    DOC_TYPE_DOCUMENTS,
     DOC_TYPE_EXTRACT,
     DOC_TYPE_PERSON_RIGHTS,
+    DOC_TYPE_RIGHTS_AFTER_REG,
+    DOC_TYPE_RIGHTS_AFTER_REG_NEW,
     DOC_TYPE_RIGHTS_EXTRACT,
     DOCUMENT_TYPES,
     ROOT_TAG_MAP,
@@ -70,10 +74,18 @@ SPRAVKA_XML = """<?xml version="1.0" encoding="utf-8"?>
 </extract_rights_individ_available_real_estate_objects>
 """
 
-# Синтетическая выписка о правах: ФИО полями, доля в right_records
+# Синтетическая выписка о правах: ФИО полями, доля в right_records.
+# Номер регистрации в верхних реквизитах — признак обычной выписки из ЕГРН
+# о правах: без него корень extract_base_params_room читается как выписка
+# после регистрации старого формата (см. rosreestr_rules.AFTER_REG_*).
 VYPISKA_XML = """<?xml version="1.0" encoding="utf-8"?>
 <extract_base_params_room>
   <details_request/>
+  <details_statement>
+    <group_top_requisites>
+      <registration_number>КУВИ-001/2026-1</registration_number>
+    </group_top_requisites>
+  </details_statement>
   <room_record>
     <object><common_data>
       <type><value>room_record</value></type>
@@ -96,6 +108,69 @@ VYPISKA_XML = """<?xml version="1.0" encoding="utf-8"?>
       </individual></right_holder></right_holders>
     </right_record>
   </right_records>
+</extract_base_params_room>
+"""
+
+# Выписка после регистрации, старый формат (каталог test-zip/RegOld):
+# у корня нет guid/qr, нет номера регистрации и блока нижних реквизитов
+AFTER_REG_OLD_XML = """<?xml version="1.0" encoding="utf-8"?>
+<extract_base_params_room>
+  <details_request/>
+  <details_statement>
+    <group_top_requisites>
+      <right_type><value>Выписка после регистрации</value></right_type>
+    </group_top_requisites>
+  </details_statement>
+  <room_record>
+    <object><common_data>
+      <type><value>room_record</value></type>
+      <cad_number>02:59:000000:20</cad_number>
+    </common_data></object>
+    <params><type><value>Квартира</value></type></params>
+    <address_room><address><address>
+      <address_gar>
+        <street><type>ул.</type><name>Уфимская</name></street>
+        <house><type>д.</type><name>84</name></house>
+        <apartment><type>кв.</type><name>40</name></apartment>
+      </address_gar>
+      <readable_address>Республика Башкортостан, г.о. город Салават, г. Салават, ул. Уфимская, д. 84, кв. 40</readable_address>
+    </address></address></address_room>
+  </room_record>
+</extract_base_params_room>
+"""
+
+# Выписка после регистрации, новый формат (каталог test-zip/RegNew):
+# у корня только guid, есть блок нижних реквизитов и номер записи
+AFTER_REG_NEW_XML = """<?xml version="1.0" encoding="utf-8"?>
+<extract_base_params_room guid="01234567-89ab-cdef-0123-456789abcdef">
+  <details_request/>
+  <details_statement>
+    <group_top_requisites>
+      <registration_number>02:59:070126:345</registration_number>
+    </group_top_requisites>
+    <group_lower_requisites>
+      <initials_surname>Иняков С.В.</initials_surname>
+      <full_name_position>Иняков Сергей Владимирович</full_name_position>
+    </group_lower_requisites>
+  </details_statement>
+  <room_record>
+    <object><common_data>
+      <type><value>Помещение</value></type>
+      <cad_number>02:59:000000:21</cad_number>
+    </common_data></object>
+    <params><type><value>Помещение</value></type></params>
+    <record_info>
+      <record_number>02:59:070126:345</record_number>
+    </record_info>
+    <address_room><address><address>
+      <address_gar>
+        <street><type>ул.</type><name>Хирургическая</name></street>
+        <house><type>д.</type><name>4</name></house>
+        <apartment><type>кв.</type><name>74</name></apartment>
+      </address_gar>
+      <readable_address>Республика Башкортостан, г.о. город Салават, г. Салават, ул. Хирургическая, д. 4, кв. 74</readable_address>
+    </address></address></address_room>
+  </room_record>
 </extract_base_params_room>
 """
 
@@ -124,10 +199,19 @@ FIAS_ROOM_ADDRESS = """
 
 
 def vypiska_with_address(address: str, readable: str) -> str:
-    """Выписка о правах с заданным блоком адреса и полным адресом текстом."""
+    """Выписка о правах с заданным блоком адреса и полным адресом текстом.
+
+    Номер регистрации в верхних реквизитах оставляет тип «Выписка рег.
+    прав.»: без него корень читается как выписка после регистрации.
+    """
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <extract_base_params_room>
   <details_request/>
+  <details_statement>
+    <group_top_requisites>
+      <registration_number>КУВИ-001/2026-2</registration_number>
+    </group_top_requisites>
+  </details_statement>
   <room_record>
     <object><common_data>
       <type><value>room_record</value></type>
@@ -214,13 +298,26 @@ async def create_case(client: AsyncClient, **overrides) -> dict:
 
 
 def test_document_type_map_and_cyrillic_c() -> None:
-    """9 корней дают 5 типов; «Справка…» начинается с кириллической С."""
-    assert set(ROOT_TAG_MAP.values()) == set(DOCUMENT_TYPES)
+    """9 корней дают 7 типов; «Справка…» начинается с кириллической С.
+
+    Два вида выписок после регистрации по корню не отличаются от «Выписки
+    рег. прав.»: их уточняет структура XML, поэтому в ROOT_TAG_MAP их нет.
+    """
+    assert set(ROOT_TAG_MAP.values()) <= set(DOCUMENT_TYPES)
+    assert set(ROOT_TAG_MAP.values()) == {
+        DOC_TYPE_CADASTRAL,
+        DOC_TYPE_EXTRACT,
+        DOC_TYPE_DOCUMENTS,
+        DOC_TYPE_RIGHTS_EXTRACT,
+        DOC_TYPE_PERSON_RIGHTS,
+    }
     assert len(ROOT_TAG_MAP) == 9
     assert ord(DOC_TYPE_PERSON_RIGHTS[0]) == 0x421
     assert DOCUMENT_TYPES == (
         "Выписка",
         "Выписка рег. прав.",
+        "Выписка после регистрации",
+        "Выписка после регистрации:",
         "Справка о правах отд. л.",
         "Кадастр",
         "Справка о содержании документов",
@@ -237,6 +334,8 @@ def test_display_titles_are_standard_and_ordered() -> None:
     assert [DISPLAY_TITLES[doc_type] for doc_type in DOCUMENT_TYPES] == [
         "Выписка из ЕГРН об объекте",
         "Выписка из ЕГРН о правах",
+        "Выписка после регистрации",
+        "Выписка после регистрации:",
         "Справка о правах отдельного лица",
         "Справка о стоимости",
         "Справка о содержании документов",
@@ -272,6 +371,23 @@ def test_display_titles_are_standard_and_ordered() -> None:
             "Александрович.zip",
             DOC_TYPE_PERSON_RIGHTS,
             "Справка о правах отдельного лица Миньков Владимир Александрович",
+        ),
+        (
+            # Выписка после регистрации, старый формат: дата через «_»
+            "Выписка после регистрации_2026-11-30_Квартира_Респ.Башкортостан, "
+            "г.о. город Салават, г. Салават, ул. Уфимская, д. 84, кв. 40.zip",
+            DOC_TYPE_RIGHTS_AFTER_REG,
+            "Выписка после регистрации Респ.Башкортостан, г.о. город Салават, "
+            "г. Салават, ул. Уфимская, д. 84, кв. 40",
+        ),
+        (
+            # Новый формат: двоеточие в типе заменено дефисом перед датой
+            "Выписка после регистрации-2026-12-16_Помещение_"
+            "Респ.Башкортостан, г.о. город Салават, г. Салават, "
+            "ул. Хирургическая, д. 4, кв. 74.zip",
+            DOC_TYPE_RIGHTS_AFTER_REG_NEW,
+            "Выписка после регистрации: Респ.Башкортостан, г.о. город Салават, "
+            "г. Салават, ул. Хирургическая, д. 4, кв. 74",
         ),
         ("scan_001.zip", None, "scan_001.zip"),
     ),
@@ -350,11 +466,38 @@ def test_parse_extract_with_share() -> None:
         "vypiska.zip", zip_bytes({"report.xml": VYPISKA_XML.encode("utf-8")})
     )
     assert parsed.doc_type == "Выписка рег. прав."
+    assert parsed.method == "root_tag"
     assert parsed.person_fio == "Петров Пётр Петрович"
     assert parsed.person_birth_date == date(1970, 5, 6)
     item = parsed.properties[0]
     assert item.object_type == "Квартира"
     assert item.share == "1/3"
+
+
+def test_parse_after_registration_formats() -> None:
+    """Выписки после регистрации: старый и новый формат различаются структурой.
+
+    Корень у всех выписок о правах один (extract_base_params_room), поэтому
+    тип уточняется по XML: без реквизитов ЕГРН и номера регистрации — старый
+    формат, с блоком нижних реквизитов и номером записи — новый.
+    """
+    old = parse_attachment(
+        "old.zip", zip_bytes({"report.xml": AFTER_REG_OLD_XML.encode("utf-8")})
+    )
+    assert old.doc_type == DOC_TYPE_RIGHTS_AFTER_REG
+    assert old.method == "structure"
+    assert old.root_tag == "extract_base_params_room"
+    assert old.properties[0].object_type == "Квартира"
+    assert old.properties[0].address_short == "ул. Уфимская, 84-40"
+
+    new = parse_attachment(
+        "new.zip", zip_bytes({"report.xml": AFTER_REG_NEW_XML.encode("utf-8")})
+    )
+    assert new.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW
+    assert new.method == "structure"
+    assert new.root_tag == "extract_base_params_room"
+    assert new.properties[0].object_type == "Помещение"
+    assert new.properties[0].address_short == "ул. Хирургическая, 4-74"
 
 
 def test_parse_zip_errors_and_warnings() -> None:
@@ -430,6 +573,105 @@ def test_real_archives_are_recognized() -> None:
         if len(seen) == 9:
             break
     assert len(seen) == 9
+
+
+# Реальные выписки о правах из test-zip (см. test_zip.txt): каталог, тип,
+# метод классификации, начало экранного имени и начало имени файла
+AFTER_REG_ARCHIVES: dict[str, tuple[str, str, str, str]] = {
+    "EGRN": (
+        DOC_TYPE_RIGHTS_EXTRACT,
+        "root_tag",
+        "Выписка из ЕГРН о правах ",
+        "Выписка рег. прав._",
+    ),
+    "RegOld": (
+        DOC_TYPE_RIGHTS_AFTER_REG,
+        "structure",
+        "Выписка после регистрации ",
+        "Выписка после регистрации_",
+    ),
+    "RegNew": (
+        DOC_TYPE_RIGHTS_AFTER_REG_NEW,
+        "structure",
+        "Выписка после регистрации: ",
+        "Выписка после регистрации-",
+    ),
+}
+
+
+def test_real_after_registration_archives() -> None:
+    """Реальные архивы test-zip: вид выписки, экранное имя и имя сохранения."""
+    if not PDF_ARCHIVES.is_dir():
+        pytest.skip("папки test-zip с архивами нет")
+    for folder, (
+        doc_type,
+        method,
+        shown_prefix,
+        file_prefix,
+    ) in AFTER_REG_ARCHIVES.items():
+        directory = PDF_ARCHIVES / folder
+        if not directory.is_dir():
+            pytest.skip(f"нет каталога test-zip/{folder}")
+        archives = sorted(directory.glob("*.zip"))
+        assert archives, folder
+        for path in archives:
+            data = path.read_bytes()
+            parsed = parse_attachment(path.name, data)
+            assert parsed.doc_type == doc_type, path.name
+            assert parsed.method == method, path.name
+            # Экранное имя считается от имени, названного по правилам
+            saved = mail_receiver.rename_by_rules(data)
+            shown = parse_attachment(saved, data).display_name
+            assert shown.startswith(shown_prefix), (path.name, shown)
+            download = mail_receiver.short_download_name(data)
+            if download:
+                assert download.startswith(file_prefix), (path.name, download)
+            # Двоеточие из нового типа в имена файлов не попадает
+            assert ":" not in saved, saved
+            assert ":" not in download, download
+
+
+@pytest.mark.parametrize(
+    ("folder", "archive", "doc_type", "shown", "download"),
+    (
+        (
+            "EGRN",
+            "Выписка рег. прав._2026-07-28_Квартира_ул Колхозная, д. 18, кв. 6.zip",
+            DOC_TYPE_RIGHTS_EXTRACT,
+            "Выписка из ЕГРН о правах Респ.Башкортостан, г.о. город Салават, "
+            "г Салават, ул Колхозная, д. 18, кв. 6",
+            "Выписка рег. прав._2026-07-28_Квартира_ул Колхозная, 18-6.zip",
+        ),
+        (
+            "RegOld",
+            "Выписка рег. прав._2026-11-30_Квартира_ул. Уфимская, д. 84, кв. 40.zip",
+            DOC_TYPE_RIGHTS_AFTER_REG,
+            "Выписка после регистрации Респ.Башкортостан, г.о. город Салават, "
+            "г. Салават, ул. Уфимская, д. 84, кв. 40",
+            "Выписка после регистрации_2026-11-30_Квартира_ул. Уфимская, 84-40.zip",
+        ),
+        (
+            "RegNew",
+            "result (1).zip",
+            DOC_TYPE_RIGHTS_AFTER_REG_NEW,
+            "Выписка после регистрации: Респ.Башкортостан, г.о. город Салават, "
+            "г. Салават, ул. Хирургическая, д. 4, кв. 74",
+            "Выписка после регистрации-2026-12-16_Помещение_"
+            "ул. Хирургическая, 4-74.zip",
+        ),
+    ),
+)
+def test_real_after_registration_names(
+    folder: str, archive: str, doc_type: str, shown: str, download: str
+) -> None:
+    """Примеры из test_zip.txt: тип, имя на экране и имя при сохранении."""
+    path = PDF_ARCHIVES / folder / archive
+    if not path.is_file():
+        pytest.skip(f"нет архива test-zip/{folder}/{archive}")
+    data = path.read_bytes()
+    assert parse_attachment(archive, data).doc_type == doc_type
+    assert display_name(mail_receiver.rename_by_rules(data), doc_type) == shown
+    assert mail_receiver.short_download_name(data) == download
 
 
 def test_pdf_document_reads_name_and_creation_date() -> None:
@@ -1027,6 +1269,51 @@ def test_download_file_name_follows_extract_rule() -> None:
         "Выписка из ЕГРН о правах Респ.Башкортостан, г. Салават, "
         "ул. Мира, д. 3, кв. 4"
     )
+
+
+def test_download_file_name_follows_after_registration_rules() -> None:
+    """Выписки после регистрации: тип в имени файла и на экране.
+
+    Старый формат: «Выписка после регистрации_<дата>_…». Новый формат:
+    внутренний ключ типа оканчивается на «:», в имени файла двоеточие
+    заменяется дефисом перед датой, на экране тип печатается с «:».
+    """
+    received = datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+    old_data = zip_bytes({"report.xml": AFTER_REG_OLD_XML.encode("utf-8")})
+    old_name = mail_receiver._download_file_name(
+        'attachment; filename="result.zip"', "Уведомление", "", old_data, received
+    )
+    assert old_name == (
+        "Выписка после регистрации_2026-01-15_Квартира_"
+        "Респ.Башкортостан, г.о. город Салават, г. Салават, "
+        "ул. Уфимская, д. 84, кв. 40.zip"
+    )
+    assert mail_receiver.short_download_name(old_data, received) == (
+        "Выписка после регистрации_2026-01-15_Квартира_ул. Уфимская, 84-40.zip"
+    )
+    assert display_name(old_name, DOC_TYPE_RIGHTS_AFTER_REG) == (
+        "Выписка после регистрации Респ.Башкортостан, г.о. город Салават, "
+        "г. Салават, ул. Уфимская, д. 84, кв. 40"
+    )
+
+    new_data = zip_bytes({"report.xml": AFTER_REG_NEW_XML.encode("utf-8")})
+    new_name = mail_receiver._download_file_name(
+        'attachment; filename="result.zip"', "Уведомление", "", new_data, received
+    )
+    assert new_name == (
+        "Выписка после регистрации-2026-01-15_Помещение_"
+        "Респ.Башкортостан, г.о. город Салават, г. Салават, "
+        "ул. Хирургическая, д. 4, кв. 74.zip"
+    )
+    assert mail_receiver.short_download_name(new_data, received) == (
+        "Выписка после регистрации-2026-01-15_Помещение_"
+        "ул. Хирургическая, 4-74.zip"
+    )
+    assert display_name(new_name, DOC_TYPE_RIGHTS_AFTER_REG_NEW) == (
+        "Выписка после регистрации: Респ.Башкортостан, г.о. город Салават, "
+        "г. Салават, ул. Хирургическая, д. 4, кв. 74"
+    )
+    assert ":" not in new_name
 
 
 def test_download_file_name_uses_member_date() -> None:

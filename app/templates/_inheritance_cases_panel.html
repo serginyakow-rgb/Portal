@@ -5,6 +5,8 @@
    inheritance_url = /settings/inheritance-cases #}
 {% set inheritance_url = inheritance_url|default('/settings/inheritance-cases') %}
 {% set source_url = inheritance_url ~ '/source' %}
+{# Окно выбора файла открывает серверная часть: браузер не отдаёт полный путь #}
+{% set source_pick_url = source_url ~ '/pick' %}
 {# Окно выбора папки открывает серверная часть: браузер не отдаёт полный путь #}
 {% set directory_pick_url = inheritance_url ~ '/directory/pick' %}
 {% set directory_clear_url = inheritance_url ~ '/directory/delete' %}
@@ -43,32 +45,18 @@
   {{ status_warn("Не удалось открыть окно выбора папки: оно открывается только на компьютере портала (Windows).") }}
   {% endif %}
 
+  {% if inheritance_source_cancelled %}
+  {{ status_warn("Выбор файла отменён: путь к файлу не изменился.") }}
+  {% endif %}
+
+  {% if inheritance_source_failed %}
+  {{ status_warn("Не удалось открыть окно выбора файла: оно открывается только на компьютере портала (Windows).") }}
+  {% endif %}
+
   {% if error %}
   {{ status_warn(error) }}
   {% endif %}
 
-  <div class="panel__head">
-    <h2 class="panel__title">Наследственные дела</h2>
-    <span class="panel__hint">Данные дел для импорта в реестр портала</span>
-  </div>
-
-  {# Итог по источникам: файл по пути важнее резервной копии #}
-  {% if inheritance_status and inheritance_status.source_available %}
-  {% set source_size = (", " ~ inheritance_status.source_size_text) if inheritance_status.source_size_text else "" %}
-  {% set source_date = (", изменён " ~ inheritance_status.source_modified_at) if inheritance_status.source_modified_at else "" %}
-  {{ status_done("Источник данных: " ~ inheritance_status.source_path ~ source_size ~ source_date) }}
-  {% elif inheritance_status and inheritance_status.source_path %}
-  {{ status_warn("Источник данных: файл по пути недоступен, импорт возьмёт резервную копию.") }}
-  {% elif inheritance_status and inheritance_status.uploaded %}
-  {% set copy_size = (", " ~ inheritance_status.size_text) if inheritance_status.size_text else "" %}
-  {% set copy_date = (", " ~ inheritance_status.uploaded_at) if inheritance_status.uploaded_at else "" %}
-  {{ status_done("Источник данных: резервная копия " ~ inheritance_status.file_name ~ copy_size ~ copy_date) }}
-  {% else %}
-  {{ status_warn("Источник данных не задан: укажите путь к базе Access (.mdb).") }}
-  {% endif %}
-</section>
-
-<section class="panel">
   <div class="panel__head">
     <h2 class="panel__title">Файл на компьютере портала</h2>
     <span class="panel__hint">Импорт читает файл заново при каждом запуске</span>
@@ -88,16 +76,13 @@
     {{ status_warn("База открыта в Access: закройте её перед импортом, иначе часть данных может быть не видна.") }}
     {% endif %}
 
-    {% if inheritance_status.copy_stale %}
-    {{ status_warn("Резервная копия отстала от файла по пути: обновите её кнопкой «Обновить копию из файла».") }}
-    {% endif %}
   {% else %}
   {{ status_warn("Путь к файлу не задан: импорт берёт резервную копию.") }}
   {% endif %}
 
   <form class="calc__form" method="post" action="{{ source_url }}">
     <div class="field">
-      <label for="inheritance_source_path">Полный путь к файлу базы Access</label>
+      <label for="inheritance_source_path">Полный путь к файлу базы АРМ Экспресс (файл Inheritance2024.mdb)</label>
       <input id="inheritance_source_path" name="source_path" type="text"
              value="{{ inheritance_status.source_path if inheritance_status and inheritance_status.source_path else '' }}"
              placeholder="C:\Notary\Inheritance2024.mdb"
@@ -105,7 +90,10 @@
     </div>
 
     <div class="calc__row">
-      <button class="btn btn--primary" type="submit">Проверить и сохранить</button>
+      {# Оформление кнопок — как в блоке «Директорий по умолчанию»:
+         «Выбрать файл» — основная (primary), «Проверить и сохранить» — вторичная (ghost) #}
+      <button class="btn btn--primary" type="submit" formaction="{{ source_pick_url }}">Выбрать файл</button>
+      <button class="btn btn--ghost" type="submit">Проверить и сохранить</button>
       <span class="panel__hint">
         Путь проверяется на компьютере, где запущен портал (там же, где Portal.exe).
         Файл можно обновлять в его папке — повторно загружать через браузер не нужно.
@@ -113,23 +101,6 @@
     </div>
   </form>
 
-  {% if inheritance_status and inheritance_status.source_path %}
-  {% if inheritance_status.source_available %}
-  <form class="calc__form" method="post" action="{{ source_url }}/copy">
-    <div class="calc__row">
-      <button class="btn btn--ghost" type="submit">Обновить копию из файла</button>
-      <span class="panel__hint">Сервер сам скопирует файл: браузер не нужен</span>
-    </div>
-  </form>
-  {% endif %}
-
-  <form class="calc__form" method="post" action="{{ source_url }}/delete">
-    <div class="calc__row">
-      <button class="btn btn--ghost" type="submit">Забыть файл</button>
-      <span class="panel__hint">Импорт снова будет брать резервную копию</span>
-    </div>
-  </form>
-  {% endif %}
 </section>
 
 {# Директорий по умолчанию: полный путь выбирается в стандартном окне Windows.

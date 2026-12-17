@@ -9,6 +9,45 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 17.12.2026 — «Связь с Google Календарём»: выбор файла ключа окном Windows
+
+Требование: в «Настройках» → «Связь с Google Календарём» убрать браузерную
+кнопку выбора файла (`type="file"`) и поставить серверную кнопку «Выбрать
+файл» — стандартное окно Windows на компьютере портала, как в
+«Наследственных делах» («Выбрать файл» + «Проверить и сохранить»).
+
+Причина: браузер отдаёт только имя файла, полного пути нет, а ключ
+OAuth-клиента (`client_secret_*.json`) должен лежать на компьютере портала —
+там же, где выполняется вход в Google.
+
+`app/templates/_google_calendar_panel.html` — форма без
+`enctype="multipart/form-data"` и без `type="file"`; поле «Файл
+client_secret_*.json» (`id="google_credentials_path"`,
+`name="credentials_path"`); кнопки «Выбрать файл» (основная, `btn--primary`,
+`formaction` → `/settings/google-calendar/credentials/pick`) и «Загрузить
+ключ» (вторичная, `btn--ghost`, `POST .../credentials`); предупреждения
+`google_cancelled` и `google_failed`.
+
+`app/modules/settings/routes.py` — адреса `GOOGLE_CALENDAR_CREDENTIALS_URL` /
+`GOOGLE_CALENDAR_CREDENTIALS_PICK_URL`; `POST .../credentials` принимает
+`credentials_path`; новый `POST .../credentials/pick` —
+`folder_dialog.pick_file(description=…, start_dir=…,
+file_filter="Ключ OAuth-клиента (*.json)|*.json|Все файлы (*.*)|*.*")`, отмена →
+`?cancelled=1`, `FolderDialogError` → `?failed=1`; общий
+`_save_google_credentials` читает файл на машине портала
+(`MAX_CREDENTIALS_SIZE + 1`) и проверяет через
+`google_calendar.save_credentials`; `_google_credentials_start_dir` — папка
+пути из поля или «Загрузки».
+
+`tests/test_settings.py` — 8 новых тестов (разметка панели без `type="file"`
+и порядок кнопок, выбор файла, стартовая папка, отмена, ошибка окна,
+сохранение по пути, плохие пути → 400, аноним → вход).
+**Проверки:** `pytest tests/test_settings.py -q` — 31 passed (PostgreSQL поднят
+`scripts\start_pg.bat`).
+
+Документы: `docs/modules/settings.md`, `docs/modules/google_calendar.md`,
+`SetupCal.md`, `.cline/ARCHITECTURE.md` (маршрутов settings — 29).
+
 ## 17.12.2026 — «Ответы из Росреестра»: переход в карточку дела открывает вкладку «Росреестр»
 
 Требование: при переходе из раздела «Ответы из Росреестра» в карточку

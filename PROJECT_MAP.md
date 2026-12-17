@@ -126,7 +126,7 @@ Portal/
 │   ├── core/
 │   │   ├── config.py            Settings из .env (pydantic-settings)
 │   │   ├── database.py          async engine, sessionmaker, get_db()
-│   │   ├── folder_dialog.py     стандартное окно Windows «Выберите папку» (PowerShell + WinForms)
+│   │   ├── folder_dialog.py     стандартное окно Windows «Выберите папку/файл» (PowerShell + IFileOpenDialog)
 │   │   ├── security.py          bcrypt, JWT, cookie portal_token
 │   │   ├── sync.py              версия раздела, SectionState, mark_fragment — синхронизация экранов
 │   │   └── templating.py        render(), render_partial(), initials(), ROLE_LABELS, MENU_PANEL/USERS/PROFILE

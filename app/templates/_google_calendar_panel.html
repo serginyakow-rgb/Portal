@@ -18,6 +18,14 @@
   {{ status_done("Токен удалён: для работы с календарём подключение нужно выполнить заново.") }}
   {% endif %}
 
+  {% if google_cancelled %}
+  {{ status_warn("Выбор файла отменён: ключ не изменился.") }}
+  {% endif %}
+
+  {% if google_failed %}
+  {{ status_warn("Не удалось открыть окно выбора файла: оно открывается только на компьютере портала (Windows).") }}
+  {% endif %}
+
   {% if google_event %}
   {{ status_done("Тестовое событие создано: " ~ google_event.title ~ ", " ~ google_event.start) }}
   {% endif %}
@@ -52,18 +60,23 @@
     </span>
   </div>
 
-  {# Загрузка JSON-ключа: enctype обязателен, иначе файл не дойдёт до сервера #}
-  <form class="calc__form" method="post" action="{{ google_url }}/credentials"
-        enctype="multipart/form-data">
+  {# Путь к ключу на компьютере портала: окно выбора открывает серверная часть,
+     браузер полный путь файла не отдаёт #}
+  <form class="calc__form" method="post" action="{{ google_url }}/credentials">
     <div class="field">
-      <label for="google_credentials">Файл client_secret_*.json</label>
-      <input id="google_credentials" name="credentials" type="file"
-             accept=".json,application/json" required>
+      <label for="google_credentials_path">Файл client_secret_*.json</label>
+      <input id="google_credentials_path" name="credentials_path" type="text"
+             placeholder="C:\Users\…\Downloads\client_secret_….json"
+             spellcheck="false" autocomplete="off">
     </div>
 
     <div class="calc__row">
-      <button class="btn btn--primary" type="submit">Загрузить ключ</button>
+      {# Оформление кнопок — как в разделе «Наследственные дела»:
+         «Выбрать файл» — основная (primary), «Загрузить ключ» — вторичная (ghost) #}
+      <button class="btn btn--primary" type="submit" formaction="{{ google_url }}/credentials/pick">Выбрать файл</button>
+      <button class="btn btn--ghost" type="submit">Загрузить ключ</button>
       <span class="panel__hint">
+        Окно выбора открывается на компьютере, где запущен портал (там же, где Portal.exe).
         Google Cloud Console → APIs &amp; Services → Credentials → OAuth client ID → Download JSON
       </span>
     </div>

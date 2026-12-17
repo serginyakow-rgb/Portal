@@ -64,12 +64,19 @@
   `?deleted=1`, `?uploaded=1`, `?disconnected=1`;
 - раздел «Наследственные дела» (`/settings/inheritance-cases`) хранит источник
   дел: полный путь к файлу базы Access (`.mdb`) на компьютере портала — поле
-  «Полный путь к файлу базы Access» и кнопка «Проверить и сохранить» — и
-  резервную копию файла (`config/inheritance_cases/cases.mdb`). Путь проверяет
-  и хранит модуль `inheritance_export` (§4.7): расширение, размер, сигнатура
-  и чтение таблицы `Inheritance`; кнопка «Обновить копию из файла» копирует
-  базу на сервере без браузера, «Забыть файл» убирает путь. Из этого файла
-  реестр дел переносит дела за выбранный год — см. §5.8;
+  «Полный путь к файлу базы АРМ Экспресс (файл Inheritance2024.mdb)», кнопки
+  «Выбрать файл» (основная, `btn--primary`; окно Windows на компьютере
+  портала, `app/core/folder_dialog.py`, §4.8, — полный путь из браузера не
+  приходит) и «Проверить и сохранить» (вторичная, `btn--ghost`; `formaction`
+  у выбора файла — как «Очистить поле» у папки). Оформление кнопок совпадает
+  с блоком «Директорий по умолчанию»: основная кнопка — у окна выбора,
+  вторичная — у действия с полем. Рядом — резервная копия файла
+  (`config/inheritance_cases/cases.mdb`).
+  Путь проверяет и хранит модуль `inheritance_export` (§4.7): расширение,
+  размер, сигнатура и чтение таблицы `Inheritance`. Кнопок «Обновить копию из
+  файла» и «Забыть файл» в разделе нет (маршруты `/source/copy` и
+  `/source/delete` сохранены); предупреждение об отставшей копии убрано.
+  Из этого файла реестр дел переносит дела за выбранный год — см. §5.8;
 - третья панель раздела — **«Директорий по умолчанию»**: поле «Выбор папки»
   только для чтения (`id="inheritance_default_directory"`) и кнопка
   «Выбрать папку», которая открывает стандартное окно Windows на компьютере
@@ -78,6 +85,19 @@
   настройку. Окно открывается в сохранённой папке, а пока её нет — в папке
   файла базы. Загрузка файла через браузер (`type="file"`, `multipart/form-data`)
   из раздела убрана: копия обновляется только из файла по пути;
+- раздел «Связь с Google Календарём» (`/settings/google-calendar`): поле
+  «Файл client_secret_*.json» (`id="google_credentials_path"`,
+  `name="credentials_path"`) хранит полный путь к ключу OAuth-клиента на
+  компьютере портала; кнопка «Выбрать файл» (основная, `btn--primary`,
+  `formaction` на `/settings/google-calendar/credentials/pick`) открывает
+  стандартное окно Windows (`pick_file`, фильтр `*.json`) и сразу проверяет и
+  сохраняет ключ, «Загрузить ключ» (вторичная, `btn--ghost`) сохраняет ключ по
+  пути из поля — как «Выбрать файл» / «Проверить и сохранить» в
+  «Наследственных делах». Загрузки файла через браузер (`type="file"`,
+  `multipart/form-data`) в разделе больше нет. Окно открывается в папке файла
+  из поля, иначе — в «Загрузках» пользователя. Отмена в окне — `?cancelled=1`,
+  сбой окна — `?failed=1`, ошибка файла (пустое поле, папка, файла нет, не
+  JSON) — `400` с текстом;
 - раздел «Резервное копирование» живёт в отдельном модуле — см. §4.6;
 
 ### 4.8. `app/core/folder_dialog.py` — стандартное окно Windows «Выберите папку»
@@ -85,21 +105,29 @@
 | Имя | Назначение |
 | --- | --- |
 | `pick_folder(*, description, start_dir)` | открывает окно; возвращает полный путь, `None` — окно закрыли, `FolderDialogError` — окно не открылось |
+| `pick_file(*, description, start_dir, file_filter)` | то же окно выбора файла (`OpenFileDialog`); фильтр по умолчанию «Все файлы (*.*)\|*.*» |
+| `_run_script(script, env, *, subject)` | общий запуск скрипта в PowerShell и чтение пути; `subject` — слова для текста ошибки |
 | `decode_result(raw)` | читает путь из ответа дочернего процесса (base64 UTF-8), пустой ответ — `None` |
 | `FolderDialogError` | исключение с русским текстом причины для строки статуса |
 | `TIMEOUT_SECONDS` | 600 — сколько ждём закрытия окна, дольше — ошибка |
-| `DESCRIPTION_ENV`, `START_ENV` | переменные окружения дочернего процесса: описание окна и стартовая папка |
+| `DESCRIPTION_ENV`, `START_ENV`, `FILE_FILTER_ENV` | переменные окружения дочернего процесса: описание окна, стартовая папка, фильтр файлов |
 | `CREATE_NO_WINDOW` | `0x08000000`: консоль PowerShell не мелькает поверх портала |
 
 Почему так: браузер не отдаёт полный путь выбранной папки (File System Access
 API возвращает только дескриптор, поле `type="file"` — имя файла). Портал
 запускается на компьютере нотариуса, поэтому окно рисует серверная часть:
-`powershell.exe -NoProfile -NonInteractive -STA -EncodedCommand <base64 UTF-16LE>`
-с `System.Windows.Forms.FolderBrowserDialog`. Скрипт приходит в base64 —
-кириллица в описании окна не зависит от кодовой страницы консоли, — а путь
-уходит обратно base64 от UTF-8, поэтому читается одинаково при любой
-кодировке. Вызов идёт через `run_in_threadpool`, цикл uvicorn не блокируется;
-новых зависимостей нет — PowerShell и .NET Framework есть в Windows.
+`powershell.exe -NoProfile -NonInteractive -STA -EncodedCommand <base64 UTF-16LE>`.
+Оба окна — современный проводниковый диалог Windows: выбор файла —
+`System.Windows.Forms.OpenFileDialog`, выбор папки — тот же COM-интерфейс
+`IFileOpenDialog` с режимом `FOS_PICKFOLDERS` (класс C# собирается `Add-Type`
+при каждом открытии окна). `FolderBrowserDialog` не используется: в .NET
+Framework он рисует старое дерево каталогов, и окна двух кнопок выглядели
+по-разному. Окно показывается поверх активного (`Show(GetForegroundWindow())`).
+Скрипт приходит в base64 — кириллица в описании окна не зависит от кодовой
+страницы консоли, — а путь уходит обратно base64 от UTF-8, поэтому читается
+одинаково при любой кодировке. Вызов идёт через `run_in_threadpool`, цикл
+uvicorn не блокируется; новых зависимостей нет — PowerShell и .NET Framework
+есть в Windows.
 Ограничение: на не-Windows (или если PowerShell недоступен) окно не
 откроется — маршрут вернёт редирект с флагом `?directory_failed=1`,
 а раздел покажет предупреждение; при запуске портала службой без рабочего
@@ -118,10 +146,11 @@ API возвращает только дескриптор, поле `type="file
 | POST | `/settings/inheritance-tariff` | admin | `settings_inheritance_tariff_create` | добавление строки, `303` на `?created=1` |
 | POST | `/settings/inheritance-tariff/{tariff_id}/update` | admin | `settings_inheritance_tariff_update` | правка строки, `303` на `?updated=1` |
 | POST | `/settings/inheritance-tariff/{tariff_id}/delete` | admin | `settings_inheritance_tariff_delete` | удаление строки, `303` на `?deleted=1` |
-| GET | `/settings/inheritance-cases` | admin | `settings_inheritance_cases_page` | `settings/index.html` + `_inheritance_cases_panel.html`; флаги `?uploaded=`, `?deleted=`, `?source_saved=`, `?source_deleted=`, `?directory_saved=`, `?directory_deleted=`, `?directory_cancelled=`, `?directory_failed=` |
-| POST | `/settings/inheritance-cases/source` | admin | `settings_inheritance_cases_source` | проверка пути к базе Access (формат, сигнатура, таблица `Inheritance`), `303` на `?source_saved=1` или `400` с текстом ошибки |
-| POST | `/settings/inheritance-cases/source/copy` | admin | `settings_inheritance_cases_copy_source` | копирование базы по сохранённому пути без браузера, `303` на `?uploaded=1` или `400` |
-| POST | `/settings/inheritance-cases/source/delete` | admin | `settings_inheritance_cases_forget_source` | «Забыть файл»: путь убирается, копия остаётся, `303` на `?source_deleted=1` |
+| GET | `/settings/inheritance-cases` | admin | `settings_inheritance_cases_page` | `settings/index.html` + `_inheritance_cases_panel.html`; флаги `?uploaded=`, `?deleted=`, `?source_saved=`, `?source_deleted=`, `?source_cancelled=`, `?source_failed=`, `?directory_saved=`, `?directory_deleted=`, `?directory_cancelled=`, `?directory_failed=` |
+| POST | `/settings/inheritance-cases/source` | admin | `settings_inheritance_cases_source` | проверка пути к базе Access (формат, сигнатура, таблица `Inheritance`), `303` на `?source_saved=1` или `400` с текстом ошибки; общая проверка — `_save_cases_source` |
+| POST | `/settings/inheritance-cases/source/pick` | admin | `settings_inheritance_cases_pick_source` | окно Windows «Выбрать файл» (`pick_file`, фильтр `База Access (*.mdb)`), затем та же проверка `_save_cases_source`; `303` на `?source_saved=1`, при отмене — `?source_cancelled=1`, при сбое окна — `?source_failed=1` |
+| POST | `/settings/inheritance-cases/source/copy` | admin | `settings_inheritance_cases_copy_source` | копирование базы по сохранённому пути без браузера, `303` на `?uploaded=1` или `400` (кнопки в разделе нет, маршрут сохранён) |
+| POST | `/settings/inheritance-cases/source/delete` | admin | `settings_inheritance_cases_forget_source` | путь убирается, копия остаётся, `303` на `?source_deleted=1` (кнопки в разделе нет, маршрут сохранён) |
 | POST | `/settings/inheritance-cases/export` | admin | `settings_inheritance_cases_upload` | приём резервной копии `.mdb` (multipart), `303` на `?uploaded=1` или `400` с текстом ошибки (маршрут сохранён, кнопки в разделе нет) |
 | POST | `/settings/inheritance-cases/export/delete` | admin | `settings_inheritance_cases_delete` | удаление резервной копии и сведений о ней, `303` на `?deleted=1` (маршрут сохранён, кнопки в разделе нет) |
 | POST | `/settings/inheritance-cases/directory/pick` | admin | `settings_inheritance_cases_pick_directory` | окно Windows «Выберите папку» (`core/folder_dialog.py`), полный путь в `settings.json`, `303` на `?directory_saved=1`, при отмене — `?directory_cancelled=1`, при сбое окна — `?directory_failed=1`, при ошибке записи — `400` с текстом |
@@ -130,8 +159,9 @@ API возвращает только дескриптор, поле `type="file
 | POST | `/settings/card-templates` | admin | `settings_card_templates_create` | сохранение шаблона из окна «Добавить шаблон», `303` на `?created=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
 | POST | `/settings/card-templates/{template_id}/update` | admin | `settings_card_templates_update` | сохранение правки из окна «Редактирование шаблона», `303` на `?updated=1`; ошибка проверки — `400` с открытым окном и введёнными значениями |
 | POST | `/settings/card-templates/{template_id}/delete` | admin | `settings_card_templates_delete` | удаление шаблона (подтверждение спрашивает `#template-confirm`), `303` на `?deleted=1` |
-| GET | `/settings/google-calendar` | admin | `settings_google_calendar_page` | `_google_calendar_panel.html`; флаги `?uploaded=`, `?deleted=`, `?disconnected=` |
-| POST | `/settings/google-calendar/credentials` | admin | `settings_google_calendar_upload_credentials` | приём файла ключа (multipart), `303` на `?uploaded=1` или `400` с текстом ошибки |
+| GET | `/settings/google-calendar` | admin | `settings_google_calendar_page` | `_google_calendar_panel.html`; флаги `?uploaded=`, `?deleted=`, `?disconnected=`, `?cancelled=`, `?failed=` |
+| POST | `/settings/google-calendar/credentials` | admin | `settings_google_calendar_upload_credentials` | сохранение ключа по пути из поля `credentials_path` (файл читается на компьютере портала), `303` на `?uploaded=1` или `400` с текстом ошибки; общая проверка — `_save_google_credentials` |
+| POST | `/settings/google-calendar/credentials/pick` | admin | `settings_google_calendar_pick_credentials` | окно Windows «Файл ключа OAuth-клиента» (`pick_file`, фильтр `*.json`), затем та же проверка `_save_google_credentials`; `303` на `?uploaded=1`, при отмене — `?cancelled=1`, при сбое окна — `?failed=1` |
 | POST | `/settings/google-calendar/credentials/delete` | admin | `settings_google_calendar_delete_credentials` | удаление ключа вместе с токеном, `303` на `?deleted=1` |
 | POST | `/settings/google-calendar/connect` | admin | `settings_google_calendar_connect` | вход в Google на loopback-адресе; с другого хоста — `400` с подсказкой |
 | GET | `/settings/google-calendar/connect/status` | admin | `settings_google_calendar_connect_status` | `JSONResponse` — состояние фонового входа |

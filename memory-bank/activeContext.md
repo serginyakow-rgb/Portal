@@ -167,6 +167,15 @@
 
 По одной строке на задачу; подробности — `memory-bank/archive/progress-2026-12.md`.
 
+- **17.12.2026** — «Настройки → Связь с Google Календарём»: браузерной кнопки
+  выбора файла (`type="file"`) больше нет; поле «Файл client_secret_*.json»
+  (`credentials_path`) и кнопки «Выбрать файл» (окно Windows на компьютере
+  портала, `POST .../credentials/pick`, фильтр `*.json`) и «Загрузить ключ»
+  (`POST .../credentials`); отмена — `?cancelled=1`, ошибка окна — `?failed=1`;
+  ключ читается с диска портала (`MAX_CREDENTIALS_SIZE + 1`) и проверяется
+  `google_calendar.save_credentials`. `tests/test_settings.py` — 31 passed;
+  маршрутов settings — 29. → `.cline/CHANGELOG_WORK.md`
+
 - **17.12.2026** — переходы из раздела «Ответы из Росреестра» в карточку
   наследственного дела открывают вкладку «Росреестр»: столбец «Дело» в списке
   и кнопка «Открыть дело» в карточке ответа ведут на `/cases/{id}?tab=rosreestr`

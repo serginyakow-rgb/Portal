@@ -78,9 +78,13 @@ ROSREESTR_MAIL_URL = "/settings/rosreestr-mail"
 
 # Адреса действий раздела «Связь с Google Календарём»
 GOOGLE_CALENDAR_URL = "/settings/google-calendar"
+GOOGLE_CALENDAR_CREDENTIALS_URL = f"{GOOGLE_CALENDAR_URL}/credentials"
+# Окно выбора ключа открывает серверная часть: браузер не отдаёт полный путь
+GOOGLE_CALENDAR_CREDENTIALS_PICK_URL = f"{GOOGLE_CALENDAR_CREDENTIALS_URL}/pick"
 # Адреса действий раздела «Наследственные дела» (путь к базе и резервная копия)
 INHERITANCE_CASES_URL = "/settings/inheritance-cases"
 INHERITANCE_CASES_SOURCE_URL = f"{INHERITANCE_CASES_URL}/source"
+INHERITANCE_CASES_SOURCE_PICK_URL = f"{INHERITANCE_CASES_SOURCE_URL}/pick"
 INHERITANCE_CASES_COPY_URL = f"{INHERITANCE_CASES_SOURCE_URL}/copy"
 INHERITANCE_CASES_FORGET_URL = f"{INHERITANCE_CASES_SOURCE_URL}/delete"
 # Адреса действий раздела «Директорий по умолчанию» (выбор папки в окне Windows)
@@ -111,6 +115,8 @@ def _render_settings(
     inheritance_deleted: bool = False,
     inheritance_source_saved: bool = False,
     inheritance_source_deleted: bool = False,
+    inheritance_source_cancelled: bool = False,
+    inheritance_source_failed: bool = False,
     inheritance_directory_saved: bool = False,
     inheritance_directory_deleted: bool = False,
     inheritance_directory_cancelled: bool = False,
@@ -123,6 +129,8 @@ def _render_settings(
     google_uploaded: bool = False,
     google_deleted: bool = False,
     google_disconnected: bool = False,
+    google_cancelled: bool = False,
+    google_failed: bool = False,
     mail_accounts: list[mail_settings.MailAccountView] | None = None,
     mail_edit_account: mail_settings.MailAccountView | None = None,
     mail_form: dict[str, Any] | None = None,
@@ -166,6 +174,8 @@ def _render_settings(
         inheritance_deleted=inheritance_deleted,
         inheritance_source_saved=inheritance_source_saved,
         inheritance_source_deleted=inheritance_source_deleted,
+        inheritance_source_cancelled=inheritance_source_cancelled,
+        inheritance_source_failed=inheritance_source_failed,
         inheritance_directory_saved=inheritance_directory_saved,
         inheritance_directory_deleted=inheritance_directory_deleted,
         inheritance_directory_cancelled=inheritance_directory_cancelled,
@@ -179,6 +189,8 @@ def _render_settings(
         google_uploaded=google_uploaded,
         google_deleted=google_deleted,
         google_disconnected=google_disconnected,
+        google_cancelled=google_cancelled,
+        google_failed=google_failed,
         mail_accounts=mail_accounts or [],
         mail_edit_account=mail_edit_account,
         mail_form=mail_form or {},
@@ -650,6 +662,8 @@ async def _render_inheritance_cases_section(
     deleted: bool = False,
     source_saved: bool = False,
     source_deleted: bool = False,
+    source_cancelled: bool = False,
+    source_failed: bool = False,
     directory_saved: bool = False,
     directory_deleted: bool = False,
     directory_cancelled: bool = False,
@@ -672,6 +686,8 @@ async def _render_inheritance_cases_section(
         inheritance_deleted=deleted,
         inheritance_source_saved=source_saved,
         inheritance_source_deleted=source_deleted,
+        inheritance_source_cancelled=source_cancelled,
+        inheritance_source_failed=source_failed,
         inheritance_directory_saved=directory_saved,
         inheritance_directory_deleted=directory_deleted,
         inheritance_directory_cancelled=directory_cancelled,
@@ -688,6 +704,8 @@ async def settings_inheritance_cases_page(
     deleted: bool = False,
     source_saved: bool = False,
     source_deleted: bool = False,
+    source_cancelled: bool = False,
+    source_failed: bool = False,
     directory_saved: bool = False,
     directory_deleted: bool = False,
     directory_cancelled: bool = False,
@@ -701,6 +719,8 @@ async def settings_inheritance_cases_page(
         deleted=deleted,
         source_saved=source_saved,
         source_deleted=source_deleted,
+        source_cancelled=source_cancelled,
+        source_failed=source_failed,
         directory_saved=directory_saved,
         directory_deleted=directory_deleted,
         directory_cancelled=directory_cancelled,
@@ -708,15 +728,10 @@ async def settings_inheritance_cases_page(
     )
 
 
-@router.post(
-    "/settings/inheritance-cases/source",
-    response_class=HTMLResponse,
-    response_model=None,
-)
-async def settings_inheritance_cases_source(
+async def _save_cases_source(
     request: Request,
-    user: AdminUser,
-    source_path: Annotated[str, Form()] = "",
+    user: User,
+    source_path: str,
 ) -> HTMLResponse | RedirectResponse:
     """Проверяет путь к файлу базы Access и сохраняет его в настройках.
 
@@ -759,6 +774,59 @@ async def settings_inheritance_cases_source(
         f"{INHERITANCE_CASES_URL}?source_saved=1",
         status_code=status.HTTP_303_SEE_OTHER,
     )
+
+
+@router.post(
+    "/settings/inheritance-cases/source",
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_inheritance_cases_source(
+    request: Request,
+    user: AdminUser,
+    source_path: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    """Проверяет путь к файлу базы Access и сохраняет его в настройках."""
+    return await _save_cases_source(request, user, source_path)
+
+
+@router.post(
+    INHERITANCE_CASES_SOURCE_PICK_URL,
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_inheritance_cases_pick_source(
+    request: Request,
+    user: AdminUser,
+) -> HTMLResponse | RedirectResponse:
+    """Берёт путь к файлу базы Access из стандартного окна Windows.
+
+    Окно показывает серверная часть — компьютер портала: браузер не отдаёт
+    полный путь выбранного файла. Дальше путь проходит ту же проверку, что и
+    поле «Полный путь к файлу базы»: сигнатура .mdb и таблица Inheritance.
+    """
+    source = inheritance_export.get_source_path()
+    start_dir = str(Path(source).parent) if source else None
+    try:
+        picked = await run_in_threadpool(
+            folder_dialog.pick_file,
+            description="Файл базы АРМ Экспресс (Inheritance2024.mdb)",
+            start_dir=start_dir,
+            file_filter="База Access (*.mdb)|*.mdb",
+        )
+    except folder_dialog.FolderDialogError as exc:
+        logger.warning("Не удалось открыть окно выбора файла: %s", exc)
+        return RedirectResponse(
+            f"{INHERITANCE_CASES_URL}?source_failed=1",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    if picked is None:
+        return RedirectResponse(
+            f"{INHERITANCE_CASES_URL}?source_cancelled=1",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    return await _save_cases_source(request, user, picked)
 
 
 @router.post(INHERITANCE_CASES_COPY_URL, response_class=HTMLResponse, response_model=None)
@@ -1086,6 +1154,8 @@ async def _render_google_calendar_section(
     uploaded: bool = False,
     deleted: bool = False,
     disconnected: bool = False,
+    cancelled: bool = False,
+    failed: bool = False,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """Рендерит раздел «Связь с Google Календарём» с текущим состоянием связи.
@@ -1109,6 +1179,8 @@ async def _render_google_calendar_section(
         google_uploaded=uploaded,
         google_deleted=deleted,
         google_disconnected=disconnected,
+        google_cancelled=cancelled,
+        google_failed=failed,
         status_code=status_code,
     )
 
@@ -1120,6 +1192,8 @@ async def settings_google_calendar_page(
     uploaded: bool = False,
     deleted: bool = False,
     disconnected: bool = False,
+    cancelled: bool = False,
+    failed: bool = False,
 ) -> HTMLResponse:
     """Раздел «Связь с Google Календарём»: ключ, подключение и проверка событием."""
     return await _render_google_calendar_section(
@@ -1128,30 +1202,69 @@ async def settings_google_calendar_page(
         uploaded=uploaded,
         deleted=deleted,
         disconnected=disconnected,
+        cancelled=cancelled,
+        failed=failed,
     )
 
 
-@router.post(
-    "/settings/google-calendar/credentials",
-    response_class=HTMLResponse,
-    response_model=None,
-)
-async def settings_google_calendar_upload_credentials(
+def _read_google_credentials_file(raw_path: str) -> tuple[bytes | None, str | None]:
+    """Читает файл ключа OAuth-клиента по пути на компьютере портала.
+
+    Возвращает пару «содержимое, ошибка»: содержимое заполнено, только если
+    файл прочитан. Загрузки через браузер у ключа больше нет — путь приходит из
+    окна Windows или из поля формы. Размер ограничен тем же пределом, что был у
+    загрузки: файл читается на байт больше, чтобы отличить превышение от нормы.
+    """
+    # Кавычки появляются, если путь скопирован в проводнике («Копировать как путь»)
+    text = (raw_path or "").strip().strip('"').strip()
+    if not text:
+        return None, (
+            "Укажите полный путь к файлу ключа OAuth-клиента (client_secret_*.json) "
+            "на компьютере портала"
+        )
+
+    path = Path(text)
+    if path.is_dir():
+        return None, f"По пути указана папка, а не файл: {text}"
+    if not path.is_file():
+        return None, (
+            f"Файл не найден: {text}. Путь проверяется на компьютере, "
+            "где запущен портал"
+        )
+
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(google_calendar.MAX_CREDENTIALS_SIZE + 1)
+    except OSError:
+        return None, (
+            f"Не удалось прочитать файл: {text}. Проверьте права на файл и папку"
+        )
+    return raw, None
+
+
+async def _save_google_credentials(
     request: Request,
-    user: AdminUser,
-    credentials: Annotated[UploadFile | None, File()] = None,
+    user: User,
+    credentials_path: str,
 ) -> HTMLResponse | RedirectResponse:
-    """Сохраняет загруженный ключ OAuth-клиента и сбрасывает прежний токен."""
-    if credentials is None:
+    """Проверяет ключ OAuth-клиента по пути и сохраняет его в настройках.
+
+    Путь общий для кнопки «Выбрать файл» (окно Windows) и кнопки «Загрузить
+    ключ» (поле формы): содержимое проверяет
+    ``google_calendar.save_credentials`` — блок installed/web, client_id,
+    client_secret, прежний токен при этом сбрасывается.
+    """
+    raw, error = await run_in_threadpool(
+        _read_google_credentials_file, credentials_path
+    )
+    if error or raw is None:
         return await _render_google_calendar_section(
             request,
             user,
-            error="Файл ключа не выбран",
+            error=error,
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Читаем на байт больше предела: так видно, что файл превышает допустимый размер
-    raw = await credentials.read(google_calendar.MAX_CREDENTIALS_SIZE + 1)
     error = await run_in_threadpool(google_calendar.save_credentials, raw)
     if error:
         return await _render_google_calendar_section(
@@ -1164,6 +1277,76 @@ async def settings_google_calendar_upload_credentials(
         f"{GOOGLE_CALENDAR_URL}?uploaded=1",
         status_code=status.HTTP_303_SEE_OTHER,
     )
+
+
+@router.post(
+    GOOGLE_CALENDAR_CREDENTIALS_URL,
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_google_calendar_upload_credentials(
+    request: Request,
+    user: AdminUser,
+    credentials_path: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    """Сохраняет ключ OAuth-клиента по пути из поля «Файл client_secret_*.json»."""
+    return await _save_google_credentials(request, user, credentials_path)
+
+
+def _google_credentials_start_dir(raw_path: str) -> str | None:
+    """Папка, с которой открывается окно выбора ключа OAuth-клиента.
+
+    Если в поле уже указан путь, окно открывается в его папке — как у выбора
+    файла базы; иначе — в «Загрузках» пользователя, где браузер обычно
+    оставляет скачанный client_secret_*.json.
+    """
+    text = (raw_path or "").strip().strip('"').strip()
+    if text:
+        folder = Path(text).parent
+        if folder.is_dir():
+            return str(folder)
+    downloads = Path.home() / "Downloads"
+    if downloads.is_dir():
+        return str(downloads)
+    return None
+
+
+@router.post(
+    GOOGLE_CALENDAR_CREDENTIALS_PICK_URL,
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_google_calendar_pick_credentials(
+    request: Request,
+    user: AdminUser,
+    credentials_path: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    """Берёт путь к ключу OAuth-клиента из стандартного окна Windows.
+
+    Окно показывает серверная часть — компьютер портала: там же выполняется
+    вход в Google. Дальше путь проходит ту же проверку, что и поле
+    «Файл client_secret_*.json»: JSON с блоком installed/web и client_id.
+    """
+    try:
+        picked = await run_in_threadpool(
+            folder_dialog.pick_file,
+            description="Файл ключа OAuth-клиента (client_secret_*.json)",
+            start_dir=_google_credentials_start_dir(credentials_path),
+            file_filter="Ключ OAuth-клиента (*.json)|*.json|Все файлы (*.*)|*.*",
+        )
+    except folder_dialog.FolderDialogError as exc:
+        logger.warning("Не удалось открыть окно выбора файла ключа: %s", exc)
+        return RedirectResponse(
+            f"{GOOGLE_CALENDAR_URL}?failed=1",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    if picked is None:
+        return RedirectResponse(
+            f"{GOOGLE_CALENDAR_URL}?cancelled=1",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    return await _save_google_credentials(request, user, picked)
 
 
 @router.post("/settings/google-calendar/credentials/delete", response_model=None)

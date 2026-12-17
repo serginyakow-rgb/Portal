@@ -28,9 +28,13 @@
 
 Как работает:
 
-1. Нотариус загружает JSON OAuth-клиента типа **Desktop app**; файл проверяется
-   по размеру и содержимому (`installed`/`web`, `client_id`) и кладётся в
-   `config/google_calendar/credentials.json`.
+1. Нотариус выбирает JSON OAuth-клиента типа **Desktop app** кнопкой
+   «Выбрать файл» (окно Windows на компьютере портала,
+   `POST /settings/google-calendar/credentials/pick`) или указывает полный путь
+   к файлу в поле «Файл client_secret_*.json» и нажимает «Загрузить ключ»
+   (`POST /settings/google-calendar/credentials`); файл читается по пути,
+   проверяется по размеру и содержимому (`installed`/`web`, `client_id`,
+   `client_secret`) и кладётся в `config/google_calendar/credentials.json`.
 2. `start_connect()` поднимает фоновый поток: `InstalledAppFlow.run_local_server()`
    слушает loopback-порт, поэтому вход выполняется только на компьютере с
    порталом. Состояние опрашивает `google-calendar.js` через
@@ -52,7 +56,8 @@
 
 ```text
 Настройки → Связь с Google Календарём (admin, только на localhost)
-  → загрузка client_secret.json Desktop-клиента (POST /settings/google-calendar/credentials)
+  → выбор client_secret.json Desktop-клиента: «Выбрать файл» (окно Windows,
+    POST .../credentials/pick) или путь в поле + «Загрузить ключ» (POST .../credentials)
     → проверка размера (64 КБ) и полей client_id/installed → config/google_calendar/credentials.json
   → «Подключить календарь» (POST .../connect) → фоновый поток run_local_server()
     → браузер сервера открывает вход Google → код на loopback-адресе

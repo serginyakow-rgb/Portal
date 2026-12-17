@@ -9,6 +9,94 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 17.12.2026 — «Ответы из Росреестра»: выписки после регистрации двух форматов
+
+Требование: в разделе «Ответы из Росреестра» архивы `test-zip/RegOld` должны
+получать тип «Выписка после регистрации», `test-zip/RegNew` — «Выписка после
+регистрации:» (с «:» в конце), как в `test_zip.txt`; архивы `test-zip/EGRN`
+остаются «Выпиской рег. прав.».
+
+Причина: у всех 19 архивов корень `extract_base_params_room/land`, поэтому
+`ROOT_TAG_MAP` относил их к одному типу. Вид выписки различается структурой
+XML (не именем файла и не текстом): новый формат —
+`details_statement/group_lower_requisites` или `record_info/record_number`;
+старый — у корня нет `guid`/`qr` и нет `registration_number`; отсутствие
+атрибутов само по себе не признак (часть выписок ЕГРН тоже без них).
+
+`app/adapters/rosreestr_rules.py` — новые внутренние ключи
+`DOC_TYPE_RIGHTS_AFTER_REG` / `DOC_TYPE_RIGHTS_AFTER_REG_NEW` (равны
+отображаемым именам, в `DOCUMENT_TYPES` стоят сразу после «Выписка рег.
+прав.»), `DISPLAY_TITLES`, `COLON_PREFIXES`, признаки структуры
+`AFTER_REG_NEW_MARKERS`, `AFTER_REG_EGRN_ATTRS`, `REGISTRATION_NUMBER_TAIL`;
+`classify_document(root_tag, paths, attributes)` уточняет тип
+`extract_base_params_*` (метод `structure`); `display_name` узнаёт заголовок
+`Выписка после регистрации-<дата>` (двоеточие заменено дефисом).
+
+`app/adapters/rosreestr_parser.py` — `_document_paths` обходит XML и отдаёт
+пути элементов, `parse_attachment` передаёт их и имена атрибутов корня
+в `classify_document`.
+
+`app/adapters/mail_receiver.py` — `_typed_head`: у типа с «:» дата
+отделяется дефисом (`Выписка после регистрации-2026-12-16_Помещение_…zip`),
+используется в `_template_file_name` и `short_download_name`; старый формат —
+`Выписка после регистрации_<дата>_…`.
+
+`tests/test_rosreestr.py` — 9 схем → 7 типов, порядок фильтра и подписи,
+синтетические `AFTER_REG_OLD_XML` / `AFTER_REG_NEW_XML`, имена скачивания
+и экрана, реальные архивы `test-zip/EGRN|RegOld|RegNew` со сверкой
+с `test_zip.txt`; в `VYPISKA_XML` и `vypiska_with_address` добавлен
+`registration_number`.
+
+Документация: `docs/modules/rosreestr.md`, раздел «Дополнение портала»
+в `rosreestr_rules.md`, комментарий в `app/models/rosreestr.py`.
+Проверено: `pytest tests/test_rosreestr.py` — 109 passed, 2 skipped
+(нет папки `Test` и одного PDF-архива); временный скрипт сверил все 19
+архивов `test-zip` с `test_zip.txt` — 0 расхождений. Миграций, правок
+шаблонов, стилей и зависимостей нет: `doc_type` — `String(100)`, фильтр
+и карточка читают типы из `rosreestr_rules`; уже импортированные строки
+не переклассифицируются.
+
+## 17.12.2026 — кнопка «Открыть»: окно проводника поверх всех окон
+
+Требование: на вкладке «Запросы» карточки наследственного дела при нажатии
+«Открыть» проводник Windows должен открываться поверх всех окон — до правки
+он уходил под активное окно браузера.
+
+Причина: проводник запускает фоновый процесс сервера (`os.startfile`), а без
+прав переднего плана Windows не отдаёт ему передний план — окно появляется
+под активным окном браузера.
+
+`app/core/case_folder.py` — подъём окна средствами `ctypes` (Win32), без новых
+зависимостей и только на Windows: `_explorer_windows()` перечисляет окна
+проводника (`EnumWindows`, классы `CabinetWClass`/`ExploreWClass`,
+`hwnd → заголовок`); `_match_new_explorer_window(before, after, title)` (чистая
+функция) ищет новое окно с именем папки дела в начале заголовка
+(«<имя папки> — Проводник»), иначе — любое новое окно проводника;
+`_raise_window(hwnd)` — `ShowWindow(SW_RESTORE)`,
+`SetWindowPos(HWND_TOPMOST → HWND_NOTOPMOST)`, `SetForegroundWindow` после
+нажатия и отпускания Alt (`keybd_event` — обход foreground-lock);
+`_bring_explorer_to_front(title, before, timeout=3.0)` опрашивает окна каждые
+0.15 с и глотает ошибки Win32 (`OSError`, `AttributeError`,
+`ctypes.ArgumentError`): папка уже открыта, подъём окна не должен давать
+ошибку. `open_folder` запоминает окна до `_start_file`, после — поднимает
+нужное; `_start_file` остаётся точкой подмены в тестах. `app/web/routes.py` —
+только docstring `cases_open_folder`. Миграции не нужны.
+
+`tests/test_cases.py` — в `test_html_open_case_folder` подменён
+`_bring_explorer_to_front` (иначе ожидание 3 с) и проверяется, что передано
+имя папки; новый `test_match_new_explorer_window` (совпадение по имени,
+fallback на любое новое окно, новых окон нет). Прогон
+`pytest tests/test_cases.py -k "folder or requests_tab"` — 13 passed; до
+правок три целевых теста — passed. Живая проверка на машине портала: после
+`_start_file` + `_bring_explorer_to_front` новое окно проводника с заголовком
+«<имя папки> — Проводник» появилось и стало окном переднего плана
+(`GetForegroundWindow`). Сервер на 8000 после правок перезапущен (uvicorn без
+`--reload` держал старый код); экземпляр на 8010 не трогали. Вне области
+задачи: «Резервное копирование → Открыть папку» (`modules/backup/routes.py`)
+и трей (`desktop/launcher.py`).
+
+Документация: `docs/modules/cases.md`, `memory-bank/activeContext.md`.
+
 ## 17.12.2026 — «Проверить почту»: спиннер отодвинут от кнопки втрое
 
 Требование: в разделе «Ответы из Росреестра» расстояние между индикатором

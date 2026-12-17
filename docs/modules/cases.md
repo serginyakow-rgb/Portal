@@ -25,7 +25,7 @@
 | POST | `/cases/{case_id:int}/edit` | `cases_update` | `303` на карточку; дубликат номера и ошибка проверки — форма с текстом |
 | POST | `/cases/{case_id:int}/delete` | `cases_delete` | удаление, `303` на список (повторное удаление тоже без ошибки) |
 | POST | `/cases/{case_id:int}/folder` | `cases_create_folder` | создаёт папку дела на диске, пишет путь в `case_folder`, `303` на `?tab=requests&folder_created=1`; причина ошибки — `?folder_error=<текст>` |
-| POST | `/cases/{case_id:int}/folder/open` | `cases_open_folder` | открывает папку в проводнике компьютера портала (`os.startfile`), `303` на `?folder_opened=1`; папку убрали — `?folder_error=…` |
+| POST | `/cases/{case_id:int}/folder/open` | `cases_open_folder` | открывает папку в проводнике компьютера портала (`os.startfile`), окно проводника поднимается поверх остальных окон (Win32 через `ctypes`: `_explorer_windows`, `_match_new_explorer_window`, `_raise_window`, `_bring_explorer_to_front`), `303` на `?folder_opened=1`; папку убрали — `?folder_error=…` |
 
 Вкладки карточки — «Подробно» (`/cases/{id}`), «Запросы»
 (`?tab=requests`) и «Росреестр» (`?tab=rosreestr`). Активна ровно одна
@@ -76,6 +76,17 @@ POST-редиректа. Ссылки «Назад» пагинации реес
   `41443203-171/2026` даёт `НД 2026-171 Дегтярев В.О` — Windows не разрешает
   точку в конце имени), ФИО — фамилия и инициалы. Запрещённые Windows символы
   заменяются; из Access путь не переносится и правкой формы не стирается.
+  После `os.startfile` окно проводника поднимается поверх остальных окон
+  (`_bring_explorer_to_front`): сервер — фоновый процесс без прав переднего
+  плана, иначе Windows открывает папку под окном браузера. До 3 секунд
+  опрашиваются окна проводника (`EnumWindows`, `CabinetWClass`/`ExploreWClass`,
+  `ctypes`/Win32 без новых зависимостей); выбирается новое окно с именем папки
+  в начале заголовка («<имя папки> — Проводник»), иначе любое новое; подъём —
+  `ShowWindow(SW_RESTORE)` + `SetWindowPos(HWND_TOPMOST → HWND_NOTOPMOST)` +
+  `SetForegroundWindow` после нажатия Alt (`keybd_event` снимает
+  foreground-lock). Ошибки Win32 не показываются: папка уже открыта. Вне
+  Windows и при сбое подъём тихо пропускается; «Открыть папку» в «Резервном
+  копировании» не менялась.
 - подсказка под строкой показывает будущее имя и каталог из настроек; если
   каталог не выбран — где его выбрать; пока маршрут не передал `folder_base`
   (новый шаблон на неперезапущенном портале), подсказка молчит.

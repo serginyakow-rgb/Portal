@@ -1170,6 +1170,12 @@ async def test_html_open_case_folder(
 
     opened: list[str] = []
     monkeypatch.setattr(case_folder, "_start_file", opened.append)
+    raised: list[str] = []
+    monkeypatch.setattr(
+        case_folder,
+        "_bring_explorer_to_front",
+        lambda title, before, timeout=0: raised.append(title),
+    )
 
     response = await client.post(f"/cases/{created['id']}/folder/open")
     assert response.status_code == 303
@@ -1177,8 +1183,31 @@ async def test_html_open_case_folder(
         f"/cases/{created['id']}?tab=requests&folder_opened=1"
     )
     assert opened == [str(folder)]
+    # Окно проводника поднимается поверх браузера: ищется окно с именем папки
+    assert raised == [folder.name]
     page = await client.get(response.headers["location"])
     assert "открыта в проводнике" in page.text
+
+
+def test_match_new_explorer_window() -> None:
+    """Подъём окна проводника: новое окно ищется по заголовку папки дела."""
+    before = {10: "Рабочий стол", 20: "Загрузки"}
+    after = {
+        10: "Рабочий стол",
+        20: "Загрузки",
+        30: "Сеть",
+        40: "НД 2026-171 Дегтярев В.О. — Проводник",
+    }
+    assert (
+        case_folder._match_new_explorer_window(
+            before, after, "НД 2026-171 Дегтярев В.О."
+        )
+        == 40
+    )
+    # Заголовок ещё не обновился — берётся любое новое окно проводника
+    assert case_folder._match_new_explorer_window(before, after, "другая папка") == 30
+    # Новых окон нет — поднимать нечего
+    assert case_folder._match_new_explorer_window(before, before, "папка") is None
 
 
 async def test_html_open_missing_case_folder(

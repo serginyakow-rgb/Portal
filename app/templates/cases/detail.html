@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_done, status_warn, icon_copy, icon_trash, icon_eye, icon_download %}
+{% from "_macros.html" import status_done, status_warn, icon_copy %}
 
 {% block title %}Дело № {{ case.case_number }} — Нотариальная контора{% endblock %}
 
@@ -168,115 +168,10 @@
   </div>
   {% elif is_rosreestr %}
 
-  {# Вкладка «Росреестр»: ответы, привязанные к делу, и объекты, попавшие
-     в дело из этих ответов. Данные готовит cases_detail; пустой список —
-     подсказка, где принимаются ответы. #}
-  <div class="case-card">
-    <div class="case-card__title">Ответы из Росреестра</div>
-    {% if responses %}
-    <div class="table-wrap">
-      <table class="table">
-        <thead>
-          <tr>
-            {# У первого столбца подписи нет: в нём кнопки просмотра и
-               скачивания, как в списке «Ответы из Росреестра». Ячейка th
-               остаётся ради сетки таблицы, название столбца для чтения
-               с экрана даёт aria-label #}
-            <th aria-label="Просмотр"></th>
-            <th>Дата</th>
-            <th>Документ</th>
-            <th>Объект</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for item in responses %}
-          <tr>
-            {# Те же кнопки, что в списке «Ответы из Росреестра»: глаз открывает
-               PDF из сохранённого архива (/files/archive-pdf, ссылка подписана
-               и живёт час), стрелка скачивает архив (/rosreestr/{id}/download).
-               Кнопок нет — тире #}
-            <td class="table__actions">
-              {% if preview_urls.get(item.id) %}
-              <a class="btn btn--ghost btn--icon" href="{{ preview_urls.get(item.id) }}"
-                 target="_blank" rel="noopener"
-                 title="Просмотр документа (PDF файл из ответа)"
-                 aria-label="Просмотр документа: {{ item.display_name or item.file_name }}">{{ icon_eye(16) }}</a>
-              {% endif %}
-              {% if item.stored_path %}
-              <a class="btn btn--ghost btn--icon" href="/rosreestr/{{ item.id }}/download"
-                 title="Скачать архив"
-                 aria-label="Скачать архив: {{ item.display_name or item.file_name }}">{{ icon_download(16) }}</a>
-              {% endif %}
-              {% if not preview_urls.get(item.id) and not item.stored_path %}—{% endif %}
-            </td>
-            {# Дата документа — та же, что в столбце «Дата» списка ответов
-               (/rosreestr/): момент получения ответа, формат ДД.ММ.ГГГГ #}
-            <td class="mono">{{ item.received_at.strftime('%d.%m.%Y') }}</td>
-            <td>
-              <a class="table__link" href="/rosreestr/{{ item.id }}">{{ item.display_name or item.file_name }}</a>
-            </td>
-            {# «Объект» — только кадастровый номер: адрес и вид объекта
-               показывает блок «Объекты недвижимости» ниже #}
-            <td>
-              {% if item.cadastral_number %}<span class="mono">{{ item.cadastral_number }}</span>{% else %}—{% endif %}
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-    <p class="panel__hint">
-      К делу пока не привязано ни одного ответа. Ответы принимаются
-      в разделе <a class="table__link" href="/rosreestr/">«Ответы из Росреестра»</a>
-      и связываются автоматически или вручную.
-    </p>
-    {% endif %}
-  </div>
-
-  <div class="case-card">
-    <div class="case-card__title">Объекты недвижимости</div>
-    {% if properties %}
-    <div class="table-wrap">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Кадастровый номер</th>
-            <th>Тип</th>
-            <th>Адрес</th>
-            <th>Доля</th>
-            <th>Удалить</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for item in properties %}
-          <tr>
-            <td class="mono">{{ item.cadastral_number or '—' }}</td>
-            <td>{{ item.object_type or '—' }}</td>
-            <td>
-              {% if item.address %}
-              <span title="{{ item.address }}">{{ item.address|truncate(100, True, '…') }}</span>
-              {% else %}—{% endif %}
-            </td>
-            <td class="mono">{{ item.share or '—' }}</td>
-            <td>
-              <form method="post"
-                    action="/cases/{{ case.id }}/properties/{{ item.id }}/delete"
-                    data-confirm="Удалить объект недвижимости{% if item.cadastral_number %} {{ item.cadastral_number }}{% elif item.address %} по адресу «{{ item.address }}»{% endif %}? Данные будут удалены безвозвратно.">
-                <button class="btn btn--ghost btn--danger btn--icon" type="submit"
-                        title="Удалить объект из дела"
-                        aria-label="Удалить объект из дела">{{ icon_trash(16) }}</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-    <p class="panel__hint">Объектов пока нет — они появятся после привязки ответа.</p>
-    {% endif %}
-  </div>
+  {# Вкладка «Росреестр»: справка о правах отдельного лица, объекты
+     недвижимости с документами и прочие документы дела. Данные готовит
+     cases_detail (rosreestr_tab_service), разметка — в rosreestr_tab.html #}
+  {% include "cases/rosreestr_tab.html" %}
   {% else %}
 
   <div class="case-card">

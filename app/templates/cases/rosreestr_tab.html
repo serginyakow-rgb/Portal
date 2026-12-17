@@ -1,0 +1,262 @@
+{# Вкладка «Росреестр» карточки наследственного дела: справка о правах
+   отдельного лица (базовый документ), объекты недвижимости с документами
+   по каждому объекту и прочие документы дела. Подключается из
+   cases/detail.html: заголовок дела и вкладки общие, не дублируются.
+   Данные готовит cases_detail через services/rosreestr_tab_service. #}
+{% from "_macros.html" import status_done, status_warn, icon_eye, icon_download, icon_trash, icon_plus %}
+
+{# Кнопки документа: глаз открывает PDF из архива в новой вкладке
+   (/files/archive-pdf, ссылка подписана и живёт час), стрелка скачивает
+   архив (/rosreestr/{id}/download). Кнопок нет — тире. #}
+{% macro doc_actions(item, preview_urls) %}
+<td class="table__actions">
+  {% if preview_urls.get(item.id) %}
+  <a class="btn btn--ghost btn--icon" href="{{ preview_urls.get(item.id) }}"
+     target="_blank" rel="noopener"
+     title="Просмотр документа (PDF файл из ответа)"
+     aria-label="Просмотр документа: {{ item.display_name or item.file_name }}">{{ icon_eye(16) }}</a>
+  {% endif %}
+  {% if item.stored_path %}
+  <a class="btn btn--ghost btn--icon" href="/rosreestr/{{ item.id }}/download"
+     title="Скачать архив"
+     aria-label="Скачать архив: {{ item.display_name or item.file_name }}">{{ icon_download(16) }}</a>
+  {% endif %}
+  {% if not preview_urls.get(item.id) and not item.stored_path %}—{% endif %}
+</td>
+{% endmacro %}
+
+{% if rosreestr_error %}{{ status_warn(rosreestr_error) }}{% endif %}
+{% if person_rights_unlinked %}{{ status_done("Справка о правах отдельного лица откреплена от дела.") }}{% endif %}
+{% if person_rights_attached %}{{ status_done("Справка о правах отдельного лица прикреплена к делу.") }}{% endif %}
+{% if property_added %}{{ status_done("Объект недвижимости добавлен в дело.") }}{% endif %}
+{% if property_deleted %}{{ status_done("Объект недвижимости удалён из дела.") }}{% endif %}
+{% if document_attached %}{{ status_done("Документ прикреплён к объекту.") }}{% endif %}
+
+{# --- Секция 1. Справка о правах отдельного лица (базовый документ) --- #}
+<div class="case-card">
+  <div class="panel__head">
+    <h2 class="panel__title">Справка о правах отдельного лица</h2>
+    <span class="panel__hint">Базовый документ дела</span>
+  </div>
+  {% if person_rights %}
+  <div class="case-card__body">
+    <div class="table-wrap case-field--12">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Действия</th>
+            <th>Дата</th>
+            <th>Документ</th>
+            <th>Статус</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            {{ doc_actions(person_rights, preview_urls) }}
+            <td class="mono">{{ person_rights.received_at.strftime('%d.%m.%Y') }}</td>
+            <td><a class="table__link" href="/rosreestr/{{ person_rights.id }}">{{ person_rights.display_name or person_rights.file_name }}</a></td>
+            <td><span class="status status--done">Привязана к делу</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="calc__row case-field--12">
+      <form method="post" action="/cases/{{ case.id }}/rosreestr/unlink-person-rights"
+            data-confirm="Открепить справку от дела? Все объекты, добавленные из неё, и связанные с ними документы будут удалены."
+            data-confirm-action="Открепить">
+        <button class="btn btn--ghost btn--danger" type="submit">Открепить справку от дела</button>
+      </form>
+    </div>
+    <p class="panel__hint case-field--12">
+      При откреплении справки все объекты, добавленные из неё, и связанные с ними документы будут удалены.
+    </p>
+  </div>
+  {% else %}
+  <div class="case-card__body">
+    <p class="panel__hint case-field--12">Справка о правах отдельного лица не поступила.</p>
+    {% if unlinked_person_rights %}
+    <form class="calc__row case-field--12" method="post"
+          action="/cases/{{ case.id }}/rosreestr/attach-person-rights">
+      <label class="case-field__label" for="case-attach-person-rights">Справка</label>
+      <select id="case-attach-person-rights" name="response_id" required>
+        {% for item in unlinked_person_rights %}
+        <option value="{{ item.id }}">{{ item.display_name or item.file_name }} — {{ item.received_at.strftime('%d.%m.%Y') }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn--primary" type="submit">Прикрепить вручную</button>
+    </form>
+    {% else %}
+    <p class="panel__hint case-field--12">
+      Непривязанных справок нет — ответы принимаются в разделе
+      <a class="table__link" href="/rosreestr/">«Ответы из Росреестра»</a>.
+    </p>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+{# --- Секция 2. Объекты недвижимости и документы по каждому объекту --- #}
+<div class="case-card">
+  <div class="panel__head">
+    <h2 class="panel__title">Объекты недвижимости</h2>
+    <span class="panel__hint">Из справки о правах; документы по каждому объекту</span>
+  </div>
+  {% if not properties %}
+  <p class="panel__hint">
+    Объектов пока нет — они появятся после привязки справки или добавления вручную.
+  </p>
+  {% endif %}
+</div>
+
+{% for item in properties %}
+{% set documents = property_documents.get(item.id, []) %}
+<div class="case-card">
+  <div class="panel__head">
+    <h3 class="panel__title">{{ item.cadastral_number or 'Кадастровый номер не указан' }}</h3>
+    <form method="post"
+          action="/cases/{{ case.id }}/rosreestr/properties/{{ item.id }}/delete"
+          data-confirm="Удалить объект недвижимости{% if item.cadastral_number %} {{ item.cadastral_number }}{% elif item.address %} по адресу «{{ item.address }}»{% endif %}? Прикреплённые к нему документы будут удалены безвозвратно."
+          data-confirm-action="Удалить">
+      <button class="btn btn--ghost btn--danger btn--icon" type="submit"
+              title="Удалить объект"
+              aria-label="Удалить объект недвижимости">{{ icon_trash(16) }}</button>
+    </form>
+  </div>
+  <div class="case-card__body">
+    <div class="case-field case-field--12">
+      <span class="case-field__label">Адрес</span>
+      <input type="text" value="{{ item.address or '' }}" disabled>
+    </div>
+    <div class="case-field case-field--12">
+      <span class="case-field__label">Тип объекта</span>
+      <input type="text" value="{{ item.object_type or '' }}" disabled>
+    </div>
+    <div class="case-field case-field--12">
+      <span class="case-field__label">Доля наследодателя</span>
+      <input type="text" value="{{ item.share or '' }}" disabled>
+    </div>
+    {% if documents %}
+    <div class="table-wrap case-field--12">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Действия</th>
+            <th>Дата</th>
+            <th>Документ</th>
+            <th>Статус</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for doc in documents %}
+          <tr>
+            {{ doc_actions(doc, preview_urls) }}
+            <td class="mono">{{ doc.received_at.strftime('%d.%m.%Y') }}</td>
+            <td><a class="table__link" href="/rosreestr/{{ doc.id }}">{{ doc.display_name or doc.file_name }}</a></td>
+            <td><span class="status status--done">Привязан к объекту</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="panel__hint case-field--12">Документов по объекту пока нет.</p>
+    {% endif %}
+    {% if attachable_documents %}
+    <form class="calc__row case-field--12" method="post"
+          action="/cases/{{ case.id }}/rosreestr/properties/{{ item.id }}/attach-document">
+      <label class="case-field__label" for="case-attach-doc-{{ item.id }}">Документ</label>
+      <select id="case-attach-doc-{{ item.id }}" name="response_id" required>
+        {% for doc in attachable_documents %}
+        <option value="{{ doc.id }}">{{ doc.display_name or doc.file_name }} — {{ doc.received_at.strftime('%d.%m.%Y') }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn--ghost" type="submit">+ Прикрепить документ к объекту</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endfor %}
+
+{# Ручное добавление объекта в дело: POST /cases/{id}/rosreestr/properties/new #}
+<div class="case-card">
+  <div class="case-card__title">Добавить объект вручную</div>
+  <form class="case-card__body" method="post"
+        action="/cases/{{ case.id }}/rosreestr/properties/new">
+    <div class="case-field case-field--12">
+      <label class="case-field__label" for="case-prop-cadastral">Кадастровый номер</label>
+      <input id="case-prop-cadastral" type="text" name="cadastral_number"
+             spellcheck="false" autocomplete="off">
+    </div>
+    <div class="case-field case-field--12">
+      <label class="case-field__label" for="case-prop-address">Адрес</label>
+      <input id="case-prop-address" type="text" name="address"
+             spellcheck="false" autocomplete="off">
+    </div>
+    <div class="case-field case-field--12">
+      <label class="case-field__label" for="case-prop-type">Тип объекта</label>
+      <input id="case-prop-type" type="text" name="object_type"
+             spellcheck="false" autocomplete="off">
+    </div>
+    <div class="case-field case-field--12">
+      <label class="case-field__label" for="case-prop-share">Доля наследодателя</label>
+      <input id="case-prop-share" type="text" name="share"
+             placeholder="например, 1/3" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="calc__row case-field--12">
+      <button class="btn btn--ghost" type="submit">{{ icon_plus(16) }} Добавить объект вручную</button>
+    </div>
+  </form>
+</div>
+
+{# --- Секция 3. Прочие документы дела (без объекта и не справка) --- #}
+<div class="case-card">
+  <div class="panel__head">
+    <h2 class="panel__title">Прочие документы</h2>
+    <span class="panel__hint">Не привязаны к объектам</span>
+  </div>
+  {% if other_documents %}
+  <div class="case-card__body">
+    <div class="table-wrap case-field--12">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Действия</th>
+            <th>Дата</th>
+            <th>Документ</th>
+            <th>Статус</th>
+            <th>Привязка</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for doc in other_documents %}
+          <tr>
+            {{ doc_actions(doc, preview_urls) }}
+            <td class="mono">{{ doc.received_at.strftime('%d.%m.%Y') }}</td>
+            <td><a class="table__link" href="/rosreestr/{{ doc.id }}">{{ doc.display_name or doc.file_name }}</a></td>
+            <td><span class="status status--muted">Не привязан к объекту</span></td>
+            <td>
+              {% if properties %}
+              <form class="calc__row" method="post"
+                    action="/cases/{{ case.id }}/rosreestr/attach-document">
+                <input type="hidden" name="response_id" value="{{ doc.id }}">
+                <select name="property_id" aria-label="Объект для прикрепления" required>
+                  {% for item in properties %}
+                  <option value="{{ item.id }}">{{ item.cadastral_number or item.address or ('Объект #' ~ item.id) }}</option>
+                  {% endfor %}
+                </select>
+                <button class="btn btn--ghost" type="submit">Прикрепить</button>
+              </form>
+              {% else %}
+              —
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+  <p class="panel__hint">Нет прочих документов.</p>
+  {% endif %}
+</div>

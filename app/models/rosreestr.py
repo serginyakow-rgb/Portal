@@ -52,6 +52,7 @@ class RosreestrResponse(Base):
         Index("ix_rosreestr_responses_received_at", "received_at"),
         Index("ix_rosreestr_responses_case_id", "case_id"),
         Index("ix_rosreestr_responses_doc_type", "doc_type"),
+        Index("ix_rosreestr_responses_property_id", "property_id"),
         {"schema": CASES_SCHEMA},
     )
 
@@ -92,6 +93,19 @@ class RosreestrResponse(Base):
     )
     # Как установлена связь: auto_fio, auto_cadastral, manual
     link_source: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Объект недвижимости дела, к которому прикреплён документ (вкладка
+    # «Росреестр» карточки дела): NULL — документ дела или раздела без
+    # привязки к объекту. Удаление объекта удаляет прикреплённые к нему
+    # документы (ON DELETE CASCADE)
+    property_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            f"{CASES_SCHEMA}.properties.id",
+            name="fk_rosreestr_responses_property_id",
+            ondelete="CASCADE",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     # Причина ошибки разбора; NULL — документ разобран
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

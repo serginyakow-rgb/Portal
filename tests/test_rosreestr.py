@@ -40,7 +40,12 @@ from app.adapters.rosreestr_rules import (
 from app.models.case import Case
 from app.models.rosreestr import Property, RosreestrResponse
 from app.repositories import rosreestr_repository as repository
-from app.services import rosreestr_files, rosreestr_response_service
+from app.services import (
+    rosreestr_files,
+    rosreestr_link_service,
+    rosreestr_response_service,
+    rosreestr_tab_service,
+)
 
 API = "/api/v1/rosreestr"
 TEST_ARCHIVES = Path("Test")
@@ -992,18 +997,18 @@ async def test_html_delete_property_from_case_card(
     page = await client.get(f"/cases/{case['id']}?tab=rosreestr")
     assert page.status_code == 200
     assert (
-        f'action="/cases/{case["id"]}/properties/{property_id}/delete"'
+        f'action="/cases/{case["id"]}/rosreestr/properties/{property_id}/delete"'
         in page.text
     )
-    assert "Удалить объект из дела" in page.text
+    assert 'title="Удалить объект"' in page.text
 
     deleted = await client.post(
-        f"/cases/{case['id']}/properties/{property_id}/delete"
+        f"/cases/{case['id']}/rosreestr/properties/{property_id}/delete"
     )
     assert deleted.status_code == 303
     assert (
         deleted.headers["location"]
-        == f"/cases/{case['id']}?tab=rosreestr"
+        == f"/cases/{case['id']}?tab=rosreestr&property_deleted=1"
     )
 
     async with session_maker() as db:
@@ -1013,7 +1018,7 @@ async def test_html_delete_property_from_case_card(
 
     # Повторная отправка формы уже удалённого объекта — тот же результат
     again = await client.post(
-        f"/cases/{case['id']}/properties/{property_id}/delete"
+        f"/cases/{case['id']}/rosreestr/properties/{property_id}/delete"
     )
     assert again.status_code == 303
 
@@ -2586,22 +2591,14 @@ async def test_html_list_detail_and_case_tab(
     case_tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
     assert case_tab.status_code == 200
     assert "Справка о правах отдельного лица Иванов Иван Иванович" in case_tab.text
-    # Первый столбец таблицы ответов — без подписи: в нём кнопки просмотра
-    # и скачивания, как в списке («Просмотр» для чтения с экрана); дальше
-    # «Дата», «Документ», «Объект»; столбцов «Получено» и «Тип» нет
-    answers = case_tab.text.split(
-        '<div class="case-card__title">Ответы из Росреестра</div>', 1
-    )[1]
-    head = answers.split("<thead>", 1)[1].split("</thead>", 1)[0]
-    ths = [
-        text.strip()
-        for _, text in re.findall(r"<th([^>]*)>(.*?)</th>", head, re.S)
-    ]
-    assert ths == ["", "Дата", "Документ", "Объект"]
-    assert 'aria-label="Просмотр"' in head
+    # Вкладка состоит из трёх секций: справка, объекты и прочие документы
+    assert "Справка о правах отдельного лица" in case_tab.text
+    assert "Базовый документ дела" in case_tab.text
+    assert "Привязана к делу" in case_tab.text
+    assert "Объекты недвижимости" in case_tab.text
+    assert "Прочие документы" in case_tab.text
     # Внутреннего ключа «Справка о правах отд. л.» на экране нет
     assert "Справка о правах отд. л." not in case_tab.text
-    assert "Объекты недвижимости" in case_tab.text
     assert 'aria-current="page"' in case_tab.text
 
 
@@ -2655,170 +2652,6 @@ async def test_links_to_case_open_rosreestr_tab(
     case_page = await client.get(f"/cases/{case['id']}?tab=rosreestr")
     assert case_page.status_code == 200
     assert "Ответы из Росреестра" in case_page.text
-
-
-async def test_case_rosreestr_tab_columns(
-    storage: Path,
-    session_maker: async_sessionmaker,
-    client: AsyncClient,
-) -> None:
-    """Вкладка «Росреестр» карточки дела: кнопки, «Дата», «Документ», «Объект».
-
-    Первый столбец — без подписи, как в списке ответов: кнопки просмотра
-    и скачивания («Просмотр» для чтения с экрана). В столбце «Объект» —
-    только кадастровый номер, без адреса под ним и без типа объекта;
-    столбцов «Получено» и «Тип» в таблице ответов нет. Дата берётся по тем
-    же правилам, что дата получения ответа в столбце «Дата и документ»
-    списка ответов (/rosreestr/): момент получения ответа в формате
-    ДД.ММ.ГГГГ. Блок «Объекты недвижимости»
-    не менялся: кадастровый номер, тип, адрес, доля и кнопка удаления.
-    """
-    case = await create_case(client)
-    async with session_maker() as db:
-        response, _ = await import_xml(db, SPRAVKA_XML)
-        response_id = response.id
-
-    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
-    assert tab.status_code == 200
-
-    title = '<div class="case-card__title">'
-    answers = tab.text.split(
-        title + "Ответы из Росреестра</div>", 1
-    )[1].split(title + "Объекты недвижимости</div>", 1)[0]
-    head = answers.split("<thead>", 1)[1].split("</thead>", 1)[0]
-    ths = [
-        text.strip()
-        for _, text in re.findall(r"<th([^>]*)>(.*?)</th>", head, re.S)
-    ]
-    assert ths == ["", "Дата", "Документ", "Объект"]
-    assert 'aria-label="Просмотр"' in head
-    assert "Получено" not in head
-    assert "Тип" not in head
-
-    body = answers.split("</thead>", 1)[1]
-    rows = re.findall(r"<tr>(.*?)</tr>", body, re.S)
-    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
-    cells = [row for row in cells if row]
-    assert [len(row) for row in cells] == [4]
-    actions_cell, date_cell, doc_cell, object_cell = cells[0]
-    # В первой ячейке — кнопки, как в списке: у архива без PDF только
-    # скачивание, глаза нет (он вёл бы в 404)
-    assert 'title="Скачать архив"' in actions_cell
-    assert f'href="/rosreestr/{response_id}/download"' in actions_cell
-    assert "/files/archive-pdf" not in actions_cell
-    assert re.fullmatch(r"\d\d\.\d\d\.\d{4}", date_cell.strip())
-    assert "/rosreestr/" in doc_cell
-    # Кадастровый номер есть, адреса и вида объекта в столбце «Объект» нет
-    assert "02:59:000000:1" in object_cell
-    assert "Салават" not in object_cell
-    assert "ул. Ленина" not in object_cell
-    assert "Помещение" not in object_cell
-
-    # Дата в карточке дела — та же, что дата получения ответа в столбце
-    # «Дата и документ» списка ответов (перед разделителем « | »; в «Получено»
-    # стоит момент создания записи, он может отличаться)
-    listing = await client.get("/rosreestr/")
-    assert listing.status_code == 200
-    list_date = re.search(
-        r'<span class="mono">(\d\d\.\d\d\.\d{4})</span> \|', listing.text
-    ).group(1)
-    assert date_cell.strip() == list_date
-
-    # Блок «Объекты недвижимости» остался прежним
-    props = tab.text.split(title + "Объекты недвижимости</div>", 1)[1]
-    props_head = props.split("<thead>", 1)[1].split("</thead>", 1)[0]
-    props_ths = [
-        text.strip()
-        for _, text in re.findall(r"<th([^>]*)>(.*?)</th>", props_head, re.S)
-    ]
-    assert props_ths == [
-        "Кадастровый номер",
-        "Тип",
-        "Адрес",
-        "Доля",
-        "Удалить",
-    ]
-    assert "Помещение" in props
-    assert "ул. Ленина" in props
-
-
-async def test_case_rosreestr_tab_preview_buttons(
-    storage: Path,
-    session_maker: async_sessionmaker,
-    client: AsyncClient,
-) -> None:
-    """Вкладка «Росреестр» карточки дела: кнопки, как в списке ответов.
-
-    Глаз открывает общий маршрут /files/archive-pdf в новой вкладке и отдаёт
-    PDF из ZIP, за ним — кнопка «Скачать архив» (/rosreestr/{id}/download).
-    У архива без PDF остаётся только скачивание, у ответа без сохранённого
-    архива — тире.
-    """
-    case = await create_case(client)
-    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
-    data = zip_bytes(
-        {
-            "report.xml": SPRAVKA_XML.encode("utf-8"),
-            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
-        }
-    )
-    async with session_maker() as db:
-        with_pdf, _ = await rosreestr_response_service.import_attachment(
-            db,
-            attachment(
-                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip",
-                data,
-            ),
-        )
-        xml_only, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-2")
-        lost, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-3")
-        with_pdf_id, without_pdf_id, lost_id = with_pdf.id, xml_only.id, lost.id
-        lost.stored_path = None
-        await db.commit()
-
-    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
-    assert tab.status_code == 200
-    title = '<div class="case-card__title">'
-    answers = tab.text.split(
-        title + "Ответы из Росреестра</div>", 1
-    )[1].split(title + "Объекты недвижимости</div>", 1)[0]
-    body = answers.split("</thead>", 1)[1]
-    rows = re.findall(r"<tr>(.*?)</tr>", body, re.S)
-    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in rows]
-    cells = [row for row in cells if row]
-    assert [len(row) for row in cells] == [4, 4, 4]
-    # Строку узнаём по ссылке документа: в ней id ответа
-    by_id = {}
-    for row in cells:
-        found = re.search(r'href="/rosreestr/(\d+)"', row[2])
-        by_id[int(found.group(1))] = row
-
-    actions = by_id[with_pdf_id][0]
-    assert 'title="Просмотр документа (PDF файл из ответа)"' in actions
-    assert 'target="_blank" rel="noopener"' in actions
-    assert 'aria-label="Просмотр документа: ' in actions
-    assert f'href="/rosreestr/{with_pdf_id}/download"' in actions
-    assert 'title="Скачать архив"' in actions
-    assert 'aria-label="Скачать архив: ' in actions
-    assert actions.count('class="btn btn--ghost btn--icon"') == 2
-    # Сначала глаз, затем скачивание архива
-    assert (
-        actions.index("/files/archive-pdf?token=")
-        < actions.index(f"/rosreestr/{with_pdf_id}/download")
-    )
-    token = actions.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
-    opened = await client.get(f"/files/archive-pdf?token={token}")
-    assert opened.status_code == 200
-    assert opened.headers["content-type"] == "application/pdf"
-    assert opened.content == pdf
-
-    # Архив без PDF: глаза нет, скачивание остаётся
-    no_preview = by_id[without_pdf_id][0]
-    assert "/files/archive-pdf" not in no_preview
-    assert f'href="/rosreestr/{without_pdf_id}/download"' in no_preview
-
-    # Ответ без сохранённого архива: ни одной кнопки, тире
-    assert by_id[lost_id][0].strip() == "—"
 
 
 async def test_html_detail_pdf_preview_button(
@@ -3654,5 +3487,399 @@ async def test_html_upload_rejects_foreign_file(
     empty = await client.post("/rosreestr/upload")
     assert empty.status_code == 303
     assert "error=" in empty.headers["location"]
+
+
+# ------------------------------------------- Вкладка «Росреестр» дела ---
+
+
+async def test_case_rosreestr_tab_sections(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Вкладка «Росреестр»: справка, объекты с документами и прочие документы.
+
+    Справка о правах отдельного лица — базовый документ дела: таблица с
+    кнопками, статусом «Привязана к делу» и кнопкой открепления. Объект —
+    карточка с кадастровым номером, адресом, типом и долей; документов по
+    объекту пока нет. Прочих документов нет — секция показывает подсказку.
+    """
+    case = await create_case(client)
+    async with session_maker() as db:
+        spravka, _ = await import_xml(db, SPRAVKA_XML)
+        spravka_id = spravka.id
+
+    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert tab.status_code == 200
+
+    # Секция 1: справка о правах отдельного лица
+    assert (
+        '<h2 class="panel__title">Справка о правах отдельного лица</h2>'
+        in tab.text
+    )
+    assert "Базовый документ дела" in tab.text
+    assert "Привязана к делу" in tab.text
+    assert f'href="/rosreestr/{spravka_id}"' in tab.text
+    assert (
+        f'action="/cases/{case["id"]}/rosreestr/unlink-person-rights"'
+        in tab.text
+    )
+    assert "Открепить справку от дела" in tab.text
+    assert (
+        "При откреплении справки все объекты, добавленные из неё, "
+        "и связанные с ними документы будут удалены." in tab.text
+    )
+
+    # Секция 2: объект недвижимости из справки
+    assert '<h2 class="panel__title">Объекты недвижимости</h2>' in tab.text
+    assert '<h3 class="panel__title">02:59:000000:1</h3>' in tab.text
+    assert "Помещение" in tab.text
+    assert "ул. Ленина" in tab.text
+    assert "1/2" in tab.text
+    assert "Документов по объекту пока нет." in tab.text
+    # Свободных документов нет — формы прикрепления к объекту нет
+    assert "+ Прикрепить документ к объекту" not in tab.text
+
+    # Секция 3: прочих документов нет
+    assert '<h2 class="panel__title">Прочие документы</h2>' in tab.text
+    assert "Нет прочих документов." in tab.text
+
+    # Отдельный адрес вкладки открывает ту же карточку
+    alias = await client.get(f"/cases/{case['id']}/rosreestr")
+    assert alias.status_code == 200
+    assert (
+        '<h2 class="panel__title">Справка о правах отдельного лица</h2>'
+        in alias.text
+    )
+    assert 'aria-current="page"' in alias.text
+
+
+async def test_case_rosreestr_tab_empty_state(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Без справки вкладка предлагает прикрепить её вручную."""
+    case = await create_case(
+        client,
+        case_number="13/2026",
+        deceased_last_name="Смирнов",
+        deceased_first_name="Семён",
+        deceased_middle_name="Семёнович",
+        deceased_birth_date="1960-03-04",
+    )
+    async with session_maker() as db:
+        spravka, _ = await import_xml(db, SPRAVKA_XML)
+        spravka_id = spravka.id
+        assert spravka.case_id is None
+
+    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert tab.status_code == 200
+    assert "Справка о правах отдельного лица не поступила." in tab.text
+    assert "Прикрепить вручную" in tab.text
+    assert f'<option value="{spravka_id}">' in tab.text
+    assert "Объектов пока нет" in tab.text
+
+    reply = await client.post(
+        f"/cases/{case['id']}/rosreestr/attach-person-rights",
+        data={"response_id": str(spravka_id)},
+    )
+    assert reply.status_code == 303
+    assert (
+        reply.headers["location"]
+        == f"/cases/{case['id']}?tab=rosreestr&person_rights_attached=1"
+    )
+    async with session_maker() as db:
+        attached = await repository.get_response(db, spravka_id)
+        assert attached is not None
+        assert attached.case_id == case["id"]
+        properties = await repository.list_properties(db, case["id"])
+        assert [item.cadastral_number for item in properties] == [
+            "02:59:000000:1"
+        ]
+
+    page = await client.get(
+        f"/cases/{case['id']}?tab=rosreestr&person_rights_attached=1"
+    )
+    assert "Привязана к делу" in page.text
+    assert "Справка о правах отдельного лица прикреплена к делу." in page.text
+
+
+async def test_case_rosreestr_tab_preview_buttons(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Кнопки документов на вкладке: глаз (PDF) и скачивание архива.
+
+    У справки с PDF — обе кнопки, сначала глаз, затем скачивание; токен
+    открывает тот же PDF. У документа без сохранённого архива — тире.
+    """
+    case = await create_case(client)
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    spravka_data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
+        }
+    )
+    other_data = zip_bytes(
+        {
+            "report.xml": AFTER_REG_OLD_XML.encode("utf-8"),
+            "Документ 02-59-0000000-20 ЭП.pdf": pdf,
+        }
+    )
+    async with session_maker() as db:
+        spravka, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip",
+                spravka_data,
+            ),
+        )
+        with_pdf, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Выписка после регистрации_2026-01-15_ул. Уфимская.zip",
+                other_data,
+                message_id="test-message-2",
+            ),
+        )
+        lost, _ = await import_xml(
+            db, VYPISKA_XML, message_id="test-message-3"
+        )
+        spravka_id, with_pdf_id, lost_id = spravka.id, with_pdf.id, lost.id
+        lost.stored_path = None
+        await db.commit()
+        await rosreestr_link_service.link_manual(db, with_pdf, case["id"])
+        await rosreestr_link_service.link_manual(db, lost, case["id"])
+
+    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert tab.status_code == 200
+    assert 'title="Просмотр документа (PDF файл из ответа)"' in tab.text
+    assert 'target="_blank" rel="noopener"' in tab.text
+    assert f'href="/rosreestr/{spravka_id}/download"' in tab.text
+    assert f'href="/rosreestr/{with_pdf_id}/download"' in tab.text
+    assert f'href="/rosreestr/{lost_id}/download"' not in tab.text
+    assert 'title="Скачать архив"' in tab.text
+    assert 'aria-label="Просмотр документа: ' in tab.text
+    # Сначала глаз, затем скачивание архива (первая таблица — справка)
+    assert (
+        tab.text.index("/files/archive-pdf?token=")
+        < tab.text.index(f'/rosreestr/{spravka_id}/download"')
+    )
+    token = tab.text.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
+    opened = await client.get(f"/files/archive-pdf?token={token}")
+    assert opened.status_code == 200
+    assert opened.headers["content-type"] == "application/pdf"
+    assert opened.content == pdf
+    # Документ без архива в «Прочих документах»: тире вместо кнопок
+    section = tab.text.split("Прочие документы", 1)[1]
+    assert "—" in section
+
+
+async def test_tab_selectors(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Выборки вкладки: справка, документы объекта и прочие документы."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        assert (
+            await rosreestr_tab_service.get_person_rights_for_case(
+                db, case["id"]
+            )
+            is None
+        )
+        spravka, _ = await import_xml(db, SPRAVKA_XML)
+        found = await rosreestr_tab_service.get_person_rights_for_case(
+            db, case["id"]
+        )
+        assert found is not None and found.id == spravka.id
+
+        property_id = (await repository.list_properties(db, case["id"]))[0].id
+        assert (
+            await rosreestr_tab_service.get_property_documents(db, property_id)
+            == []
+        )
+        assert (
+            await rosreestr_tab_service.get_other_documents_for_case(
+                db, case["id"]
+            )
+            == []
+        )
+
+        attached, _ = await import_xml(
+            db, AFTER_REG_OLD_XML, message_id="selector-doc-1"
+        )
+        attached.case_id = case["id"]
+        attached.property_id = property_id
+        extra, _ = await import_xml(
+            db, VYPISKA_XML, message_id="selector-doc-2"
+        )
+        extra.case_id = case["id"]
+        attached_id, extra_id = attached.id, extra.id
+        await db.commit()
+
+        documents = await rosreestr_tab_service.get_property_documents(
+            db, property_id
+        )
+        assert [item.id for item in documents] == [attached_id]
+        others = await rosreestr_tab_service.get_other_documents_for_case(
+            db, case["id"]
+        )
+        assert [item.id for item in others] == [extra_id]
+
+
+async def test_html_unlink_person_rights(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """POST открепления справки: 303, объекты справки и их документы удалены."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        spravka, _ = await import_xml(db, SPRAVKA_XML)
+        property_id = (await repository.list_properties(db, case["id"]))[0].id
+        document, _ = await import_xml(
+            db, AFTER_REG_OLD_XML, message_id="attached-doc-1"
+        )
+        document.case_id = case["id"]
+        document.property_id = property_id
+        await db.commit()
+        spravka_id, document_id = spravka.id, document.id
+        document_path = Path(document.stored_path or "")
+        assert document_path.is_file()
+
+    reply = await client.post(
+        f"/cases/{case['id']}/rosreestr/unlink-person-rights"
+    )
+    assert reply.status_code == 303
+    assert (
+        reply.headers["location"]
+        == f"/cases/{case['id']}?tab=rosreestr&person_rights_unlinked=1"
+    )
+    async with session_maker() as db:
+        assert await repository.list_properties(db, case["id"]) == []
+        # Документ, прикреплённый к объекту справки, удалён каскадом
+        assert await repository.get_response(db, document_id) is None
+        # Сама справка остаётся в разделе, но уже без дела
+        stored = await repository.get_response(db, spravka_id)
+        assert stored is not None
+        assert stored.case_id is None
+        assert stored.link_source is None
+    assert not document_path.exists()
+
+    page = await client.get(
+        f"/cases/{case['id']}?tab=rosreestr&person_rights_unlinked=1"
+    )
+    assert "Справка о правах отдельного лица не поступила." in page.text
+    assert "Справка о правах отдельного лица откреплена от дела." in page.text
+
+
+async def test_html_attach_document_to_property(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """POST прикрепления документа к объекту: 303, документ привязан."""
+    case = await create_case(client)
+    async with session_maker() as db:
+        await import_xml(db, SPRAVKA_XML)
+        property_id = (await repository.list_properties(db, case["id"]))[0].id
+        document, _ = await import_xml(
+            db, AFTER_REG_OLD_XML, message_id="free-doc-1"
+        )
+        document_id = document.id
+        assert document.case_id is None
+
+    tab = await client.get(f"/cases/{case['id']}/rosreestr")
+    assert tab.status_code == 200
+    assert (
+        f'action="/cases/{case["id"]}/rosreestr/properties/'
+        f'{property_id}/attach-document"' in tab.text
+    )
+    assert f'<option value="{document_id}">' in tab.text
+
+    reply = await client.post(
+        f"/cases/{case['id']}/rosreestr/properties/{property_id}"
+        "/attach-document",
+        data={"response_id": str(document_id)},
+    )
+    assert reply.status_code == 303
+    assert (
+        reply.headers["location"]
+        == f"/cases/{case['id']}?tab=rosreestr&document_attached=1"
+    )
+    async with session_maker() as db:
+        attached = await repository.get_response(db, document_id)
+        assert attached is not None
+        assert attached.case_id == case["id"]
+        assert attached.property_id == property_id
+        documents = await rosreestr_tab_service.get_property_documents(
+            db, property_id
+        )
+        assert [item.id for item in documents] == [document_id]
+
+    page = await client.get(
+        f"/cases/{case['id']}?tab=rosreestr&document_attached=1"
+    )
+    assert "Привязан к объекту" in page.text
+    assert "Документ прикреплён к объекту." in page.text
+
+
+async def test_html_add_property_manual(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Ручное добавление объекта: 303, объект появился в списке вкладки."""
+    case = await create_case(client)
+
+    reply = await client.post(
+        f"/cases/{case['id']}/rosreestr/properties/new",
+        data={
+            "cadastral_number": "02:59:000000:777",
+            "object_type": "Квартира",
+            "address": "Республика Башкортостан, г. Салават, ул. Новая, д. 1",
+            "share": "1/3",
+        },
+    )
+    assert reply.status_code == 303
+    assert (
+        reply.headers["location"]
+        == f"/cases/{case['id']}?tab=rosreestr&property_added=1"
+    )
+
+    async with session_maker() as db:
+        properties = await repository.list_properties(db, case["id"])
+        assert len(properties) == 1
+        item = properties[0]
+        assert item.cadastral_number == "02:59:000000:777"
+        assert item.object_type == "Квартира"
+        assert item.address == (
+            "Республика Башкортостан, г. Салават, ул. Новая, д. 1"
+        )
+        assert item.share == "1/3"
+        assert item.source == "manual"
+        assert item.source_response_id is None
+
+    page = await client.get(
+        f"/cases/{case['id']}?tab=rosreestr&property_added=1"
+    )
+    assert page.status_code == 200
+    assert "02:59:000000:777" in page.text
+    assert "1/3" in page.text
+    assert "Объект недвижимости добавлен в дело." in page.text
+
+    # Пустой объект (ни номера, ни адреса) не сохраняется
+    empty = await client.post(
+        f"/cases/{case['id']}/rosreestr/properties/new", data={}
+    )
+    assert empty.status_code == 303
+    assert "rosreestr_error" in empty.headers["location"]
+    async with session_maker() as db:
+        assert len(await repository.list_properties(db, case["id"])) == 1
 
 

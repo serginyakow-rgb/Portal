@@ -6,7 +6,7 @@
 """
 from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.case import Case
@@ -133,6 +133,115 @@ async def list_unlinked(
     return list((await db.scalars(stmt)).all())
 
 
+# Порядок документов на вкладке «Росреестр» карточки дела: свежие сверху
+def _newest_first(stmt: Any) -> Any:
+    """Свежие ответы сверху, затем по id для устойчивого порядка."""
+    return stmt.order_by(
+        RosreestrResponse.received_at.desc(), RosreestrResponse.id.desc()
+    )
+
+
+async def get_for_case_by_doc_type(
+    db: AsyncSession, case_id: int, doc_type: str
+) -> RosreestrResponse | None:
+    """Самый свежий ответ указанного типа, привязанный к делу (или None)."""
+    stmt = _newest_first(
+        select(RosreestrResponse).where(
+            RosreestrResponse.case_id == case_id,
+            RosreestrResponse.doc_type == doc_type,
+        )
+    ).limit(1)
+    return (await db.scalars(stmt)).first()
+
+
+async def list_by_property(
+    db: AsyncSession, property_id: int
+) -> list[RosreestrResponse]:
+    """Документы, прикреплённые к объекту недвижимости: свежие сверху."""
+    stmt = _newest_first(
+        select(RosreestrResponse).where(
+            RosreestrResponse.property_id == property_id
+        )
+    )
+    return list((await db.scalars(stmt)).all())
+
+
+async def list_other_for_case(
+    db: AsyncSession, case_id: int, doc_type: str
+) -> list[RosreestrResponse]:
+    """Документы дела без объекта и не указанного типа (прочие документы).
+
+    Ответы без распознанного типа (``doc_type`` NULL) тоже считаются
+    прочими: их можно прикрепить к объекту вручную.
+    """
+    stmt = _newest_first(
+        select(RosreestrResponse).where(
+            RosreestrResponse.case_id == case_id,
+            RosreestrResponse.property_id.is_(None),
+            or_(
+                RosreestrResponse.doc_type.is_(None),
+                RosreestrResponse.doc_type != doc_type,
+            ),
+        )
+    )
+    return list((await db.scalars(stmt)).all())
+
+
+async def list_unlinked_by_doc_type(
+    db: AsyncSession, doc_type: str, limit: int = 500
+) -> list[RosreestrResponse]:
+    """Непривязанные к делу ответы указанного типа: свежие сверху."""
+    stmt = _newest_first(
+        select(RosreestrResponse).where(
+            RosreestrResponse.case_id.is_(None),
+            RosreestrResponse.doc_type == doc_type,
+        )
+    ).limit(limit)
+    return list((await db.scalars(stmt)).all())
+
+
+async def list_attachable(
+    db: AsyncSession,
+    case_id: int,
+    doc_type: str,
+    limit: int = 500,
+) -> list[RosreestrResponse]:
+    """Ответы без объекта, которые можно прикрепить к объекту дела.
+
+    Берутся документы без объекта этого же дела и свободные ответы раздела
+    (``case_id`` NULL) — все, кроме справки о правах отдельного лица
+    (``doc_type``).
+    """
+    stmt = _newest_first(
+        select(RosreestrResponse).where(
+            RosreestrResponse.property_id.is_(None),
+            or_(
+                RosreestrResponse.case_id == case_id,
+                RosreestrResponse.case_id.is_(None),
+            ),
+            or_(
+                RosreestrResponse.doc_type.is_(None),
+                RosreestrResponse.doc_type != doc_type,
+            ),
+        )
+    ).limit(limit)
+    return list((await db.scalars(stmt)).all())
+
+
+async def list_attached_to_response_properties(
+    db: AsyncSession, response_id: int
+) -> list[RosreestrResponse]:
+    """Документы, прикреплённые к объектам, которые создал ответ.
+
+    Нужны перед откреплением справки: объекты удаляются, а прикреплённые
+    к ним документы уходят каскадом — их архивы сервис стирает после коммита.
+    """
+    stmt = select(RosreestrResponse).join(
+        Property, RosreestrResponse.property_id == Property.id
+    ).where(Property.source_response_id == response_id)
+    return list((await db.scalars(stmt)).all())
+
+
 async def list_properties(
     db: AsyncSession, case_id: int
 ) -> list[Property]:
@@ -196,6 +305,16 @@ async def add_property(db: AsyncSession, values: dict[str, Any]) -> Property:
     db.add(item)
     await db.flush()
     return item
+
+
+async def get_property(
+    db: AsyncSession, case_id: int, property_id: int
+) -> Property | None:
+    """Объект дела по id или None (чужой объект не возвращается)."""
+    stmt = select(Property).where(
+        Property.id == property_id, Property.case_id == case_id
+    )
+    return (await db.scalars(stmt)).first()
 
 
 async def delete_properties_by_response(

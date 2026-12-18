@@ -24,11 +24,21 @@ logger = logging.getLogger(__name__)
 
 
 async def run_mail_sync() -> None:
-    """Одна фоновая проверка почты: импорт вложений и строка итога в журнале."""
+    """Одна фоновая проверка почты: импорт вложений и строка итога в журнале.
+
+    Если почту уже проверяет другой проход (кнопка раздела или планировщик
+    второго экземпляра портала на той же базе), проверка не начинается:
+    ``sync_mailbox`` возвращает ``busy=True``, и в журнал идёт строка INFO.
+    """
     from app.services import rosreestr_response_service
 
     async with async_session_maker() as db:
         result = await rosreestr_response_service.sync_mailbox(db)
+    if result.busy:
+        logger.info(
+            "Почта Росреестра: проверка уже идёт в другом проходе — пропущено"
+        )
+        return
     logger.info(
         "Почта Росреестра: писем %s, добавлено %s, пропущено %s, "
         "связано %s, ошибок %s",

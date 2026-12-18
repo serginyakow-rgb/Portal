@@ -22,10 +22,16 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from pydantic import ValidationError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+)
 
 from app.adapters import mail_receiver
 from app.adapters.mail_receiver import MailAttachment
+from app.adapters.rosreestr_fingerprint import describe_archive
 from app.core.config import get_settings
 from app.modules.settings.schemas import MailAccountInput
 from app.services import mail_settings, rosreestr_response_service
@@ -972,9 +978,11 @@ async def test_sync_passes_sender_filter_to_mailbox(
         mailbox: mail_receiver.Mailbox | None = None,
         recent_links: object = (),
         recent_files: tuple[dict[str, object], ...] = (),
+        known_hashes: object = (),
     ) -> mail_receiver.MailFetchResult:
         assert recent_links == []
         assert list(recent_files) == []
+        assert list(known_hashes) == []
         assert mailbox is not None
         seen.append(mailbox)
         return mail_receiver.MailFetchResult(configured=True)
@@ -1009,6 +1017,7 @@ async def test_sync_reports_mail_error_instead_of_crashing(
         mailbox: object = None,
         recent_links: object = (),
         recent_files: object = (),
+        known_hashes: object = (),
     ) -> None:
         raise mail_receiver.MailError(
             "папка «Росреестр» недоступна в почтовом ящике"
@@ -1080,6 +1089,7 @@ async def test_sync_remembers_links_and_skips_duplicate_letters(
         recent_files: tuple[dict[str, object], ...] | list[
             dict[str, object]
         ] = (),
+        known_hashes: object = (),
     ) -> mail_receiver.MailFetchResult:
         calls.append(list(recent_links))
         return mail_receiver.MailFetchResult(
@@ -1151,6 +1161,7 @@ async def test_sync_remembers_downloaded_files_and_passes_history(
         recent_files: tuple[dict[str, object], ...] | list[
             dict[str, object]
         ] = (),
+        known_hashes: object = (),
     ) -> mail_receiver.MailFetchResult:
         history.append(list(recent_files))
         return mail_receiver.MailFetchResult(
@@ -1167,6 +1178,108 @@ async def test_sync_remembers_downloaded_files_and_passes_history(
         second = await rosreestr_response_service.sync_mailbox(db)
     assert second.skipped == 1
     assert history == [[], [record]]
+
+
+async def test_sync_passes_db_content_hashes_after_history_loss(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    mail_settings_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Отпечатки из базы идут в проверку и при пустой истории файлов.
+
+    Письмо-дубль, пришедшее позже (или после потери recent_files.json),
+    должно пропускаться: отпечаток уже импортированного документа хранится
+    в таблице rosreestr_response_hashes, а не только в истории последних 10.
+    """
+    mail_settings.add_account(
+        host="imap.portal",
+        port=993,
+        login="portal@test",
+        password="portal-secret",
+    )
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    async with session_maker() as db:
+        _response, created = await rosreestr_response_service.import_attachment(
+            db,
+            MailAttachment(
+                message_id="db-hash-1",
+                subject="Ответ Росреестра",
+                sender="rosreestr@example.test",
+                received_at=datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc),
+                file_name="Справка о правах.zip",
+                data=data,
+            ),
+        )
+        assert created is True
+    # Истории файлов нет — известность документа держится только на базе
+    assert mail_settings.recent_files() == []
+    expected = describe_archive(data, "Справка о правах.zip").identity_hashes
+    assert expected
+    seen: list[tuple[str, ...]] = []
+
+    def fake_fetch(
+        mailbox: mail_receiver.Mailbox | None = None,
+        recent_links: object = (),
+        recent_files: object = (),
+        known_hashes: object = (),
+    ) -> mail_receiver.MailFetchResult:
+        seen.append(tuple(known_hashes))
+        return mail_receiver.MailFetchResult(configured=True, duplicates=1)
+
+    monkeypatch.setattr(mail_receiver, "fetch_attachments", fake_fetch)
+    async with session_maker() as db:
+        result = await rosreestr_response_service.sync_mailbox(db)
+    assert expected[0] in seen[0]
+    assert result.added == 0
+    assert result.skipped == 1
+
+
+async def test_sync_returns_busy_while_another_pass_runs(
+    db_engine: AsyncEngine,
+    session_maker: async_sessionmaker,
+    mail_settings_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Пока почту проверяет другой проход, второй к IMAP не подключается.
+
+    Advisory-lock PostgreSQL общий для всех экземпляров портала на одной
+    базе: занятый ключ даёт ``busy=True`` без чтения почты, а после
+    освобождения блокировки следующий проход работает как обычно.
+    """
+    mail_settings.add_account(
+        host="imap.portal",
+        port=993,
+        login="portal@test",
+        password="portal-secret",
+    )
+    calls: list[object] = []
+
+    def fake_fetch(
+        mailbox: mail_receiver.Mailbox | None = None,
+        recent_links: object = (),
+        recent_files: object = (),
+        known_hashes: object = (),
+    ) -> mail_receiver.MailFetchResult:
+        calls.append(mailbox)
+        return mail_receiver.MailFetchResult(configured=True)
+
+    monkeypatch.setattr(mail_receiver, "fetch_attachments", fake_fetch)
+    async with db_engine.connect() as conn:
+        await conn.execute(
+            text("SELECT pg_advisory_lock(:key)"),
+            {"key": rosreestr_response_service.MAIL_SYNC_LOCK_KEY},
+        )
+        async with session_maker() as db:
+            busy = await rosreestr_response_service.sync_mailbox(db)
+    assert busy.busy is True
+    assert busy.scanned == 0
+    assert calls == []
+
+    async with session_maker() as db:
+        again = await rosreestr_response_service.sync_mailbox(db)
+    assert again.busy is False
+    assert calls
 
 
 

@@ -9,7 +9,7 @@
 поле «Имя файла» в карточке ответа и копия в папке наследственного дела.
 Его строит ``download_name`` по XML архива — ``<тип>_<дата>_<объект>_
 <улица>, <дом>-<квартира>.zip``. Если короткое имя построить не удалось,
-остаётся имя, сохранённое при импорте.
+остаётся имя, сохранённое при импорте, без служебной фразы об ориентире.
 
 Запись и удаление блокирующие; сервис вызывает их через asyncio.to_thread.
 Удаление проверяет, что путь находится внутри STORAGE_DIR: значение из базы
@@ -27,6 +27,7 @@ from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 from app.adapters import mail_receiver
+from app.adapters.rosreestr_rules import strip_address_prefix
 from app.core.case_folder import clean_name
 from app.core.config import get_settings
 
@@ -101,7 +102,11 @@ async def download_name(
     потерян, больше ``MAX_ATTACHMENT_BYTES`` или имя не строится: справка
     о правах отдельного лица, тип не определён, в адресе нет улицы (садовые
     товарищества, адрес по ориентиру), в архиве нет XML и нет PDF с датой.
+    Сохранённое имя перед возвратом чистится от служебной фразы об ориентире
+    (``strip_address_prefix``) — в том числе у ответов, импортированных
+    прежней версией.
     """
+    fallback = strip_address_prefix(fallback)
     path = resolve_path(stored_path)
     if path is None:
         return fallback

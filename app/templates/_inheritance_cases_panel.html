@@ -72,10 +72,6 @@
       {{ status_warn(inheritance_status.source_error or ("Файл недоступен: " ~ inheritance_status.source_path)) }}
     {% endif %}
 
-    {% if inheritance_status.source_in_use %}
-    {{ status_warn("База открыта в Access: закройте её перед импортом, иначе часть данных может быть не видна.") }}
-    {% endif %}
-
   {% else %}
   {{ status_warn("Путь к файлу не задан: импорт берёт резервную копию.") }}
   {% endif %}

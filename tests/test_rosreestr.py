@@ -18,8 +18,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import text, update
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+)
 
 from app.adapters import mail_receiver, rosreestr_fingerprint
 from app.adapters.mail_receiver import MailAttachment, MailFetchResult
@@ -197,6 +201,12 @@ FIAS_ROOM_ADDRESS = """
       </address_fias>
 """
 
+# Служебная фраза Росреестра перед адресом земельного участка
+ORIENTATION_PREFIX = (
+    "Местоположение установлено относительно ориентира, расположенного "
+    "в границах участка. Почтовый адрес ориентира: "
+)
+
 
 def vypiska_with_address(address: str, readable: str) -> str:
     """Выписка о правах с заданным блоком адреса и полным адресом текстом.
@@ -223,6 +233,45 @@ def vypiska_with_address(address: str, readable: str) -> str:
     </address></address></address_room>
   </room_record>
 </extract_base_params_room>
+"""
+
+
+# Адрес земельного участка (ГАР): улица и участок, без дома
+GAR_LAND_ADDRESS = """
+      <address_gar>
+        <street><type>ул.</type><name>Ягодная</name></street>
+        <land><type>з/у</type><name>1</name></land>
+      </address_gar>
+"""
+
+
+def land_extract(root_tag: str) -> str:
+    """Выписка на земельный участок: тип объекта «Земельный участок».
+
+    ``root_tag`` — корень схемы: ``extract_about_property_land`` у выписки
+    из ЕГРН об объекте, ``extract_base_params_land`` у выписки о правах
+    (номер регистрации в верхних реквизитах оставляет её обычной выпиской,
+    а не «после регистрации»).
+    """
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<{root_tag}>
+  <details_request/>
+  <details_statement>
+    <group_top_requisites>
+      <registration_number>КУВИ-001/2026-3</registration_number>
+    </group_top_requisites>
+  </details_statement>
+  <land_record>
+    <object><common_data>
+      <type><value>land_record</value></type>
+      <cad_number>02:59:000000:7</cad_number>
+    </common_data></object>
+    <params><type><value>Земельный участок</value></type></params>
+    <address_land><address><address>{GAR_LAND_ADDRESS}
+      <readable_address>Республика Башкортостан, г. Салават, ул. Ягодная, з/у 1</readable_address>
+    </address></address></address_land>
+  </land_record>
+</{root_tag}>
 """
 
 
@@ -397,6 +446,24 @@ def test_display_name_rules(
 ) -> None:
     """Отображаемое имя: заголовок типа плюс адрес или «Фамилия И.О.»."""
     assert display_name(file_name, doc_type) == expected
+
+
+def test_display_name_drops_orientation_prefix() -> None:
+    """Служебная фраза об ориентире не попадает в имя документа.
+
+    В сохранённом имени файла двоеточие после «ориентира» уже заменено
+    дефисом — правило должно узнавать и такой вариант.
+    """
+    name = (
+        "Выписка рег. прав._2026-12-18_Земельный участок_"
+        "Местоположение установлено относительно ориентира, расположенного "
+        "в границах участка. Почтовый адрес ориентира- респ Башкортостан, "
+        "г Салават, ул. Ягодная, з-у 1.zip"
+    )
+    assert display_name(name, DOC_TYPE_RIGHTS_EXTRACT) == (
+        "Выписка из ЕГРН о правах респ Башкортостан, г Салават, "
+        "ул. Ягодная, з-у 1"
+    )
 
 
 @pytest.mark.parametrize(
@@ -582,7 +649,7 @@ AFTER_REG_ARCHIVES: dict[str, tuple[str, str, str, str]] = {
         DOC_TYPE_RIGHTS_EXTRACT,
         "root_tag",
         "Выписка из ЕГРН о правах ",
-        "Выписка рег. прав._",
+        "Выписка о правах ",
     ),
     "RegOld": (
         DOC_TYPE_RIGHTS_AFTER_REG,
@@ -640,7 +707,7 @@ def test_real_after_registration_archives() -> None:
             DOC_TYPE_RIGHTS_EXTRACT,
             "Выписка из ЕГРН о правах Респ.Башкортостан, г.о. город Салават, "
             "г Салават, ул Колхозная, д. 18, кв. 6",
-            "Выписка рег. прав._2026-07-28_Квартира_ул Колхозная, 18-6.zip",
+            "Выписка о правах 2026-07-28_Квартира_ул Колхозная, 18-6.zip",
         ),
         (
             "RegOld",
@@ -814,6 +881,68 @@ async def test_import_is_idempotent(
         assert created_again is False
         assert first.id == second.id
         assert await repository.count_responses(db) == 1
+
+
+async def test_import_saves_content_hashes_and_delete_frees_them(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """Отпечаток документа хранится за ответом, удаление ответа его снимает.
+
+    Запись отпечатка — барьер от дублей на будущих проверках почты; снятие
+    отпечатка при удалении возвращает документ в оборот: письмо с ним снова
+    можно импортировать.
+    """
+    pdf = b"%PDF-1.5\n" + b"pdf-body" * 4
+    data = zip_bytes({"report.pdf": pdf})
+    expected = rosreestr_fingerprint.describe_archive(
+        data, "Выписка.zip"
+    ).identity_hashes
+    assert expected
+    async with session_maker() as db:
+        response, created = await rosreestr_response_service.import_attachment(
+            db, attachment("Выписка.zip", data, message_id="hash-1")
+        )
+        assert created is True
+        stored = await repository.list_content_hashes(db)
+        assert set(expected) <= stored
+    async with session_maker() as db:
+        await rosreestr_response_service.delete_response(db, response.id)
+        remaining = await repository.list_content_hashes(db)
+        assert not set(expected) & remaining
+
+
+async def test_import_stores_address_without_orientation_prefix(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """Импорт: поле «Адрес объекта» и имя документа без фразы об ориентире."""
+    address = (
+        "Российская Федерация, Республика Башкортостан, г. Салават, "
+        "ул. Ягодная, з/у 1"
+    )
+    xml = land_extract("extract_about_property_land").replace(
+        "Республика Башкортостан, г. Салават, ул. Ягодная, з/у 1",
+        f"{ORIENTATION_PREFIX}{address}",
+    )
+    file_name = (
+        "Выписка_2026-12-18_Земельный участок_"
+        "Местоположение установлено относительно ориентира, расположенного "
+        "в границах участка. Почтовый адрес ориентира- респ Башкортостан, "
+        "г Салават, ул. Ягодная, з-у 1.zip"
+    )
+    async with session_maker() as db:
+        response, created = await import_xml(db, xml, file_name=file_name)
+        assert created is True
+        assert response.address == address
+        assert response.display_name == (
+            "Выписка из ЕГРН об объекте респ Башкортостан, г Салават, "
+            "ул. Ягодная, з-у 1"
+        )
+        assert await rosreestr_files.download_name(
+            response.stored_path, response.file_name, response.received_at
+        ) == (
+            f"Выписка об объекте {response.received_at.date().isoformat()}_"
+            "Зем.участок_ул. Ягодная, з-у 1.zip"
+        )
 
 
 async def test_import_received_at_is_archive_file_date(
@@ -1370,6 +1499,17 @@ def test_short_address_matches_user_example() -> None:
     )
 
 
+def test_short_address_drops_orientation_prefix() -> None:
+    """В имени файла адрес без фразы об ориентире, страна и «Республика» сокращены."""
+    source = (
+        f"{ORIENTATION_PREFIX}Российская Федерация, Республика Башкортостан, "
+        "г. Салават, ул. Ягодная, з/у 1"
+    )
+    assert mail_receiver._short_address(source) == (
+        "Респ.Башкортостан, г. Салават, ул. Ягодная, з/у 1"
+    )
+
+
 def test_short_download_name_uses_street_house_and_flat() -> None:
     """Скачивание: «улица, дом-квартира» вместо полного адреса с регионом."""
     xml = vypiska_with_address(
@@ -1381,7 +1521,7 @@ def test_short_download_name_uses_street_house_and_flat() -> None:
     name = mail_receiver.short_download_name(
         data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
     )
-    assert name == "Выписка рег. прав._2026-01-15_Квартира_ул. Мира, 3-4.zip"
+    assert name == "Выписка о правах 2026-01-15_Квартира_ул. Мира, 3-4.zip"
     # Имя по шаблону раздела 11 не меняется: короткое — только у скачивания
     assert mail_receiver.rename_by_rules(data).endswith(
         "_Квартира_Респ.Башкортостан, г.о. город Салават, г. Салават, "
@@ -1405,7 +1545,7 @@ def test_short_download_name_keeps_house_without_flat() -> None:
         data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
     )
     assert name == (
-        "Выписка рег. прав._2026-01-15_Квартира_ул.Бурангулова, 29.zip"
+        "Выписка о правах 2026-01-15_Квартира_ул.Бурангулова, 29.zip"
     )
 
 
@@ -1426,7 +1566,79 @@ def test_short_download_name_keeps_land_tail() -> None:
         data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
     )
     assert name == (
-        "Выписка рег. прав._2026-01-15_Квартира_ул. Урожайная, з-у 34.zip"
+        "Выписка о правах 2026-01-15_Квартира_ул. Урожайная, з-у 34.zip"
+    )
+
+
+def test_download_file_name_renames_object_extract_land() -> None:
+    """«Выписка из ЕГРН об объекте»: в имени при скачивании — «Выписка об
+    объекте <дата>», тип объекта сокращён: «Земельный участок» → «Зем.участок»."""
+    data = zip_bytes(
+        {"report.xml": land_extract("extract_about_property_land").encode("utf-8")}
+    )
+    received = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+    assert parse_attachment("report.zip", data).doc_type == DOC_TYPE_EXTRACT
+    assert mail_receiver.short_download_name(data, received) == (
+        "Выписка об объекте 2026-12-18_Зем.участок_ул. Ягодная, з-у 1.zip"
+    )
+
+
+def test_short_download_name_shortens_land_object_type() -> None:
+    """Тип объекта «Земельный участок» в имени при скачивании — «Зем.участок»,
+    а имя по шаблону и экранное имя оставляют тип полным."""
+    data = zip_bytes(
+        {"report.xml": land_extract("extract_base_params_land").encode("utf-8")}
+    )
+    received = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+    assert mail_receiver.short_download_name(data, received) == (
+        "Выписка о правах 2026-12-18_Зем.участок_ул. Ягодная, з-у 1.zip"
+    )
+    template_name = mail_receiver.rename_by_rules(data, received)
+    assert template_name == (
+        "Выписка рег. прав._2026-12-18_Земельный участок_"
+        "Респ.Башкортостан, г. Салават, ул. Ягодная, з-у 1.zip"
+    )
+    assert display_name(template_name, DOC_TYPE_RIGHTS_EXTRACT) == (
+        "Выписка из ЕГРН о правах Респ.Башкортостан, г. Салават, "
+        "ул. Ягодная, з-у 1"
+    )
+
+
+def test_rename_by_rules_drops_orientation_prefix() -> None:
+    """Имя по шаблону раздела 11: без фразы об ориентире и с сокращённым адресом."""
+    address = (
+        "Российская Федерация, Республика Башкортостан, г. Салават, "
+        "ул. Ягодная, з/у 1"
+    )
+    xml = land_extract("extract_base_params_land").replace(
+        "Республика Башкортостан, г. Салават, ул. Ягодная, з/у 1",
+        f"{ORIENTATION_PREFIX}{address}",
+    )
+    data = zip_bytes({"report.xml": xml.encode("utf-8")})
+    received = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+    name = mail_receiver.rename_by_rules(data, received)
+    assert "Местоположение установлено" not in name
+    assert name == (
+        "Выписка рег. прав._2026-12-18_Земельный участок_"
+        "Респ.Башкортостан, г. Салават, ул. Ягодная, з-у 1.zip"
+    )
+    assert mail_receiver.short_download_name(data, received) == (
+        "Выписка о правах 2026-12-18_Зем.участок_ул. Ягодная, з-у 1.zip"
+    )
+
+
+async def test_download_name_drops_orientation_prefix_from_fallback() -> None:
+    """Без архива возвращается сохранённое имя без фразы об ориентире."""
+    fallback = (
+        "Выписка рег. прав._2026-12-18_Земельный участок_"
+        "Местоположение установлено относительно ориентира, расположенного "
+        "в границах участка. Почтовый адрес ориентира- респ Башкортоста.zip"
+    )
+    name = await rosreestr_files.download_name(
+        None, fallback, datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+    )
+    assert name == (
+        "Выписка рег. прав._2026-12-18_Земельный участок_респ Башкортоста.zip"
     )
 
 
@@ -1453,7 +1665,7 @@ def test_short_download_name_keeps_apartment_list() -> None:
         data, datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
     )
     assert name == (
-        "Выписка рег. прав._2026-01-15_Квартира_"
+        "Выписка о правах 2026-01-15_Квартира_"
         "ул. Калинина, д. 39, кв. 1, 2, 3, 4, 5, 6.zip"
     )
 
@@ -1516,6 +1728,27 @@ def test_parse_address_short_does_not_replace_address() -> None:
     assert first.address_short == "б-р Космонавтов, 6-105"
 
 
+def test_parse_address_drops_orientation_prefix() -> None:
+    """Поле адреса: фраза об ориентире отброшена и в readable_address,
+    и в запасном position_description."""
+    address = (
+        "Российская Федерация, Республика Башкортостан, г. Салават, "
+        "ул. Ягодная, з/у 1"
+    )
+    source = "Республика Башкортостан, г. Салават, ул. Ягодная, з/у 1"
+    base = land_extract("extract_about_property_land")
+    readable_xml = base.replace(source, f"{ORIENTATION_PREFIX}{address}")
+    description_xml = base.replace(
+        f"<readable_address>{source}</readable_address>",
+        f"<position_description>{ORIENTATION_PREFIX}{address}"
+        "</position_description>",
+    )
+    for xml in (readable_xml, description_xml):
+        first = parse_attachment("report.xml", xml.encode("utf-8")).properties[0]
+        assert first.address == address
+        assert first.address_short == "ул. Ягодная, з/у 1"
+
+
 async def test_download_gets_short_name_while_stored_name_is_kept(
     storage: Path,
     session_maker: async_sessionmaker,
@@ -1546,7 +1779,7 @@ async def test_download_gets_short_name_while_stored_name_is_kept(
         shown = response.display_name
         assert response.file_name == full_name
 
-    short = "Выписка рег. прав._2026-01-15_Квартира_ул. Мира, 3-4.zip"
+    short = "Выписка о правах 2026-01-15_Квартира_ул. Мира, 3-4.zip"
     for url in (
         f"{API}/{response_id}/download",
         f"/rosreestr/{response_id}/download",
@@ -1658,7 +1891,7 @@ async def test_link_copies_short_name_to_case_folder(
         "Выписка рег. прав._2026-01-15_Квартира_Респ.Башкортостан, "
         "г.о. город Салават, г. Салават, ул. Мира, д. 3, кв. 4.zip"
     )
-    short = "Выписка рег. прав._2026-01-15_Квартира_ул. Мира, 3-4.zip"
+    short = "Выписка о правах 2026-01-15_Квартира_ул. Мира, 3-4.zip"
     data = zip_bytes(
         {
             "report-1234-Vedomstvo-2026-01-15-398296-02-01[0].xml": (
@@ -2062,6 +2295,38 @@ def test_fetch_skips_letter_known_by_file_history(
     assert FakeImap.stored == [b"60"]
 
 
+def test_fetch_skips_letter_known_by_content_hashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Отпечаток из базы (rosreestr_response_hashes) ловит дубль без истории.
+
+    История файлов помнит только последние десять, а база — все
+    импортированные ответы: письмо-дубль по новой ссылке пропускается,
+    даже когда ``recent_files.json`` пуст.
+    """
+    data = zip_bytes({"report.pdf": b"%PDF-1.5\n" + b"pdf-body" * 4})
+    known = rosreestr_fingerprint.describe_archive(
+        data, "Выписка.zip"
+    ).identity_hashes
+    url = "https://lk.rosreestr.ru/filestorage/download?token=db"
+    FakeImap.letters = {
+        b"61": html_letter(f'<a href="{url}">скачать</a>', "<m61@x>")
+    }
+    FakeImap.stored = []
+    monkeypatch.setattr(mail_receiver.imaplib, "IMAP4_SSL", FakeImap)
+    monkeypatch.setattr(mail_receiver, "get_settings", imap_settings)
+    monkeypatch.setattr(
+        mail_receiver,
+        "_download_link",
+        lambda url, subject, body, received_at=None: ("Выписка.zip", data),
+    )
+    result = mail_receiver.fetch_attachments(known_hashes=known)
+    assert result.attachments == ()
+    assert result.used_files == ()
+    assert result.duplicates == 1
+    assert FakeImap.stored == [b"61"]
+
+
 def test_fetch_remembers_files_only_after_complete_processing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2442,8 +2707,8 @@ async def test_sync_imports_and_skips_duplicates(
     monkeypatch.setattr(
         mail_receiver,
         "fetch_attachments",
-        lambda mailbox=None, recent_links=(), recent_files=(): MailFetchResult(
-            attachments=(item,), scanned=1
+        lambda mailbox=None, recent_links=(), recent_files=(), known_hashes=(): (
+            MailFetchResult(attachments=(item,), scanned=1)
         ),
     )
     first = (await client.post(f"{API}/sync")).json()
@@ -2456,6 +2721,50 @@ async def test_sync_imports_and_skips_duplicates(
     second = (await client.post(f"{API}/sync")).json()
     assert second["added"] == 0
     assert second["skipped"] == 1
+
+
+async def test_sync_reports_busy_while_another_pass_runs(
+    db_engine: AsyncEngine,
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Второй одновременный проход получает busy=true и не читает почту.
+
+    Advisory-lock PostgreSQL занимает проход, который уже проверяет почту
+    (другой экземпляр портала на этой базе или соседняя вкладка): JSON-API
+    отвечает ``busy=true``, а страница раздела — баннером «Проверка почты
+    уже идёт». После освобождения блокировки проход идёт как обычно.
+    """
+    calls: list[object] = []
+
+    def fake_fetch(
+        mailbox: object = None,
+        recent_links: object = (),
+        recent_files: object = (),
+        known_hashes: object = (),
+    ) -> MailFetchResult:
+        calls.append(mailbox)
+        return MailFetchResult(configured=True)
+
+    monkeypatch.setattr(mail_receiver, "fetch_attachments", fake_fetch)
+    async with db_engine.connect() as conn:
+        await conn.execute(
+            text("SELECT pg_advisory_lock(:key)"),
+            {"key": rosreestr_response_service.MAIL_SYNC_LOCK_KEY},
+        )
+        busy = (await client.post(f"{API}/sync")).json()
+        page = await client.post("/rosreestr/sync")
+    assert busy["busy"] is True
+    assert busy["added"] == 0
+    assert page.status_code == 303
+    location = page.headers["location"]
+    assert "synced=1" not in location
+    assert "повторите" in unquote(location)
+    assert calls == []
+
+    ok = (await client.post(f"{API}/sync")).json()
+    assert ok["busy"] is False
+    assert calls
 
 
 async def test_import_broken_file_keeps_error(
@@ -3497,8 +3806,8 @@ async def test_html_sync_and_upload_forms(
     monkeypatch.setattr(
         mail_receiver,
         "fetch_attachments",
-        lambda mailbox=None, recent_links=(), recent_files=(): MailFetchResult(
-            attachments=(item,), scanned=1
+        lambda mailbox=None, recent_links=(), recent_files=(), known_hashes=(): (
+            MailFetchResult(attachments=(item,), scanned=1)
         ),
     )
     synced = await client.post("/rosreestr/sync")

@@ -2,12 +2,16 @@
 
 Раздел «Ответы из Росреестра» принимает ZIP-архивы из почтового ящика,
 разбирает XML документа и связывает выгрузку с наследственным делом.
-Таблиц две:
+Таблиц три:
 
 * ``rosreestr_responses`` — одна строка на ZIP-архив (или «голый» XML):
   письмо, исходное имя файла, путь к сохранённому архиву, распознанный тип
   документа, наследодатель, первый объект (для списка; без доли) и ссылка
   на дело;
+* ``rosreestr_response_hashes`` — отпечатки содержимого импортированных
+  ответов (SHA-256 документов): по ним письмо с тем же документом по другой
+  ссылке узнаётся как дубль, даже если история файлов потеряна или документ
+  уже выгружен из истории;
 * ``properties`` — объекты недвижимости, попавшие в дело из ответа: один
   объект — одна строка. ``source_response_id`` помнит, какой ответ создал
   строку: отвязка удаляет только созданное ею и не трогает объекты,
@@ -113,6 +117,39 @@ class RosreestrResponse(Base):
     def __repr__(self) -> str:  # pragma: no cover - отладочное представление
         return f"<RosreestrResponse id={self.id} file_name={self.file_name!r}>"
 
+
+class RosreestrResponseHash(Base):
+    """Отпечаток содержимого ответа: защита от повторного импорта документа.
+
+    ``sha256`` — первичный ключ: отпечаток документа (PDF, а без него XML
+    или сам файл — см. ``rosreestr_fingerprint.ArchiveFingerprint.
+    identity_hashes``) помнится один раз и указывает на первый ответ, в
+    котором встретился. Повтор того же документа по новой ссылке из письма
+    отсекается до создания строки, даже если файл уже выпал из истории
+    последних десяти. Удаление ответа снимает его отпечатки (ON DELETE
+    CASCADE): документ снова можно импортировать письмом.
+    """
+
+    __tablename__ = "rosreestr_response_hashes"
+    __table_args__ = (
+        Index("ix_rosreestr_response_hashes_response_id", "response_id"),
+        {"schema": CASES_SCHEMA},
+    )
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    response_id: Mapped[int] = mapped_column(
+        ForeignKey(f"{CASES_SCHEMA}.rosreestr_responses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - отладочное представление
+        return (
+            f"<RosreestrResponseHash sha256={self.sha256[:12]!r} "
+            f"response_id={self.response_id}>"
+        )
 
 
 class Property(Base):

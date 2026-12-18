@@ -13,14 +13,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import mail_receiver
 from app.adapters.mail_receiver import MailAttachment
+from app.adapters.rosreestr_fingerprint import describe_archive
 from app.adapters.rosreestr_parser import (
     PDF_NOTICE_PREFIX,
     ParseError,
@@ -45,6 +48,57 @@ logger = logging.getLogger(__name__)
 # Сколько файлов сотрудник может выбрать в разделе за один раз: защита
 # от случайного выбора папки целиком
 MAX_UPLOAD_FILES = 20
+
+# Ключ advisory-lock PostgreSQL «проверка почты Росреестра»: произвольное
+# 32-битное число, одинаковое у всех экземпляров портала на этой базе
+MAIL_SYNC_LOCK_KEY = 0x524F5353
+
+# Текст баннера раздела, когда проверка уже идёт в другом проходе
+MAIL_SYNC_BUSY_MESSAGE = "Проверка почты уже идёт — повторите через минуту"
+
+
+def _identity_hashes(data: bytes, file_name: str) -> tuple[str, ...]:
+    """Отпечатки содержимого файла — тот же расчёт, что при проверке почты.
+
+    Нужны вложениям без готового отпечатка: ручная загрузка ZIP/XML через
+    форму раздела приходит без него (``MailAttachment.identity_hashes`` пуст).
+    """
+    return describe_archive(data, file_name).identity_hashes
+
+
+@asynccontextmanager
+async def _mail_sync_lock(db: AsyncSession) -> AsyncIterator[bool]:
+    """Межпроцессная блокировка проверки почты; False — проверка уже идёт.
+
+    Advisory-lock живёт на соединении PostgreSQL, а сессия ``db`` после
+    каждого импортированного файла коммитится и возвращает соединение в пул,
+    поэтому блокировка берётся на отдельном соединении движка и снимается
+    в finally: соединение возвращается в пул живым, и без явного
+    ``pg_advisory_unlock`` блокировка висела бы до перезапуска сервера БД.
+    Не PostgreSQL — блокировка не поддерживается и не нужна: проверка идёт
+    как раньше.
+    """
+    engine = db.bind
+    dialect = getattr(getattr(engine, "dialect", None), "name", "")
+    if engine is None or dialect != "postgresql":
+        yield True
+        return
+    async with engine.connect() as conn:
+        result = await conn.execute(
+            text("SELECT pg_try_advisory_lock(:key)"),
+            {"key": MAIL_SYNC_LOCK_KEY},
+        )
+        if not result.scalar():
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            await conn.execute(
+                text("SELECT pg_advisory_unlock(:key)"),
+                {"key": MAIL_SYNC_LOCK_KEY},
+            )
+            await conn.commit()
 
 
 def _first_property(
@@ -159,6 +213,13 @@ async def import_attachment(
             "error": "; ".join(errors) or None,
         },
     )
+    # Отпечатки содержимого: по ним письмо с тем же документом по другой
+    # ссылке пропускается как дубль (rosreestr_response_hashes). У вложения
+    # из почты отпечаток уже посчитан при проверке, у ручной загрузки — свой
+    hashes = attachment.identity_hashes or await asyncio.to_thread(
+        _identity_hashes, attachment.data, attachment.file_name
+    )
+    await repository.save_content_hashes(db, response.id, hashes)
     await db.commit()
 
     if parsed is not None:
@@ -216,6 +277,24 @@ async def _import_batch(
 async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
     """Проверяет почту и импортирует вложения; ошибки писем — в ответе.
 
+    Проход один на всю базу: пока почту проверяет этот экземпляр портала,
+    другой (планировщик второго сервера на той же базе или кнопка «Проверить
+    почту» в соседней вкладке) не подключается к IMAP и сразу получает
+    ``busy=True``. Без этого два одновременных прохода приняли бы два письма
+    с одним документом и разными ссылками за два новых и создали бы дубль.
+    Блокировка — advisory-lock PostgreSQL на отдельном соединении движка
+    (см. ``_mail_sync_lock``); на других СУБД проверка идёт без неё.
+    """
+    async with _mail_sync_lock(db) as acquired:
+        if not acquired:
+            logger.info("Почта Росреестра: проверка уже идёт — пропущено")
+            return RosreestrSyncResult(busy=True)
+        return await _sync_mailbox_locked(db)
+
+
+async def _sync_mailbox_locked(db: AsyncSession) -> RosreestrSyncResult:
+    """Проверка почты под блокировкой: письма, история и импорт пачки.
+
     Ящик берётся из настроек раздела: сохранённый основной или, пока его нет,
     из mail.env. Проверка IMAP блокирующая, поэтому идёт в пуле потоков.
     Сбой одного вложения не отменяет остальные: причина попадает в ``errors``.
@@ -224,7 +303,10 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
     прочитанным, а число таких писем прибавляется к ``skipped``. Скачанные
     файлы запоминаются отдельной историей — отпечатки содержимого
     (``recent_files.json``): письмо, в котором документ уже встречался,
-    пропускается и тогда, когда ссылка в нём новая.
+    пропускается и тогда, когда ссылка в нём новая. Второй источник
+    известных отпечатков — база (``rosreestr_response_hashes``): история
+    помнит только последние десять файлов, а база — все импортированные
+    ответы, поэтому задержавшееся письмо-дубль тоже пропускается.
     """
     account = await asyncio.to_thread(mail_settings.effective_account)
     mailbox = mail_receiver.Mailbox(
@@ -238,8 +320,13 @@ async def sync_mailbox(db: AsyncSession) -> RosreestrSyncResult:
     try:
         recent_links = await asyncio.to_thread(mail_settings.recent_links)
         recent_files = await asyncio.to_thread(mail_settings.recent_files)
+        known_hashes = await repository.list_content_hashes(db)
         fetched = await asyncio.to_thread(
-            mail_receiver.fetch_attachments, mailbox, recent_links, recent_files
+            mail_receiver.fetch_attachments,
+            mailbox,
+            recent_links,
+            recent_files,
+            known_hashes=known_hashes,
         )
     except mail_receiver.MailError as exc:
         return RosreestrSyncResult(errors=[str(exc)])

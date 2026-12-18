@@ -11,6 +11,177 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 18.12.2026 — «Ответы из Росреестра»: один проход проверки почты и отпечатки в базе
+
+Инцидент: письма 452741 (`back16.prod.lk`) и 452742 (`back15.prod.lk`) с одним
+документом по разным ссылкам дали две строки `rosreestr_responses` — 213
+и 214 с разницей 239 мс, оба `message_id` — `…@back…#0`. Причина — два
+одновременных прохода `sync_mailbox`: планировщик запускается в каждом
+экземпляре портала (`start.bat` и `start.bat 8010` на одной базе и одной
+папке `config/rosreestr`), кнопка «Проверить почту» может нажаться
+в двух вкладках, а историю (`recent_links`/`recent_files`) проход читает
+один раз до подключения к IMAP; `max_instances=1` планировщика ручную
+кнопку не покрывает. Вторая слабость — `recent_files.json` помнит только
+10 последних файлов, поэтому задержавшийся дубль импортировался снова.
+
+`app/services/rosreestr_response_service.py` — `_mail_sync_lock()`:
+advisory-lock PostgreSQL (`pg_try_advisory_lock(0x524F5353)`) на отдельном
+соединении движка (`db.bind.connect()`), а не на сессии (`db` коммитится
+после каждого файла и возвращает соединение в пул); снимается
+`pg_advisory_unlock` в `finally`. `sync_mailbox` — обёртка над блокировкой:
+занятый ключ → `RosreestrSyncResult(busy=True)` без подключения к IMAP;
+прежнее тело вынесено в `_sync_mailbox_locked` и получает отпечатки из базы
+(`repository.list_content_hashes`) в `fetch_attachments(..., known_hashes=)`.
+`import_attachment` пишет отпечатки содержимого (`describe_archive` →
+`repository.save_content_hashes`) перед коммитом; у письма отпечаток уже
+посчитан при проверке (`MailAttachment.identity_hashes`), у ручной загрузки
+считается здесь. `MAIL_SYNC_BUSY_MESSAGE` — текст баннера.
+
+`app/schemas/rosreestr.py` — `RosreestrSyncResult.busy: bool = False`.
+`app/adapters/mail_receiver.py` — `fetch_attachments(..., known_hashes=())`
+(добавляются к `history_hashes(recent_files)`), `MailAttachment.identity_hashes`.
+`app/models/rosreestr.py` — модель `RosreestrResponseHash`
+(`rosreestr_response_hashes`: `sha256` PK, `response_id` FK ON DELETE CASCADE,
+`created_at`), импорт в `app/models/__init__.py`. `app/repositories/
+rosreestr_repository.py` — `list_content_hashes()`, `save_content_hashes()`
+(`pg_insert … ON CONFLICT (sha256) DO NOTHING`: отпечаток остаётся за первым
+ответом).
+
+`alembic/versions/0012_rosreestr_response_hashes.py` — таблица, индекс
+`ix_rosreestr_response_hashes_response_id`, FK `fk_rosreestr_response_hashes_response_id`
+и бэкфилл по сохранённым архивам (`stored_path` → `describe_archive`,
+`ON CONFLICT DO NOTHING`, отсутствующий файл пропускается); `downgrade`
+удаляет индекс и таблицу.
+
+`app/web/rosreestr_routes.py` — при `busy` редирект `303` на
+`/rosreestr/?error=Проверка почты уже идёт — повторите через минуту` (без
+`synced=1`). `app/services/rosreestr_scheduler.py` — при `busy` строка INFO
+в журнал.
+
+`tests/test_rosreestr.py` — заглушки `fetch_attachments` получили
+`known_hashes`; новые тесты: `test_fetch_skips_letter_known_by_content_hashes`
+(дубль ловится отпечатком без истории), `test_import_saves_content_hashes_and_delete_frees_them`
+(запись отпечатка и снятие при удалении ответа), `test_sync_reports_busy_while_another_pass_runs`
+(API `busy=true`, HTML-баннер, после снятия блокировки проход идёт).
+`tests/test_mail_settings.py` — заглушки обновлены; новые тесты:
+`test_sync_passes_db_content_hashes_after_history_loss` (отпечатки из базы при
+пустом `recent_files.json`), `test_sync_returns_busy_while_another_pass_runs`
+(занятый advisory-lock → `busy=True`, после освобождения — работа).
+Документация: `docs/modules/rosreestr.md`, `README.md`.
+
+**Рабочая БД.** `alembic upgrade head`: `0012` применена, бэкфилл 116 ответов
+→ 207 отпечатков; без отпечатков остались ровно дубли 214, 194, 174 (их
+отпечатки остались за 213, 140, 141). Удалены дубли: 214 (пара 213, письмо
+452741), 194 (пара 140, ручная загрузка), 141 (пара 174 — оставлен ответ,
+связанный с делом 1707; отпечаток пары после удаления возвращён ответу 174
+через `save_content_hashes`). Итог: 113 ответов, 207 отпечатков, ответов без
+отпечатков нет. Живая проверка: два одновременных `sync_mailbox` — проход-1
+`scanned=4, added=1, skipped=3, errors=[]` (письма 452741/452742 пропущены,
+новая пара 452758/452759 дала один ответ 216, второй файл — дубль),
+проход-2 `busy=True`; UNSEEN после проверки — 0, в базе 114 ответов.
+
+**Проверки:** `python -m compileall -q app alembic tests` — 0;
+`git diff --check` — чисто; `alembic check` — «No new upgrade operations
+detected»; `pytest tests/test_rosreestr.py tests/test_mail_settings.py
+tests/test_rosreestr_fingerprint.py` — 173 passed, 6 skipped.
+Работающие серверы нужно перезапустить — они держат старый код в памяти.
+
+## 18.12.2026 — «Ответы из Росреестра»: без фразы об ориентире в адресе и имени
+
+Требование: исключить из формируемого имени документа служебную фразу
+«Местоположение установлено относительно ориентира, расположенного в границах
+участка. Почтовый адрес ориентира:» — в том числе из имени файла при скачивании,
+для новых и уже сохранённых ответов; фразу убрать и из поля «Адрес объекта».
+
+`app/adapters/rosreestr_rules.py` — `ADDRESS_PREFIX_RE` (без учёта регистра;
+после «ориентира» допускаются «:», «.» и «-» — в имени файла Windows двоеточие
+уже заменено дефисом) и `strip_address_prefix()`; `display_name()` вырезает
+фразу из хвоста-адреса. `app/adapters/rosreestr_parser.py` —
+`_readable_address()` возвращает адрес без фразы (и из `readable_address`,
+и из запасного `position_description`): чистыми становятся
+`rosreestr_responses.address` и `properties.address`.
+`app/adapters/mail_receiver.py` — `_short_address()` и `_sanitize_name()`
+вырезают фразу через `strip_address_prefix()`, поэтому она не попадает в имя
+файла при скачивании и в `rename_by_rules` (вырезается до обрезки по лимиту
+180 символов, адрес больше не теряется). `app/services/rosreestr_files.py` —
+`download_name()` чистит `fallback` (сохранённое имя), поэтому уже сохранённые
+ответы получают имя без фразы без изменения `file_name` в БД.
+
+`alembic/versions/0010_rosreestr_address_prefix.py` — миграция (PostgreSQL,
+down_revision `0009_person_rights_fio`): чистит `address` в
+`rosreestr_responses` и `properties`; `display_name` у строк с фразой
+собирается заново как «заголовок типа + сокращённый адрес» (возвращает и
+адрес, обрезанный прежним лимитом; «Российская Федерация» убирается,
+«Республика» → «Респ.») либо фраза вырезается из имени; `file_name` не
+меняется; `downgrade` — no-op; повторный запуск безопасен. На рабочей БД:
+очищены 6 ответов (id 108, 121, 124, 125, 202, 203) и 2 объекта (id 14, 19),
+`alembic downgrade 0009` + `upgrade head` повторно ничего не изменили,
+версия — `0010_rosreestr_address_prefix`.
+
+`alembic/versions/0011_rosreestr_file_name_prefix.py` — миграция (PostgreSQL,
+down_revision `0010_rosreestr_address_prefix`): у сохранённых строк с фразой
+в `file_name` имя собирается заново по правилам нового импорта
+(`_template_file_name` + `_finalize_name`): `<тип>_<дата из прежнего
+имени>_<тип объекта>_<полный адрес>` — «Российская Федерация» убирается,
+«Республика» → «Респ.», запрещённые символы (включая «/» в «з/у», «с/с.»)
+→ «-», пробелы схлопнуты, краевые « .-» сняты, лимит 180 символов с прежним
+расширением `.zip`/`.xml`; без типа или объекта фраза вырезается из
+`file_name`. Тип берётся из `doc_type` строки (как в `display_name`),
+`downgrade` — no-op, повторный запуск безопасен. На рабочей БД пересобраны
+5 ответов (id 121, 124, 125, 202, 203 — у 202 и 203 адрес теперь полный),
+фраз в `file_name` не осталось; `downgrade 0010` + `upgrade head` ничего не
+изменили, версия — `0011_rosreestr_file_name_prefix`.
+
+`tests/test_rosreestr.py` — 6 новых тестов:
+`test_display_name_drops_orientation_prefix`,
+`test_short_address_drops_orientation_prefix`,
+`test_parse_address_drops_orientation_prefix` (оба тега адреса),
+`test_rename_by_rules_drops_orientation_prefix`,
+`test_download_name_drops_orientation_prefix_from_fallback`,
+`test_import_stores_address_without_orientation_prefix`. Документация:
+`docs/modules/rosreestr.md`, `rosreestr_rules.md` (раздел 11).
+**Проверки:** `python -m compileall -q app alembic tests` — 0;
+`git diff --check` — чисто; `pytest tests/test_rosreestr.py` — 114 passed,
+6 skipped; полный `pytest` — 302 passed, 6 skipped.
+
+## 18.12.2026 — «Ответы из Росреестра»: заголовки и тип объекта в имени при скачивании
+
+Требование: у «Выписки из ЕГРН об объекте» в имени файла при скачивании вместо
+«Выписка» писать «Выписка об объекте» (пример:
+`Выписка об объекте 2026-12-18_Зем.участок_ул. Ягодная, з-у 1.zip`); у всех
+типов документов заменять «Земельный участок» в имени на «Зем.участок»
+(`Выписка о правах 2026-12-18_Зем.участок_ул. Ягодная, з-у 1.zip`).
+
+`app/adapters/mail_receiver.py` — `DOWNLOAD_TITLES` дополнена
+`DOC_TYPE_EXTRACT: "Выписка об объекте"` (рядом с «Выписка рег. прав.» →
+«Выписка о правах» — эта замена сделана ранее в тот же день), добавлена
+таблица `DOWNLOAD_OBJECT_TYPES` («Земельный участок» → «Зем.участок»); обе
+применяются в `short_download_name()`. Парсер (`RECORD_TYPES`), БД
+(`object_type`), имя по шаблону раздела 11 (`rename_by_rules`, `_template_file_name`),
+`display_name` и колонка «Объект» не менялись — на экране, в БД и в сохранённом
+имени тип остаётся полным, миграция не нужна.
+`tests/test_rosreestr.py` — хелпер `land_extract()` и тесты
+`test_download_file_name_renames_object_extract_land`,
+`test_short_download_name_shortens_land_object_type` (имя по шаблону и
+`display_name` сохраняют «Земельный участок»); `docs/modules/rosreestr.md`,
+`rosreestr_rules.md` — правило имени при скачивании. **Проверки:** `py_compile`,
+`git diff --check` — чисто; `pytest tests/test_rosreestr.py` — 108 passed,
+6 skipped (нет реальных архивов на машине); uvicorn 8000/8010 перезапущены,
+`/auth/login` — 200, `/rosreestr/` — 303 на вход.
+
+## 18.12.2026 — «Настройки → Наследственные дела»: убрано предупреждение про Access
+
+Требование: в «Настройках» → «Наследственные дела» убрать строку-предупреждение
+«База открыта в Access: закройте её перед импортом, иначе часть данных может
+быть не видна.».
+
+`app/templates/_inheritance_cases_panel.html` — удалён блок
+`{% if inheritance_status.source_in_use %}` с этой строкой; признак
+`source_in_use` в `app/modules/inheritance_export/service.py` (`_source_is_open`
+по `.ldb`/`.laccdb`) остался, в разметке не выводится. **Проверки:** разбор
+Jinja-шаблона, `git diff --check` — чисто, `pytest tests/test_settings.py` —
+31 passed.
+
 ## 17.12.2026 — «Связь с Google Календарём»: выбор файла ключа окном Windows
 
 Требование: в «Настройках» → «Связь с Google Календарём» убрать браузерную

@@ -1,4 +1,4 @@
-# Текущий контекст (обновлено: 2026-12-17)
+# Текущий контекст (обновлено: 2026-12-18)
 
 Сводка состояния портала. Подробные записи задач за октябрь и ноябрь — в архиве
 (ссылки в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
@@ -56,6 +56,28 @@
   не сокращается), у остальных типов — прежнее «Фамилия И.О.». Сохранённые
   строки переписаны миграцией `0009_person_rights_fio` (`downgrade` возвращает
   сокращение); `file_name` и имя скачиваемого архива не менялись.
+- «Ответы из Росреестра»: служебная фраза об ориентире («Местоположение
+  установлено относительно ориентира… Почтовый адрес ориентира:») не пишется
+  ни в адресе, ни в имени: `rosreestr_rules.strip_address_prefix()` работает
+  в `display_name`, `rosreestr_parser._readable_address()` (поле «Адрес
+  объекта» и объекты дел), `mail_receiver._short_address()`/`_sanitize_name()`
+  и `rosreestr_files.download_name()` (`fallback`). Сохранённые строки
+  очищены миграцией `0010_rosreestr_address_prefix` (`address` ответов и
+  `properties`, `display_name`; `downgrade` — no-op), а `file_name` строк с
+  фразой пересобран миграцией `0011_rosreestr_file_name_prefix` (5 ответов:
+  121, 124, 125, 202, 203; тип из `doc_type`, полный адрес; `downgrade` —
+  no-op).
+- «Ответы из Росреестра»: проверка почты идёт одним проходом на всю базу —
+  `sync_mailbox` берёт advisory-lock PostgreSQL (`pg_try_advisory_lock`,
+  отдельное соединение движка); занятый ключ — `RosreestrSyncResult(busy=True)`,
+  планировщик пишет INFO, раздел показывает «Проверка почты уже идёт —
+  повторите через минуту», JSON-API — `"busy": true`. Отпечатки содержимого
+  всех импортированных ответов хранятся в `rosreestr_response_hashes`
+  (`sha256` PK, `response_id` FK ON DELETE CASCADE; миграция
+  `0012_rosreestr_response_hashes` с бэкфиллом по `stored_path`): письмо с уже
+  известным документом по новой ссылке пропускается, даже если его нет
+  в `recent_files.json`; ручная загрузка отпечатки пишет, но не проверяет.
+  Дубли 214, 194, 141 удалены из рабочей БД (отпечаток пары возвращён 174).
 - Заголовок карточки наследственного дела показывает дату смерти
   наследодателя: «Дело № 44187267-244/2026 Любина Ирина Семеновна (дата
   смерти 14.11.2026 г.)» (`cases/detail.html`, формат `ДД.ММ.ГГГГ` как в
@@ -98,7 +120,14 @@
   XML наследодателя для запросов в Росреестр, «Папка наследственного дела»
   на вкладке «Запросы», «Директорий по умолчанию» вместо блока «Данные для
   экспорта».
-- Проверки: полный `pytest -q` — 270 passed, 1 skipped (15.12.2026, с учётом
+- Проверки: 18.12.2026 — полный `pytest` — 307 passed, 6 skipped
+  (`tests/test_rosreestr.py`, `tests/test_mail_settings.py`,
+  `tests/test_rosreestr_fingerprint.py` — 173 passed, 6 skipped), `compileall`
+  и `git diff --check` — чисто, `alembic check` — без новых операций,
+  миграции `0010_rosreestr_address_prefix`,
+  `0011_rosreestr_file_name_prefix` и `0012_rosreestr_response_hashes`
+  применены; живая проверка двух одновременных проходов почты — один импорт,
+  второй `busy=True`. Ранее: полный `pytest -q` — 270 passed, 1 skipped (15.12.2026, с учётом
   нового `test_display_name_person_rights_full_fio` и обновлённых ожиданий
   ФИО в `tests/test_rosreestr.py`), `tests/test_rosreestr.py` —
   96 passed, 1 skipped; ранее (15.12.2026) — 266 passed, 1 skipped,
@@ -170,6 +199,50 @@
 ## Последние изменения
 
 По одной строке на задачу; подробности — `memory-bank/archive/progress-2026-12.md`.
+
+- **18.12.2026** — «Ответы из Росреестра»: письма-дубли с одним документом
+  по разным ссылкам больше не создают вторую строку. `sync_mailbox` берёт
+  advisory-lock PostgreSQL (`pg_try_advisory_lock(0x524F5353)` на отдельном
+  соединении движка): второй одновременный проход (планировщик другого
+  экземпляра или кнопка в соседней вкладке) получает `busy=True` без IMAP,
+  раздел — баннер «Проверка почты уже идёт — повторите через минуту»,
+  JSON-API — `"busy": true`. Отпечатки содержимого (`describe_archive`)
+  пишутся в `rosreestr_response_hashes` (`sha256` PK, `response_id` FK
+  ON DELETE CASCADE; миграция `0012_rosreestr_response_hashes` + бэкфилл)
+  и передаются в `fetch_attachments(..., known_hashes=)` помимо
+  `recent_files.json`; ручная загрузка отпечатки пишет, но не проверяет.
+  Дубли рабочей БД 214, 194, 141 удалены, отпечаток пары возвращён 174.
+  5 новых тестов; полный `pytest` — 307 passed, 6 skipped.
+  → `.cline/CHANGELOG_WORK.md`
+
+- **18.12.2026** — «Ответы из Росреестра»: из адреса и имени документа убрана
+  служебная фраза об ориентире («Местоположение установлено относительно
+  ориентира, расположенного в границах участка. Почтовый адрес ориентира:»).
+  `rosreestr_rules.strip_address_prefix()` вырезает её в `display_name`,
+  `_readable_address` (поле «Адрес объекта», `properties.address`),
+  `_short_address`/`_sanitize_name` (имя файла при скачивании и
+  `rename_by_rules`) и `download_name` (`fallback`); миграция
+  `0010_rosreestr_address_prefix` почистила сохранённые `address` ответов и
+  объектов дел и пересобрала/очистила `display_name` (`downgrade` — no-op),
+  миграция `0011_rosreestr_file_name_prefix` пересобрала `file_name` 5 ответов
+  с фразой (121, 124, 125, 202, 203; тип из `doc_type`, полный адрес,
+  `downgrade` — no-op). 6 новых тестов; 114 passed, 6 skipped, полный
+  `pytest` — 302 passed, 6 skipped. → `.cline/CHANGELOG_WORK.md`
+
+- **18.12.2026** — «Ответы из Росреестра»: имя файла при скачивании —
+  «Выписка об объекте <дата>» для «Выписки из ЕГРН об объекте»
+  (`DOWNLOAD_TITLES`) и «Зем.участок» вместо «Земельный участок» для всех
+  типов (`DOWNLOAD_OBJECT_TYPES`) в `short_download_name()`
+  (`app/adapters/mail_receiver.py`); на экране, в БД и в имени по шаблону
+  тип остаётся полным. `tests/test_rosreestr.py` — 108 passed, 6 skipped.
+  → `.cline/CHANGELOG_WORK.md`
+
+- **18.12.2026** — «Настройки → Наследственные дела»: убрана строка-предупреждение
+  «База открыта в Access: закройте её перед импортом, иначе часть данных может
+  быть не видна.» (`app/templates/_inheritance_cases_panel.html`, блок
+  `source_in_use`); признак `source_in_use` в сервисе остался, в разметке
+  не выводится. `tests/test_settings.py` — 31 passed.
+  → `.cline/CHANGELOG_WORK.md`
 
 - **17.12.2026** — «Настройки → Связь с Google Календарём»: браузерной кнопки
   выбора файла (`type="file"`) больше нет; поле «Файл client_secret_*.json»

@@ -216,8 +216,19 @@ async def rosreestr_list(
 
 @router.post("/rosreestr/sync", response_class=HTMLResponse)
 async def rosreestr_sync(db: DbSession, user: CurrentUser) -> RedirectResponse:
-    """Проверяет почту и возвращает список с итогом импорта."""
+    """Проверяет почту и возвращает список с итогом импорта.
+
+    Если почту уже проверяет другой проход (планировщик другого экземпляра
+    портала или кнопка в соседней вкладке), второй проход не начинается:
+    раздел показывает сообщение «Проверка почты уже идёт» вместо итога.
+    """
     result = await rosreestr_response_service.sync_mailbox(db)
+    if result.busy:
+        return RedirectResponse(
+            "/rosreestr/?"
+            + urlencode({"error": rosreestr_response_service.MAIL_SYNC_BUSY_MESSAGE}),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     query = {
         "synced": "1",
         "scanned": result.scanned,

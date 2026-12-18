@@ -4,13 +4,19 @@
 о связи с делом, проверку ФИО и удаление файлов принимает сервис
 (app/services/rosreestr_*).
 """
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.case import Case
-from app.models.rosreestr import Property, RosreestrResponse
+from app.models.rosreestr import (
+    Property,
+    RosreestrResponse,
+    RosreestrResponseHash,
+)
 
 
 def _conditions(
@@ -230,3 +236,36 @@ async def delete_response(db: AsyncSession, response: RosreestrResponse) -> None
     удаляет сервис — репозиторий не работает с диском.
     """
     await db.delete(response)
+
+
+async def list_content_hashes(db: AsyncSession) -> set[str]:
+    """Отпечатки содержимого всех сохранённых ответов.
+
+    Сервис проверки почты передаёт их адаптеру вместе с историей файлов:
+    письмо с тем же документом по новой ссылке узнаётся как дубль, даже если
+    файл уже выпал из истории последних десяти или история потеряна.
+    """
+    stmt = select(RosreestrResponseHash.sha256)
+    return set((await db.scalars(stmt)).all())
+
+
+async def save_content_hashes(
+    db: AsyncSession, response_id: int, hashes: Iterable[str]
+) -> None:
+    """Запоминает отпечатки содержимого импортированного ответа.
+
+    Повтор отпечатка не ошибка: тот же документ мог остаться за прежним
+    ответом (двойник, загруженный вручную, или пара из гонки проверок),
+    поэтому вставка идёт с ``ON CONFLICT DO NOTHING``. Коммит — делу сервиса.
+    """
+    values = sorted({item for item in hashes if item})
+    if not values:
+        return
+    stmt = (
+        pg_insert(RosreestrResponseHash)
+        .values(
+            [{"sha256": sha256, "response_id": response_id} for sha256 in values]
+        )
+        .on_conflict_do_nothing(index_elements=[RosreestrResponseHash.sha256])
+    )
+    await db.execute(stmt)

@@ -19,7 +19,8 @@ XML: берётся первый по алфавиту, остальные да�
   right_holder/individual`` для выписок;
 * объекты — записи ``room_record`` / ``land_record`` / ``build_record`` /
   ``construction_record`` с ``object/common_data/cad_number``; кадастровый
-  номер, тип, адрес (``readable_address``) и доля (``share_description``
+  номер, тип, адрес (``readable_address``, иначе ``position_description``,
+  без служебной фразы об ориентире) и доля (``share_description``
   или ``shares/share``) собираются в одну строку на объект;
 * короткий адрес (``address_short``) — улица, дом и квартира из
   структурированного блока адреса (``address``, ``address_gar``,
@@ -50,7 +51,11 @@ from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
 
 from app.adapters.rosreestr_fingerprint import REPORT_PREFIX_RE
-from app.adapters.rosreestr_rules import classify_document, display_name
+from app.adapters.rosreestr_rules import (
+    classify_document,
+    display_name,
+    strip_address_prefix,
+)
 
 # Лимиты из правил Росреестра: защита от zip-бомб
 MAX_ZIP_BYTES = 64 * 1024 * 1024
@@ -373,15 +378,17 @@ def _object_type(record: ET.Element) -> str | None:
 
 
 def _readable_address(record: ET.Element) -> str | None:
-    """Адрес объекта: ``readable_address``, иначе описание местоположения."""
-    for item in record.iter():
-        if _local(item.tag) == "readable_address":
-            text = _text(item)
-            if text:
-                return text
-    for item in record.iter():
-        if _local(item.tag) == "position_description":
-            text = _text(item)
+    """Адрес объекта: ``readable_address``, иначе описание местоположения.
+
+    Служебная фраза об ориентире отбрасывается (``strip_address_prefix``):
+    в поле «Адрес объекта», в объектах дела и в имени документа остаётся
+    сам адрес.
+    """
+    for tag in ("readable_address", "position_description"):
+        for item in record.iter():
+            if _local(item.tag) != tag:
+                continue
+            text = strip_address_prefix(_text(item))
             if text:
                 return text
     return None

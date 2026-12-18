@@ -73,7 +73,12 @@ from app.adapters.rosreestr_parser import (
     parse_attachment,
     pdf_document,
 )
-from app.adapters.rosreestr_rules import DOC_TYPE_PERSON_RIGHTS
+from app.adapters.rosreestr_rules import (
+    DOC_TYPE_EXTRACT,
+    DOC_TYPE_PERSON_RIGHTS,
+    DOC_TYPE_RIGHTS_EXTRACT,
+    strip_address_prefix,
+)
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -155,7 +160,14 @@ class Mailbox:
 
 @dataclass(frozen=True)
 class MailAttachment:
-    """Вложение письма, готовое к разбору и сохранению."""
+    """Вложение письма, готовое к разбору и сохранению.
+
+    ``identity_hashes`` — отпечатки содержимого файла, уже посчитанные при
+    проверке почты (``rosreestr_fingerprint.describe_archive``): сервис
+    сохраняет их за импортированным ответом, чтобы не считать тот же
+    отпечаток второй раз. Пустой кортеж — сервис посчитает сам (ручная
+    загрузка файла).
+    """
 
     message_id: str
     subject: str
@@ -163,6 +175,7 @@ class MailAttachment:
     received_at: datetime
     file_name: str
     data: bytes
+    identity_hashes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -321,8 +334,14 @@ def _disposition_name(disposition: str | None) -> str:
 
 
 def _sanitize_name(value: str) -> str:
-    """Имя файла без запрещённых в Windows символов, сжатое по пробелам."""
-    cleaned = FORBIDDEN_NAME_CHARS.sub("-", " ".join((value or "").split()))
+    """Имя файла без запрещённых символов и фразы об ориентире.
+
+    Пробелы сжимаются, служебная фраза об ориентире вырезается
+    (``rosreestr_rules.strip_address_prefix``), запрещённые в Windows
+    символы заменяются на «-», длина ограничена 180 символами.
+    """
+    text = strip_address_prefix(" ".join((value or "").split()))
+    cleaned = FORBIDDEN_NAME_CHARS.sub("-", text)
     return cleaned.strip(" .-")[:180]
 
 
@@ -336,8 +355,12 @@ REPUBLIC_IN_ADDRESS_RE = re.compile(r"Республика\s+", re.IGNORECASE)
 
 
 def _short_address(value: str) -> str:
-    """Адрес для имени файла: без «Российская Федерация», «Республика» → «Респ.»."""
-    text = COUNTRY_IN_ADDRESS_RE.sub("", value or "")
+    """Адрес для имени файла: без фразы об ориентире и «Российская Федерация».
+
+    «Республика» заменяется на «Респ.» без пробела после точки.
+    """
+    text = strip_address_prefix(value or "")
+    text = COUNTRY_IN_ADDRESS_RE.sub("", text)
     text = REPUBLIC_IN_ADDRESS_RE.sub("Респ.", text)
     return text.strip(" ,;")
 
@@ -360,6 +383,34 @@ def _typed_head(doc_type: str, issued_on: str) -> str:
     if doc_type.endswith(":"):
         return f"{doc_type[:-1]}-{issued_on}"
     return f"{doc_type}_{issued_on}"
+
+
+# Как тип пишется в начале имени файла при скачивании, если отличается
+# от внутреннего ключа: «Выписка рег. прав.» → «Выписка о правах»,
+# «Выписка» (выписка из ЕГРН об объекте) → «Выписка об объекте».
+DOWNLOAD_TITLES: dict[str, str] = {
+    DOC_TYPE_EXTRACT: "Выписка об объекте",
+    DOC_TYPE_RIGHTS_EXTRACT: "Выписка о правах",
+}
+
+# Тип объекта в имени файла при скачивании пишется короче, чем на экране и
+# в БД: «Земельный участок» → «Зем.участок» (без пробела после точки).
+DOWNLOAD_OBJECT_TYPES: dict[str, str] = {
+    "Земельный участок": "Зем.участок",
+}
+
+
+def _download_head(doc_type: str, issued_on: str) -> str:
+    """Начало имени файла при скачивании: особый заголовок типа и дата.
+
+    У «Выписки рег. прав.» вместо внутреннего ключа пишется «Выписка о правах»,
+    у «Выписки» — «Выписка об объекте»; дата — через пробел. Остальные типы —
+    как в :func:`_typed_head`.
+    """
+    title = DOWNLOAD_TITLES.get(doc_type)
+    if title:
+        return f"{title} {issued_on}"
+    return _typed_head(doc_type, issued_on)
 
 
 def _template_file_name(data: bytes, received_at: datetime | None) -> str:
@@ -403,6 +454,10 @@ def short_download_name(data: bytes, received_at: datetime | None = None) -> str
     («ул. Ленина, 30-20»); без квартиры — «улица, дом». Список квартир
     («кв. 1, 2, 3…») в дефисный формат не укладывается — остаётся как в XML.
     У типа с «:» в конце дата отделена дефисом (см. :func:`_typed_head`).
+    У «Выписки рег. прав.» вместо ключа типа пишется «Выписка о правах»,
+    у «Выписки» — «Выписка об объекте». Тип объекта «Земельный участок»
+    сокращается до «Зем.участок» (см. :data:`DOWNLOAD_OBJECT_TYPES`):
+    ``Выписка о правах 2026-12-18_Зем.участок_ул. Ягодная, з-у 1.zip``.
 
     Пустая строка — имя менять не нужно: справка о правах отдельного лица
     (в имени ФИО, как при импорте), тип не определён или в XML нет улицы (садовые
@@ -421,9 +476,10 @@ def short_download_name(data: bytes, received_at: datetime | None = None) -> str
     first = parsed.properties[0]
     if not first.object_type or not first.address_short:
         return ""
+    object_type = DOWNLOAD_OBJECT_TYPES.get(first.object_type, first.object_type)
     candidate = (
-        f"{_typed_head(parsed.doc_type, _issued_on(parsed, received_at))}_"
-        f"{first.object_type}_{first.address_short}"
+        f"{_download_head(parsed.doc_type, _issued_on(parsed, received_at))}_"
+        f"{object_type}_{first.address_short}"
     )
     return _finalize_name(candidate, data)
 
@@ -809,6 +865,7 @@ def fetch_attachments(
     mailbox: Mailbox | None = None,
     recent_links: Iterable[str] = (),
     recent_files: Iterable[Mapping[str, object]] = (),
+    known_hashes: Iterable[str] = (),
 ) -> MailFetchResult:
     """Читает непрочитанные письма: вложения и документы по ссылкам.
 
@@ -826,13 +883,16 @@ def fetch_attachments(
     и не импортируется: документ по этой ссылке уже в разделе, а повторное
     скачивание дало бы дубль. Ссылки письма, обработанного полностью,
     возвращаются в ``used_links`` — сервис сохраняет их в истории.
-    ``recent_files`` — история скачанных файлов (отпечатки содержимого). Файл,
-    в котором совпал хотя бы один документ с историей, не импортируется:
-    Росреестр выдаёт на один ответ новую ссылку, поэтому сравнение по ссылке
-    дубль не ловит. Письмо, целиком состоящее из таких файлов, только
-    помечается прочитанным; если в нём есть и новые файлы, импортируются
-    только они. Отпечатки импортированных файлов возвращаются в ``used_files``
-    — сервис сохраняет их в истории.
+    ``recent_files`` — история скачанных файлов (отпечатки содержимого), а
+    ``known_hashes`` — отпечатки всех импортированных ответов из базы
+    (``rosreestr_response_hashes``): они сравниваются на равных с историей,
+    поэтому дубль ловится и тогда, когда файл выпал из истории последних
+    десяти. Файл, в котором совпал хотя бы один документ с известными,
+    не импортируется: Росреестр выдаёт на один ответ новую ссылку, поэтому
+    сравнение по ссылке дубль не ловит. Письмо, целиком состоящее из таких
+    файлов, только помечается прочитанным; если в нём есть и новые файлы,
+    импортируются только они. Отпечатки импортированных файлов возвращаются
+    в ``used_files`` — сервис сохраняет их в истории.
     ``MailError`` — почта не настроена или сервер недоступен. Ошибки
     отдельных вложений и ссылок возвращаются в ``errors`` и не отменяют
     импорт остальных. Письмо импортируется целиком и помечается прочитанным,
@@ -848,6 +908,9 @@ def fetch_attachments(
     scanned = 0
     known = {link for link in recent_links if link}
     known_files = history_hashes(recent_files)
+    # Отпечатки из базы — второй источник известных документов: история
+    # файлов помнит только последние десять и может быть потеряна
+    known_files.update(sha for sha in known_hashes if sha)
     used: list[str] = []
     used_files: list[dict[str, object]] = []
     duplicates = 0
@@ -961,6 +1024,9 @@ def fetch_attachments(
                             received_at=received_at,
                             file_name=file_name,
                             data=payload,
+                            # Отпечаток уже посчитан: сервис сохранит его
+                            # за импортированным ответом
+                            identity_hashes=fingerprint.identity_hashes,
                         )
                     )
                     used_files.append(

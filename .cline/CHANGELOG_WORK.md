@@ -23,6 +23,57 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 19.12.2026 — «Ответы из Росреестра»: один тип «Выписка после регистрации» для двух форматов
+
+Требование: в фильтре и на экране показывать один тип «Выписка после
+регистрации», который находит документы обоих внутренних форматов; правила
+обработки файлов (разбор, переименование архива, классификация, скачивание,
+папка дела) не менять. JSON-API фильтр тоже объединяет (подтверждено
+пользователем), если это не меняет обработку файлов.
+
+- `app/adapters/rosreestr_rules.py`: `DISPLAY_TITLES` для
+  `DOC_TYPE_RIGHTS_AFTER_REG_NEW` — «Выписка после регистрации» (без «:»);
+  добавлены `FILTER_DOC_TYPES` (видимый пункт → оба внутренних ключа),
+  `FILTER_DOCUMENT_TYPES` (6 видимых пунктов, ключ с «:» скрыт) и
+  `filter_doc_type()` (сводит любой ключ объединённого типа к видимому
+  пункту). `DOCUMENT_TYPES` (7), `PREFIXES`/`COLON_PREFIXES`,
+  `classify_document`, `AFTER_REG_*` не менялись.
+- `app/services/rosreestr_response_service.py`: `list_responses` нормализует
+  `doc_type` и передаёт `doc_types=FILTER_DOC_TYPES.get(...)` в репозиторий
+  (страницы HTML и API, поиск и подсчёт total — одинаково).
+- `app/repositories/rosreestr_repository.py`: `_conditions(..., doc_types=None)`
+  — при заданном наборе условие `RosreestrResponse.doc_type.in_(...)`,
+  иначе прежнее точное сравнение `==`.
+- `app/web/rosreestr_routes.py`: список нормализует `doc_type` по
+  `filter_doc_type` и сверяет с `FILTER_DOCUMENT_TYPES`, в шаблон передаётся
+  `FILTER_DOCUMENT_TYPES` (старые ссылки с «:» подсвечивают объединённый
+  пункт); `list.html` не менялся.
+- `app/api/v1/rosreestr.py`: `GET /api/v1/rosreestr?doc_type=…` принимает оба
+  внутренних ключа и возвращает документы обоих форматов; в строках ответа
+  `doc_type` — по-прежнему внутренний ключ (два значения).
+- `alembic/versions/0013_rosreestr_after_reg_title.py`: у строк с
+  `doc_type = 'Выписка после регистрации:'` префикс `display_name` «Выписка
+  после регистрации:» заменён на «Выписка после регистрации», адрес сохранён;
+  отбор по `LIKE '…:%'` — повторный запуск безопасен; `downgrade` возвращает
+  двоеточие. `doc_type`, `file_name`, архивы, имена скачивания не меняются.
+- `tests/test_rosreestr.py`: обновлены ожидания подписей и `display_name`
+  (`test_display_titles_are_standard_and_ordered`, `test_display_name_rules`,
+  `AFTER_REG_ARCHIVES`, `test_real_after_registration_names`,
+  `test_download_file_name_follows_after_registration_rules`); добавлены
+  `test_filter_doc_types_merge_after_reg_formats` и
+  `test_filter_after_registration_returns_both_formats` (HTML и API: оба
+  ключа, старые ссылки с «:», посторонний тип не попадает; в HTML-тесте
+  фильтра проверено отсутствие пункта с «:»).
+- Документация: `docs/modules/rosreestr.md`, `rosreestr_rules.md`,
+  `memory-bank/activeContext.md`, этот журнал.
+
+**Проверки:** `python -m compileall` — OK; `git diff --check` — чисто;
+`alembic upgrade 0012:0013 --sql` — UPDATE с `substr(display_name, 27)` и
+`LIKE 'Выписка после регистрации:%'`; `pytest tests/test_rosreestr.py` —
+144 passed, 5 skipped (пропуски — реальные архивы `test-zip`, которых нет
+в этом окружении); точечный прогон изменённых тестов — 32 passed,
+4 skipped.
+
 ## 19.12.2026 — «Ответы из Росреестра»: скрыты списки ссылок PDF под таблицей и карточкой
 
 Требование: под таблицей списка ответов убрать видимый блок ссылок на

@@ -28,7 +28,11 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.mail_receiver import MAX_ATTACHMENT_BYTES
-from app.adapters.rosreestr_rules import DISPLAY_TITLES, DOCUMENT_TYPES
+from app.adapters.rosreestr_rules import (
+    DISPLAY_TITLES,
+    FILTER_DOCUMENT_TYPES,
+    filter_doc_type,
+)
 from app.core.database import get_db
 from app.core.errors import RosreestrLinkError, RosreestrNotFound
 from app.core.templating import render
@@ -116,7 +120,7 @@ def _render_list(
             "received": _sort_link(params, "received"),
             "document": _sort_link(params, "document"),
         },
-        doc_types=DOCUMENT_TYPES,
+        doc_types=FILTER_DOCUMENT_TYPES,
         display_titles=DISPLAY_TITLES,
         link_sources=LINK_SOURCE_LABELS,
         sync_result=sync_result,
@@ -155,15 +159,20 @@ async def rosreestr_list(
     столбцы («received» — «Получено», «document» — «Дата и документ»)
     и направление; неизвестные значения (правленый адрес) заменяются
     умолчаниями: «Получено» по убыванию — свежие ответы сверху, как
-    в реестре наследственных дел.
+    в реестре наследственных дел. Оба внутренних ключа «Выписки после
+    регистрации» (в том числе старые ссылки с «:») сводятся к одному пункту
+    фильтра и показывают документы обоих форматов.
     """
     page_number = _page_number(page)
     sort_by = sort if sort in ROSREESTR_SORT_FIELDS else "received"
     sort_dir = order if order in ("asc", "desc") else "desc"
+    visible_doc_type = filter_doc_type(doc_type)
     params = RosreestrListParams(
         limit=PAGE_SIZE,
         offset=(page_number - 1) * PAGE_SIZE,
-        doc_type=doc_type if doc_type in DOCUMENT_TYPES else None,
+        doc_type=visible_doc_type
+        if visible_doc_type in FILTER_DOCUMENT_TYPES
+        else None,
         status=status_value if status_value in RESPONSE_STATUSES else None,
         search=search,
         sort_by=sort_by,

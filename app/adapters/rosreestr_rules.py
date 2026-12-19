@@ -39,8 +39,8 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 
-# Семь типов документов раздела (внутренние ключи: БД и фильтры). Порядок —
-# как в фильтре «Тип документа»
+# Семь внутренних типов документов раздела (ключи БД, JSON-API и правил
+# обработки). Порядок — как в фильтре «Тип документа»
 DOC_TYPE_CADASTRAL = "Кадастр"
 DOC_TYPE_EXTRACT = "Выписка"
 DOC_TYPE_RIGHTS_EXTRACT = "Выписка рег. прав."
@@ -49,7 +49,8 @@ DOC_TYPE_RIGHTS_EXTRACT = "Выписка рег. прав."
 DOC_TYPE_RIGHTS_AFTER_REG = "Выписка после регистрации"
 # Новый формат: двоеточие в конце — так тип называется у заказчика.
 # В имени файла двоеточие запрещено Windows и заменяется дефисом даты
-# (см. mail_receiver._typed_head), на экране тип показывается как есть.
+# (см. mail_receiver._typed_head). Сотруднику оба формата показываются одним
+# типом «Выписка после регистрации» (см. FILTER_DOC_TYPES ниже).
 DOC_TYPE_RIGHTS_AFTER_REG_NEW = "Выписка после регистрации:"
 DOC_TYPE_DOCUMENTS = "Справка о содержании документов"
 DOC_TYPE_PERSON_RIGHTS = "Справка о правах отд. л."
@@ -119,11 +120,47 @@ DISPLAY_TITLES: dict[str, str] = {
     DOC_TYPE_EXTRACT: "Выписка из ЕГРН об объекте",
     DOC_TYPE_RIGHTS_EXTRACT: "Выписка из ЕГРН о правах",
     DOC_TYPE_RIGHTS_AFTER_REG: "Выписка после регистрации",
-    DOC_TYPE_RIGHTS_AFTER_REG_NEW: "Выписка после регистрации:",
+    # Новый формат выглядит для сотрудника так же, как старый: «:» остаётся
+    # только во внутреннем ключе, имени файла его заменяет дефис
+    DOC_TYPE_RIGHTS_AFTER_REG_NEW: "Выписка после регистрации",
     DOC_TYPE_PERSON_RIGHTS: "Справка о правах отдельного лица",
     DOC_TYPE_CADASTRAL: "Справка о стоимости",
     DOC_TYPE_DOCUMENTS: "Справка о содержании документов",
 }
+
+# Один пункт фильтра «Тип документа» может объединять несколько внутренних
+# ключей: старый и новый форматы «Выписки после регистрации» различаются
+# правилами обработки архива, но сотруднику показываются одним типом.
+# В DOCUMENT_TYPES, БД, JSON-API и именах файлов ключи остаются разными.
+FILTER_DOC_TYPES: dict[str, tuple[str, ...]] = {
+    DOC_TYPE_RIGHTS_AFTER_REG: (
+        DOC_TYPE_RIGHTS_AFTER_REG,
+        DOC_TYPE_RIGHTS_AFTER_REG_NEW,
+    ),
+}
+
+# Видимые пункты фильтра: ключи, входящие только в объединённые типы, отдельным
+# пунктом не выводятся; порядок остальных — как в DOCUMENT_TYPES
+FILTER_DOCUMENT_TYPES: tuple[str, ...] = tuple(
+    doc_type
+    for doc_type in DOCUMENT_TYPES
+    if doc_type in FILTER_DOC_TYPES
+    or not any(doc_type in group for group in FILTER_DOC_TYPES.values())
+)
+
+
+def filter_doc_type(value: str | None) -> str | None:
+    """Видимый пункт фильтра для значения из адреса, формы или API.
+
+    Любой внутренний ключ объединённого типа сводится к его пункту фильтра:
+    «Выписка после регистрации:» → «Выписка после регистрации». Остальные
+    значения возвращаются как есть — вызывающий сверяет их со списком
+    ``FILTER_DOCUMENT_TYPES``.
+    """
+    for visible, group in FILTER_DOC_TYPES.items():
+        if value in group:
+            return visible
+    return value
 
 # Прежние заголовки: по ним названы уже скачанные архивы
 LEGACY_PREFIXES: set[str] = {

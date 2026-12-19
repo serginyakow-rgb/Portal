@@ -67,6 +67,20 @@
   фразой пересобран миграцией `0011_rosreestr_file_name_prefix` (5 ответов:
   121, 124, 125, 202, 203; тип из `doc_type`, полный адрес; `downgrade` —
   no-op).
+- «Ответы из Росреестра»: выписка после регистрации показывается одним типом
+  и одним пунктом фильтра «Выписка после регистрации» (`rosreestr_rules.
+  FILTER_DOCUMENT_TYPES`, `FILTER_DOC_TYPES`, `filter_doc_type`): HTML и
+  JSON-API принимают оба внутренних ключа («Выписка после регистрации» и
+  «Выписка после регистрации:»), выбранный пункт и старая ссылка с «:» ищут
+  документы обоих форматов (`rosreestr_repository._conditions` —
+  `doc_type IN (…)`, сервис `list_responses`); в строках и БД `doc_type`
+  остаётся внутренним ключом, `DISPLAY_TITLES` печатает оба формата без «:».
+  Классификация, разбор, переименование архивов, `file_name` и имена
+  скачивания не менялись. Сохранённые `display_name` выписок нового формата
+  переписаны миграцией `0013_rosreestr_after_reg_title` (двоеточие убрано,
+  `downgrade` возвращает). Тесты:
+  `test_filter_doc_types_merge_after_reg_formats`,
+  `test_filter_after_registration_returns_both_formats`.
 - «Ответы из Росреестра»: проверка почты идёт одним проходом на всю базу —
   `sync_mailbox` берёт advisory-lock PostgreSQL (`pg_try_advisory_lock`,
   отдельное соединение движка); занятый ключ — `RosreestrSyncResult(busy=True)`,

@@ -428,6 +428,33 @@ XML и связывает выгрузку с наследственным де�
   разобраны, боевой `sync_mailbox` добавил 3 ответа без ошибок, UNSEEN
   после проверки — 0, портал отвечает 200.
 
+### Один тип «Выписка после регистрации» для двух форматов (19.12.2026)
+- `app/adapters/rosreestr_rules.py` — `DISPLAY_TITLES` для нового формата
+  (`DOC_TYPE_RIGHTS_AFTER_REG_NEW`, внутренний ключ с «:») теперь
+  «Выписка после регистрации»; добавлены `FILTER_DOC_TYPES`
+  (`Выписка после регистрации` → оба внутренних ключа),
+  `FILTER_DOCUMENT_TYPES` (6 видимых пунктов фильтра, ключ с «:» скрыт) и
+  `filter_doc_type()` (любой ключ объединённого типа → видимый пункт).
+  `DOCUMENT_TYPES` (7), классификация, разбор и переименование архивов не
+  менялись.
+- `app/services/rosreestr_response_service.py` — `list_responses` нормализует
+  `doc_type` и передаёт `doc_types` в репозиторий;
+  `app/repositories/rosreestr_repository.py` — `_conditions(..., doc_types)`
+  даёт `doc_type IN (…)` для объединённого пункта, иначе прежнее `==`.
+- `app/web/rosreestr_routes.py` — фильтр HTML-списка сверяется с
+  `FILTER_DOCUMENT_TYPES`, старые ссылки с «:» подсвечивают объединённый
+  пункт; `app/api/v1/rosreestr.py` — JSON-API понимает оба ключа так же и
+  возвращает документы обоих форматов, в строках `doc_type` остаётся
+  внутренним ключом.
+- `alembic/versions/0013_rosreestr_after_reg_title.py` — у сохранённых строк
+  нового формата префикс `display_name` «Выписка после регистрации:» заменён
+  на «Выписка после регистрации» (адрес сохранён, повторный запуск безопасен,
+  `downgrade` возвращает двоеточие); `file_name`, архивы и имена скачивания
+  не меняются.
+- `tests/test_rosreestr.py` — новые `test_filter_doc_types_merge_after_reg_formats`
+  и `test_filter_after_registration_returns_both_formats` (HTML и API);
+  ожидания `display_name` нового формата обновлены (без «:»).
+
 ## Настройки почты Росреестра и две галки обработки (12.12.2026)
 
 Ящик раздела настраивается в портале: **Настройки → Ответы из Росреестра**

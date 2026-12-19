@@ -35,7 +35,11 @@ from app.adapters.rosreestr_parser import (
     rename_after_reg_members,
     rename_after_reg_new_members,
 )
-from app.adapters.rosreestr_rules import DOC_TYPE_RIGHTS_AFTER_REG_NEW
+from app.adapters.rosreestr_rules import (
+    DOC_TYPE_RIGHTS_AFTER_REG_NEW,
+    FILTER_DOC_TYPES,
+    filter_doc_type,
+)
 from app.core.errors import RosreestrNotFound
 from app.models.rosreestr import Property, RosreestrResponse
 from app.repositories import rosreestr_repository as repository
@@ -520,8 +524,16 @@ async def list_responses(
     и режутся на страницу. Порядок задаёт ``params.sort_by``/``sort_dir``
     («Получено» или «Дата и документ», по умолчанию — «Получено» по
     убыванию); отбор по тексту его сохраняет.
+
+    Фильтр типа документа объединённый: оба внутренних ключа «Выписки после
+    регистрации» (старый и новый форматы) сводятся к одному видимому пункту
+    и выбираются одним условием ``doc_type IN (…)`` (см. FILTER_DOC_TYPES).
+    На хранение, разбор и переименование файлов это не влияет.
     """
     filters = params.filters()
+    doc_type = filter_doc_type(filters.get("doc_type"))
+    filters["doc_type"] = doc_type
+    filters["doc_types"] = FILTER_DOC_TYPES.get(doc_type or "")
     search = filters.pop("search", None)
     if search:
         needle = search.casefold()

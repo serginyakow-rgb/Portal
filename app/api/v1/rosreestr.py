@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.rosreestr_rules import DOCUMENT_TYPES
+from app.adapters.rosreestr_rules import FILTER_DOCUMENT_TYPES, filter_doc_type
 from app.core.database import get_db
 from app.core.errors import RosreestrNotFound
 from app.models.rosreestr import RosreestrResponse
@@ -88,12 +88,19 @@ async def list_responses(
     """Порция ответов с фильтрами типа, статуса и поиском.
 
     Неизвестные ``doc_type``/``status`` (правленый адрес) заменяются
-    умолчаниями, как в реестре наследственных дел.
+    умолчаниями, как в реестре наследственных дел. Оба внутренних ключа
+    «Выписки после регистрации» («Выписка после регистрации» и
+    «Выписка после регистрации:») дают один пункт фильтра и возвращают
+    документы обоих форматов; в строках ответа ``doc_type`` остаётся
+    внутренним ключом.
     """
+    visible_doc_type = filter_doc_type(doc_type)
     params = RosreestrListParams(
         limit=limit,
         offset=offset,
-        doc_type=doc_type if doc_type in DOCUMENT_TYPES else None,
+        doc_type=visible_doc_type
+        if visible_doc_type in FILTER_DOCUMENT_TYPES
+        else None,
         status=status_filter if status_filter in RESPONSE_STATUSES else None,
         search=search,
     )

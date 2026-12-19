@@ -45,8 +45,11 @@ from app.adapters.rosreestr_rules import (
     DOC_TYPE_RIGHTS_AFTER_REG_NEW,
     DOC_TYPE_RIGHTS_EXTRACT,
     DOCUMENT_TYPES,
+    FILTER_DOC_TYPES,
+    FILTER_DOCUMENT_TYPES,
     ROOT_TAG_MAP,
     display_name,
+    filter_doc_type,
 )
 from app.models.case import Case
 from app.models.rosreestr import Property, RosreestrResponse
@@ -474,7 +477,8 @@ def test_display_titles_are_standard_and_ordered() -> None:
         "Выписка из ЕГРН об объекте",
         "Выписка из ЕГРН о правах",
         "Выписка после регистрации",
-        "Выписка после регистрации:",
+        # Оба формата выписки после регистрации выглядят одинаково
+        "Выписка после регистрации",
         "Справка о правах отдельного лица",
         "Справка о стоимости",
         "Справка о содержании документов",
@@ -484,6 +488,38 @@ def test_display_titles_are_standard_and_ordered() -> None:
         for title in DISPLAY_TITLES.values()
         for char in title
     )
+
+
+def test_filter_doc_types_merge_after_reg_formats() -> None:
+    """«Выписка после регистрации» — один пункт фильтра для двух форматов.
+
+    Внутренние ключи в DOCUMENT_TYPES остаются разными: от них зависят
+    классификация и переименование архива. Фильтр только сводит их к одному
+    видимому пункту.
+    """
+    assert FILTER_DOCUMENT_TYPES == (
+        "Выписка",
+        "Выписка рег. прав.",
+        "Выписка после регистрации",
+        "Справка о правах отд. л.",
+        "Кадастр",
+        "Справка о содержании документов",
+    )
+    assert DOC_TYPE_RIGHTS_AFTER_REG_NEW not in FILTER_DOCUMENT_TYPES
+    assert FILTER_DOC_TYPES[DOC_TYPE_RIGHTS_AFTER_REG] == (
+        DOC_TYPE_RIGHTS_AFTER_REG,
+        DOC_TYPE_RIGHTS_AFTER_REG_NEW,
+    )
+    # Любой ключ объединённого типа сводится к видимому пункту
+    assert filter_doc_type(DOC_TYPE_RIGHTS_AFTER_REG) == DOC_TYPE_RIGHTS_AFTER_REG
+    assert (
+        filter_doc_type(DOC_TYPE_RIGHTS_AFTER_REG_NEW)
+        == DOC_TYPE_RIGHTS_AFTER_REG
+    )
+    # Остальные типы и неизвестные значения не меняются
+    assert filter_doc_type(DOC_TYPE_CADASTRAL) == DOC_TYPE_CADASTRAL
+    assert filter_doc_type("чужой тип") == "чужой тип"
+    assert filter_doc_type(None) is None
 
 
 @pytest.mark.parametrize(
@@ -525,7 +561,7 @@ def test_display_titles_are_standard_and_ordered() -> None:
             "Респ.Башкортостан, г.о. город Салават, г. Салават, "
             "ул. Хирургическая, д. 4, кв. 74.zip",
             DOC_TYPE_RIGHTS_AFTER_REG_NEW,
-            "Выписка после регистрации: Респ.Башкортостан, г.о. город Салават, "
+            "Выписка после регистрации Респ.Башкортостан, г.о. город Салават, "
             "г. Салават, ул. Хирургическая, д. 4, кв. 74",
         ),
         ("scan_001.zip", None, "scan_001.zip"),
@@ -1071,7 +1107,7 @@ AFTER_REG_ARCHIVES: dict[str, tuple[str, str, str, str]] = {
     "RegNew": (
         DOC_TYPE_RIGHTS_AFTER_REG_NEW,
         "structure",
-        "Выписка после регистрации: ",
+        "Выписка после регистрации ",
         "Выписка после регистрации-",
     ),
 }
@@ -1132,7 +1168,7 @@ def test_real_after_registration_archives() -> None:
             "RegNew",
             "result (1).zip",
             DOC_TYPE_RIGHTS_AFTER_REG_NEW,
-            "Выписка после регистрации: Респ.Башкортостан, г.о. город Салават, "
+            "Выписка после регистрации Респ.Башкортостан, г.о. город Салават, "
             "г. Салават, ул. Хирургическая, д. 4, кв. 74",
             "Выписка после регистрации-2026-12-16_Помещение_"
             "ул. Хирургическая, 4-74.zip",
@@ -1917,7 +1953,8 @@ def test_download_file_name_follows_after_registration_rules() -> None:
 
     Старый формат: «Выписка после регистрации_<дата>_…». Новый формат:
     внутренний ключ типа оканчивается на «:», в имени файла двоеточие
-    заменяется дефисом перед датой, на экране тип печатается с «:».
+    заменяется дефисом перед датой, на экране тип печатается без «:» —
+    как у старого формата.
     """
     received = datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
     old_data = zip_bytes({"report.xml": AFTER_REG_OLD_XML.encode("utf-8")})
@@ -1951,7 +1988,7 @@ def test_download_file_name_follows_after_registration_rules() -> None:
         "ул. Хирургическая, 4-74.zip"
     )
     assert display_name(new_name, DOC_TYPE_RIGHTS_AFTER_REG_NEW) == (
-        "Выписка после регистрации: Респ.Башкортостан, г.о. город Салават, "
+        "Выписка после регистрации Респ.Башкортостан, г.о. город Салават, "
         "г. Салават, ул. Хирургическая, д. 4, кв. 74"
     )
     assert ":" not in new_name
@@ -3370,7 +3407,7 @@ async def test_html_list_detail_and_case_tab(
     assert 'action="/rosreestr/"' in page.text
     assert "Связано" not in page.text or "12/2026" in page.text
     # Фильтр «Тип документа»: стандартные подписи в заданном порядке,
-    # в value остаются внутренние ключи
+    # в value — видимые пункты фильтра
     filter_html = page.text.split('id="filter-doc-type"', 1)[1].split("</select>")[0]
     titles = [
         "Выписка из ЕГРН об объекте",
@@ -3384,6 +3421,10 @@ async def test_html_list_detail_and_case_tab(
     assert 'value="Кадастр"' in filter_html
     assert 'value="Выписка рег. прав."' in filter_html
     assert "\u0043правка" not in filter_html
+    # «Выписка после регистрации» — один пункт фильтра для обоих форматов,
+    # внутреннего ключа с «:» в списке нет
+    assert filter_html.count('value="Выписка после регистрации"') == 1
+    assert 'value="Выписка после регистрации:"' not in filter_html
 
     detail = await client.get(f"/rosreestr/{response_id}")
     assert detail.status_code == 200
@@ -3426,6 +3467,113 @@ async def test_html_list_detail_and_case_tab(
     assert "Справка о правах отд. л." not in case_tab.text
     assert "Объекты недвижимости" in case_tab.text
     assert 'aria-current="page"' in case_tab.text
+
+
+async def test_filter_after_registration_returns_both_formats(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Фильтр «Выписка после регистрации» ищет оба формата в HTML и API.
+
+    Старый и новый форматы остаются разными внутренними типами (их правила
+    разбора и переименования архива не меняются), но в фильтре это один
+    пункт: он возвращает документы обоих типов и не задевает другие.
+    """
+    old_name = (
+        "Выписка после регистрации_2026-01-15_Квартира_"
+        "Респ.Башкортостан, г.о. город Салават, г. Салават, "
+        "ул. Уфимская, д. 84, кв. 40.zip"
+    )
+    new_name = (
+        "Выписка после регистрации-2026-01-15_Помещение_"
+        "Респ.Башкортостан, г.о. город Салават, г. Салават, "
+        "ул. Хирургическая, д. 4, кв. 74.zip"
+    )
+    async with session_maker() as db:
+        old_response, created = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                old_name,
+                zip_bytes(
+                    after_reg_files(
+                        with_recipient(AFTER_REG_OLD_XML, "Фомина Нина Федоровна")
+                    )
+                ),
+                "merged-old",
+            ),
+        )
+        assert created is True
+        assert old_response.doc_type == DOC_TYPE_RIGHTS_AFTER_REG
+        new_response, created = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                new_name,
+                zip_bytes(
+                    after_reg_new_files(
+                        with_recipient(AFTER_REG_NEW_XML, APPLICANT_RECIPIENT)
+                    )
+                ),
+                "merged-new",
+            ),
+        )
+        assert created is True
+        assert new_response.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW
+        # Внутренние ключи разные, а имя на экране — без «:» у обоих
+        assert old_response.display_name.startswith("Выписка после регистрации ")
+        assert new_response.display_name.startswith("Выписка после регистрации ")
+        assert ":" not in (new_response.display_name or "")
+        # Посторонний документ не попадает под фильтр выписки после регистрации
+        other, _ = await import_xml(db, SPRAVKA_XML, message_id="merged-other")
+        assert other.doc_type == DOC_TYPE_PERSON_RIGHTS
+
+    page = await client.get(
+        "/rosreestr/", params={"doc_type": DOC_TYPE_RIGHTS_AFTER_REG}
+    )
+    assert page.status_code == 200
+    filter_html = page.text.split('id="filter-doc-type"', 1)[1].split("</select>")[0]
+    assert 'value="Выписка после регистрации" selected' in filter_html
+    assert "ул. Уфимская, д. 84, кв. 40" in page.text
+    assert "ул. Хирургическая, д. 4, кв. 74" in page.text
+    assert (
+        "Справка о правах отдельного лица Иванов Иван Иванович"
+        not in page.text
+    )
+
+    # Старая ссылка с «:» — тот же объединённый пункт фильтра
+    legacy = await client.get(
+        "/rosreestr/", params={"doc_type": DOC_TYPE_RIGHTS_AFTER_REG_NEW}
+    )
+    assert legacy.status_code == 200
+    legacy_filter = (
+        legacy.text.split('id="filter-doc-type"', 1)[1].split("</select>")[0]
+    )
+    assert 'value="Выписка после регистрации" selected' in legacy_filter
+    assert 'value="Выписка после регистрации:"' not in legacy.text
+    assert "ул. Уфимская, д. 84, кв. 40" in legacy.text
+    assert "ул. Хирургическая, д. 4, кв. 74" in legacy.text
+    assert (
+        "Справка о правах отдельного лица Иванов Иван Иванович"
+        not in legacy.text
+    )
+
+    # JSON-API: оба внутренних ключа дают объединённый фильтр, а в строках
+    # ответа doc_type остаётся внутренним ключом
+    for value in (DOC_TYPE_RIGHTS_AFTER_REG, DOC_TYPE_RIGHTS_AFTER_REG_NEW):
+        answer = await client.get(API, params={"doc_type": value})
+        assert answer.status_code == 200
+        body = answer.json()
+        assert body["total"] == 2
+        assert {item["doc_type"] for item in body["items"]} == {
+            DOC_TYPE_RIGHTS_AFTER_REG,
+            DOC_TYPE_RIGHTS_AFTER_REG_NEW,
+        }
+        assert all(
+            ":" not in (item["display_name"] or "") for item in body["items"]
+        )
+    # Другие типы и неизвестный ключ фильтр не подменяют
+    cadastral = await client.get(API, params={"doc_type": DOC_TYPE_CADASTRAL})
+    assert cadastral.json()["total"] == 0
 
 
 async def test_links_to_case_open_rosreestr_tab(

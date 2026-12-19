@@ -22,17 +22,23 @@ from app.models.rosreestr import (
 def _conditions(
     *,
     doc_type: str | None = None,
+    doc_types: tuple[str, ...] | None = None,
     status: str | None = None,
 ) -> list[ColumnElement[bool]]:
     """Условия фильтра и поиска — общие для выборки строк и подсчёта total.
 
-    ``status = linked`` — у ответа есть дело, ``unlinked`` — дела нет.
+    ``doc_types`` — набор внутренних ключей объединённого пункта фильтра
+    (оба формата «Выписки после регистрации»): когда он задан, он важнее
+    ``doc_type`` и даёт ``doc_type IN (...)``. ``status = linked`` — у ответа
+    есть дело, ``unlinked`` — дела нет.
     Поиска по тексту здесь нет: регистр кириллицы в PostgreSQL с локалью C
     не сворачивается, поэтому совпадения по полям ищет сервис
     (rosreestr_response_service.list_responses).
     """
     conditions: list[ColumnElement[bool]] = []
-    if doc_type:
+    if doc_types:
+        conditions.append(RosreestrResponse.doc_type.in_(doc_types))
+    elif doc_type:
         conditions.append(RosreestrResponse.doc_type == doc_type)
     if status == "linked":
         conditions.append(RosreestrResponse.case_id.is_not(None))

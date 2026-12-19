@@ -9,7 +9,11 @@
    подключения к PostgreSQL берёт из ``PORTAL_DATABASE_URL``) и заводит
    учётную запись нотариуса «Админ» с паролем «111111» (только в пустую базу,
    чтобы не затронуть уже работающий портал);
-3. поднимает uvicorn с ``app.main:app`` в фоновом потоке;
+3. проверяет связь с PostgreSQL: если строка подключения ведёт на этот
+   компьютер, а сервер базы не запущен (например, после перезагрузки
+   Windows), поднимает кластер из профиля пользователя командой ``pg_ctl`` —
+   той же, что у ``scripts\\start_pg.bat``; затем поднимает uvicorn
+   с ``app.main:app`` в фоновом потоке;
 4. открывает страницу входа в браузере (кроме автозапуска и запуска
    установщиком);
 5. остаётся в трее: меню из четырёх пунктов — «Открыть в браузере», адрес
@@ -46,6 +50,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Имя программы в системе: ярлыки, правило брандмауэра, ключ автозапуска
 APP_TITLE = "Портал нотариальной конторы"
@@ -66,6 +71,12 @@ DEFAULT_ADMIN_PASSWORD = "111111"
 # задаётся при установке базы; переменная окружения PORTAL_DATABASE_URL
 # подменяет значение (база на другом компьютере, другой порт или роль).
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://portal:CHANGE-ME@127.0.0.1:5432/portal"
+# Локальный сервер PostgreSQL: переносная сборка EDB в профиле пользователя
+# (порт 5432) или установленный PostgreSQL 17 (порт 5433). Данные кластера в
+# обоих случаях лежат в профиле — так их ищет и scripts\start_pg.bat.
+POSTGRES_ROOT_NAME = "PortalPostgreSQL"
+INSTALLED_PG_CTL = Path(r"C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe")
+POSTGRES_START_TIMEOUT = 30.0
 
 logger = logging.getLogger("portal.desktop")
 
@@ -369,11 +380,105 @@ def read_state_port() -> int | None:
     return port if isinstance(port, int) else None
 
 
+def _tcp_is_open(host: str, port: int, timeout: float = 0.5) -> bool:
+    """Проверяет, что на ``host:port`` кто-то принимает подключения."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def port_is_open(port: int) -> bool:
     """Проверяет, что на порту этого компьютера кто-то принимает подключения."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.5)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
+    return _tcp_is_open("127.0.0.1", port)
+
+
+def database_endpoint() -> tuple[str, int] | None:
+    """Хост и порт сервера PostgreSQL из ``DATABASE_URL`` (``None`` — не разобрана)."""
+    try:
+        parts = urlsplit(_env_value("DATABASE_URL") or "")
+        return parts.hostname or "127.0.0.1", parts.port or 5432
+    except ValueError:
+        return None
+
+
+def _pg_ctl_and_data() -> tuple[Path, Path] | None:
+    """Программа ``pg_ctl`` и папка кластера локального PostgreSQL.
+
+    ``None`` — ни переносной сборки, ни установленного PostgreSQL 17 с
+    кластером в профиле пользователя нет.
+    """
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / POSTGRES_ROOT_NAME
+    data = root / "data"
+    if not (data / "PG_VERSION").exists():
+        return None
+    for pg_ctl in (root / "pgsql" / "bin" / "pg_ctl.exe", INSTALLED_PG_CTL):
+        if pg_ctl.exists():
+            return pg_ctl, data
+    return None
+
+
+def ensure_local_postgres(host: str, port: int) -> bool:
+    """Проверяет связь с PostgreSQL и поднимает локальный кластер, если он не запущен.
+
+    Строка подключения ведёт на этот компьютер, а порт закрыт — значит, сервер
+    базы не запущен (обычно после перезагрузки Windows). Кластер из профиля
+    пользователя поднимается командой ``pg_ctl start`` — той же, что у
+    ``scripts\\start_pg.bat``; сервер остаётся работать отдельным процессом и
+    после закрытия значка в трее, без консольного окна, которое можно случайно
+    закрыть. ``False`` — база недоступна.
+    """
+    if host not in ("127.0.0.1", "localhost"):
+        return _tcp_is_open(host, port, timeout=2.0)
+    if port_is_open(port):
+        return True
+    found = _pg_ctl_and_data()
+    if found is None:
+        logger.warning(
+            "Сервер PostgreSQL на %s:%s не отвечает, кластер %s\\%s не найден",
+            host,
+            port,
+            os.environ.get("LOCALAPPDATA", ""),
+            POSTGRES_ROOT_NAME,
+        )
+        return False
+    pg_ctl, data = found
+    root = data.parent
+    logger.info("Сервер PostgreSQL на %s:%s не отвечает — запускаю кластер %s", host, port, data)
+    # Вывод pg_ctl пишем в файл, а не в канал: запущенный им сервер наследует
+    # дескрипторы и держит канал открытым — capture_output=True повесил бы
+    # запуск портала навсегда. Ждём только завершения самого pg_ctl.
+    output = root / "pg_ctl.out"
+    try:
+        with open(output, "wb") as stream:
+            result = subprocess.run(
+                [str(pg_ctl), "-D", str(data), "-l", str(root / "pg.log"), "-w", "-t", "30", "start"],
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                timeout=60,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Не удалось запустить PostgreSQL: %s", exc)
+        return False
+    if result.returncode != 0:
+        detail = output.read_bytes().decode("cp866", errors="replace").strip() if output.exists() else ""
+        logger.warning("pg_ctl start завершился с кодом %s: %s", result.returncode, detail)
+    deadline = time.monotonic() + POSTGRES_START_TIMEOUT
+    while time.monotonic() < deadline:
+        if port_is_open(port):
+            logger.info("PostgreSQL запущен, порт %s слушает", port)
+            return True
+        time.sleep(0.3)
+    logger.warning(
+        "PostgreSQL не открыл порт %s за %s с — подробности в %s",
+        port,
+        POSTGRES_START_TIMEOUT,
+        root / "pg.log",
+    )
+    return False
 
 
 def open_portal(port: int) -> None:
@@ -615,6 +720,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         ensure_env_file()
+        if "CHANGE-ME" in (_env_value("DATABASE_URL") or ""):
+            raise RuntimeError(
+                "Не указан пароль PostgreSQL: замените CHANGE-ME в DATABASE_URL "
+                f"на пароль роли portal\nФайл настроек: {env_path()}"
+            )
+        endpoint = database_endpoint()
+        if endpoint is not None and not ensure_local_postgres(*endpoint):
+            raise RuntimeError(
+                f"Нет связи с сервером PostgreSQL на {endpoint[0]}:{endpoint[1]}.\n"
+                "Проверьте, что сервер базы запущен, и пароль в DATABASE_URL:\n"
+                f"{env_path()}"
+            )
         seed_default_admin()
         port = resolve_port(args.port)
         server = PortalServer(port)

@@ -61,11 +61,23 @@ start.bat admin      :: создать администратора портал
 может запросить для Python доступ в брандмауэре — без него портал не откроется
 с других компьютеров конторы.
 
-## Установщик для Windows (`Portal-Setup-1.2.0.exe`)
+## Установщик для Windows (`Portal-Setup-1.4.0.exe`)
 
 Готовая сборка не требует Python и VS Code на компьютере конторы: приложение
 упаковано вместе с интерпретатором и библиотеками, а установщик ставит его
 в профиль пользователя — права администратора не нужны.
+
+Установщик сам ставит и настраивает базу данных: в архив входит портативный
+PostgreSQL 17 (`bin`, `lib`, `share`), при установке он кладёт программу
+сервера в `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`, создаёт кластер
+`%LOCALAPPDATA%\PortalPostgreSQL\data` (`initdb`, UTF-8, локаль C, пароль
+суперпользователя `postgres` случайный), заводит роль `portal` и базу
+`portal` и записывает `.env` со строкой подключения и случайным `SECRET_KEY`.
+Руками базу заводить не нужно; пароли ролей лежат в
+`%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt`. Если кластер уже есть
+(`data\PG_VERSION`), установщик его не трогает — данные сохраняются при
+обновлении версии и переустановке; недостающий `.env` (или файл с заглушкой
+`CHANGE-ME`) он создаёт по паролю роли `portal` из `credentials.txt`.
 
 **Как это работает после установки.** Установщик кладёт программу в
 `%LOCALAPPDATA%\Programs\NotaryPortal`, создаёт ярлыки в меню «Пуск» (и по
@@ -82,7 +94,7 @@ start.bat admin      :: создать администратора портал
 | --- | --- |
 | База портала | PostgreSQL, кластер `%LOCALAPPDATA%\PortalPostgreSQL` (строка подключения — в `.env`) |
 | Резервные копии | `backups\` |
-| Настройки и `SECRET_KEY` | `.env` (создаётся при первом запуске со случайным ключом) |
+| Настройки и `SECRET_KEY` | `.env` (создаётся установщиком: строка подключения, случайный `SECRET_KEY`; при ручном запуске без него — при первом запуске со случайным ключом) |
 | Журнал запуска | `portal-desktop.log` |
 | Ключ и токен Google Календаря | `config\google_calendar\` |
 
@@ -106,6 +118,12 @@ start.bat admin      :: создать администратора портал
   работающий портал и просто открывает страницу входа.
 - Если порт 8000 занят, портал берёт следующий свободный (8001, 8002, …);
   основной порт задаётся строкой `PORTAL_PORT` в `.env`.
+- Сервер базы данных PostgreSQL портал поднимает сам, если тот не запущен
+  (например, после перезагрузки Windows): локальный кластер
+  `%LOCALAPPDATA%\PortalPostgreSQL` запускается командой `pg_ctl start` — той же,
+  что у `scripts\start_pg.bat`, — и работает отдельным процессом, без консольного
+  окна. Если база не отвечает или в `.env` остался пароль-заглушка `CHANGE-ME`,
+  при запуске появляется окно с причиной и путём к файлу настроек.
 - Учётная запись нотариуса «Админ» с паролем `111111` создаётся при первом
   запуске установленного портала (только в пустую базу: данные работающего
   портала не затрагиваются). Пароль лучше сразу сменить в профиле.
@@ -113,15 +131,19 @@ start.bat admin      :: создать администратора портал
   администратора» в меню «Пуск»: откроется консоль, где скрипт спросит имя и
   пароль (в меню трея этого пункта нет — там ровно четыре пункта).
 - Остановка портала — пункт «Выход» в меню значка.
-- При удалении программы настройки, журнал и резервные копии по умолчанию
-  остаются на месте; удалить их можно, отметив соответствующий пункт
-  в установщике.
+- При удалении программы программа сервера PostgreSQL
+  (`%LOCALAPPDATA%\PortalPostgreSQL\pgsql`) удаляется всегда — при следующей
+  установке её кладёт установщик заново; кластер данных, пароли и настройки,
+  журнал и резервные копии по умолчанию остаются на месте. Удалить и их
+  можно, отметив в установщике пункт «При удалении программы удалить базу
+  данных PostgreSQL, настройки, журнал и резервные копии».
 
 ### Сборка установщика
 
 ```powershell
-venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.2.0.exe
-venv\Scripts\python.exe desktop\build.py --version 1.3.0 # другая версия
+venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.0.exe
+venv\Scripts\python.exe desktop\build.py --version 1.5.0 # другая версия
+venv\Scripts\python.exe desktop\build.py --pg-dir D:\pg\pgsql # свой PostgreSQL 17
 venv\Scripts\python.exe desktop\build.py --install-inno   # доставить Inno Setup
 venv\Scripts\python.exe desktop\build.py --skip-installer # только папка dist\Portal
 ```
@@ -129,8 +151,19 @@ venv\Scripts\python.exe desktop\build.py --skip-installer # только пап�
 Скрипт ставит пакеты из `desktop\requirements-desktop.txt` (PyInstaller,
 pystray, Pillow), собирает `desktop\portal.ico` из `logo.jpg`, упаковывает
 `desktop\launcher.py` в `desktop\dist\Portal\Portal.exe`, кладёт рядом шаблоны,
-статику, `alembic.ini` с папкой миграций `alembic\` и `scripts\create_admin.py`
-и собирает установщик Inno Setup в `desktop\output\Portal-Setup-<версия>.exe`.
+статику, `alembic.ini` с папкой миграций `alembic\` и `scripts\create_admin.py`,
+находит PostgreSQL 17 для упаковки и собирает установщик Inno Setup в
+`desktop\output\Portal-Setup-<версия>.exe`.
+
+PostgreSQL для установщика берётся из первой подходящей папки: `--pg-dir`,
+`desktop\pgsql`, `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`,
+`C:\Program Files\PostgreSQL\17`. В каталоге проверяется наличие
+`bin\initdb.exe`, `bin\pg_ctl.exe`, `bin\postgres.exe`, `bin\psql.exe`,
+`bin\libpq.dll`, `lib\plpgsql.dll`, `share\postgres.bki`; в установщик из
+дистрибутива попадают только `bin`, `lib` и `share` (без `doc`, `include`,
+pgAdmin 4 и StackBuilder — около 131 МБ). Перед сборкой скрипт проверяет, что
+в `dist\Portal\_internal\asyncpg` есть скомпилированные модули `protocol` и
+`pgproto`.
 
 Файлы настольной сборки:
 
@@ -139,13 +172,13 @@ desktop/
   launcher.py               значок в трее, запуск uvicorn, браузер, меню
   make_icon.py              logo.jpg -> portal.ico
   portal.spec               конфигурация PyInstaller
-  portal.iss                сценарий установщика Inno Setup
+  portal.iss                сценарий установщика Inno Setup (+ initdb, роль и база)
   build.py                  сборка одной командой
   requirements-desktop.txt  пакеты настольной сборки
 ```
 
-Для сборки нужен интерпретатор из `venv`, Inno Setup 6 (ключ `--install-inno`
-скачивает его сам) и доступ в интернет.
+Для сборки нужен интерпретатор из `venv`, PostgreSQL 17 (см. выше) и Inno
+Setup 6 (ключ `--install-inno` скачивает его сам).
 
 ## Вход и роли
 
@@ -519,6 +552,10 @@ postgresql+asyncpg://portal:пароль@127.0.0.1:5432/portal
 
 ### PostgreSQL: переносная сборка без прав администратора
 
+Установщик `Portal-Setup-*.exe` ставит такую сборку и создаёт кластер сам
+(см. «Установщик для Windows»); раздел ниже — для ручной установки из
+исходников, без установщика.
+
 Если сервер базы на компьютере не установлен, годится переносная сборка EDB
 (архив «binaries»): она живёт вне проекта, в `%LOCALAPPDATA%\PortalPostgreSQL`,
 и запускается обычным процессом пользователя. Права администратора не нужны,
@@ -550,6 +587,8 @@ Remove-Item "$root\superuser.pw"
 $env:PGPASSWORD = 'пароль-роли-postgres'
 & "$root\pgsql\bin\psql.exe" -h 127.0.0.1 -U postgres -d postgres -c "CREATE ROLE portal LOGIN PASSWORD 'пароль-роли-portal' CREATEDB;"
 & "$root\pgsql\bin\psql.exe" -h 127.0.0.1 -U postgres -d postgres -c "CREATE DATABASE portal OWNER portal ENCODING 'UTF8' TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C';"
+# 5. Пароли ролей: строки KEY=VALUE, как в .env (их читает установщик)
+Set-Content "$root\credentials.txt" @('portal=пароль-роли-portal', 'postgres=пароль-роли-postgres') -Encoding ascii
 ```
 
 Затем в `.env` строка подключения:

@@ -10,7 +10,7 @@
 """
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 DESKTOP_DIR = Path(SPECPATH).resolve()  # noqa: F821 — путь к этому файлу даёт PyInstaller
 ROOT = DESKTOP_DIR.parent
@@ -65,12 +65,24 @@ hiddenimports += collect_submodules("googleapiclient.http")
 # Alembic поднимается из кода (app.core.database.upgrade_postgres_schema) и
 # загружает окружение по имени модуля — статический анализ его не находит
 hiddenimports += collect_submodules("alembic")
+# APScheduler (автопроверка почты Росреестра) находит триггер «interval» и
+# исполнитель по точкам входа пакета: нужны и сами модули, и метаданные пакета
+hiddenimports += [
+    "apscheduler.schedulers.asyncio",
+    "apscheduler.triggers.interval",
+    "apscheduler.executors.asyncio",
+    "apscheduler.jobstores.memory",
+]
+try:
+    apscheduler_metadata = copy_metadata("APScheduler")
+except Exception:  # noqa: BLE001 — без пакета портал работает, автопроверка выключена
+    apscheduler_metadata = []
 
 a = Analysis(
     [str(DESKTOP_DIR / "launcher.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[],
+    datas=apscheduler_metadata,
     hiddenimports=sorted(set(hiddenimports)),
     hookspath=[],
     hooksconfig={},

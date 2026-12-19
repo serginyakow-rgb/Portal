@@ -471,8 +471,11 @@ desktop/launcher.py            сервер + трей (ключи --autostart, 
 desktop/make_icon.py           logo.jpg -> portal.ico (16…256)
 desktop/portal.spec            PyInstaller: onedir, console=False, hiddenimports
 desktop/portal.iss             Inno Setup: %LOCALAPPDATA%\Programs\NotaryPortal,
-                               автозапуск HKCU\...\Run, удаление данных по задаче
-desktop/build.py               сборка одной командой (pip -> icon -> exe -> setup)
+                               автозапуск HKCU\...\Run, портативный PostgreSQL 17
+                               (bin, lib, share) в %LOCALAPPDATA%\PortalPostgreSQL,
+                               initdb/pg_ctl/psql в [Code], удаление по задаче
+desktop/build.py               сборка одной командой (pip -> icon -> exe -> setup),
+                               поиск PostgreSQL 17 (--pg-dir) и проверка asyncpg
 ```
 
 Порядок сборки: `desktop/build.py` → `dist/Portal/Portal.exe` (+ рядом копии
@@ -481,9 +484,33 @@ desktop/build.py               сборка одной командой (pip -> 
 `output/Portal-Setup-<версия>.exe`. Шаблоны и статика кладутся рядом с exe
 намеренно: `app/main.py` монтирует их относительными путями от рабочего
 каталога, а не от `_internal`. Версию задаёт `desktop/build.py` (`--version`,
-по умолчанию `1.2.0`) ключом `/DAppVersion`, запасное значение —
+по умолчанию `1.4.0`) ключом `/DAppVersion`, запасное значение —
 `#define AppVersion` в `portal.iss`; выпуск 1.2.0 (07.11.2026): 773 файла,
-`Portal.exe` 13 474 999 байт, установщик 34 933 640 байт.
+`Portal.exe` 13 474 999 байт, установщик 34 933 640 байт; выпуск 1.4.0
+(19.12.2026): установщик с портативным PostgreSQL — 63 541 870 байт.
+
+Установщик 1.4.0 ставит базу «под ключ»: в архив входят `bin`, `lib` и
+`share` портативного PostgreSQL 17 из `{#PgDir}` (`/DPgDir`, по умолчанию
+`desktop/pgsql`, затем `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`,
+`C:\Program Files\PostgreSQL\17`; `find_pg_dir` проверяет `initdb.exe`,
+`pg_ctl.exe`, `postgres.exe`, `psql.exe`, `libpq.dll`, `lib/plpgsql.dll`,
+`share/postgres.bki`; без `doc`, `include`, pgAdmin 4 и StackBuilder).
+Секция `[Code]` в `portal.iss` при `ssPostInstall` (если нет
+`data\PG_VERSION`): `initdb -U postgres -A scram-sha-256 --pwfile -E UTF8
+--locale=C` со случайным паролем, дописывает в `postgresql.conf`
+`listen_addresses='127.0.0.1'`, `port=5432`, `max_connections=60`,
+`timezone='UTC'`, поднимает сервер `pg_ctl -w -t 60 start`, через `psql`
+создаёт роль `portal` (случайный пароль) и базу `portal`, проверяет вход
+ролью `portal`, пишет `credentials.txt` и `{app}\.env` (`DATABASE_URL`,
+`SECRET_KEY` 64 hex — только если файла нет или в нём `CHANGE-ME`). Если
+кластер уже есть, пароль роли `portal` читается из `credentials.txt`
+(`PortalPasswordFromCredentials`) и `.env` пишется по нему (`WriteEnvFile`) —
+обновление с ручной установки запускается без правки настроек руками.
+Перед копированием файлов и при удалении `[Code]` останавливает портал
+(`taskkill`) и кластер (`pg_ctl stop -m fast`). `[UninstallDelete]`:
+`PortalPostgreSQL\pgsql` удаляется всегда, кластер и `{app}` — по задаче
+`removedata`. `verify_bundle()` в `build.py` требует в
+`_internal\asyncpg` модули `protocol`/`pgproto` (libpq приложению не нужна).
 
 Особенности, которые нельзя ломать при правках:
 
@@ -492,6 +519,15 @@ desktop/build.py               сборка одной командой (pip -> 
   записи уходят в несуществующую консоль;
 - повторный запуск ловится мьютексом `Local\NotaryPortalDesktopTray`, порт
   берётся первый свободный (по умолчанию `PORTAL_PORT` из `.env`);
+- перед стартом uvicorn launcher проверяет PostgreSQL (`database_endpoint`,
+  `ensure_local_postgres`): если строка подключения ведёт на этот компьютер,
+  а порт закрыт, поднимает кластер `%LOCALAPPDATA%\PortalPostgreSQL` командой
+  `pg_ctl start` (как `scripts\start_pg.bat`; сначала переносная сборка
+  `pgsql\bin\pg_ctl.exe`, затем установленный PostgreSQL 17). Пароль-заглушка
+  `CHANGE-ME` в `.env` и недоступная база дают окно с причиной и путём к `.env`
+  до запуска сервера — вместо общего «сервер не поднялся на порту 8000»;
+  `alembic/env.py` зовёт `fileConfig` только при запуске из командной строки,
+  чтобы миграции при старте не гасили файловый журнал `portal-desktop.log`;
 - `--create-admin` вызывает `scripts/create_admin.py` через `importlib` и сам
   создаёт консоль (`AllocConsole`), потому что у оконной сборки её нет;
 - меню трея — ровно четыре пункта: «Открыть в браузере» (он же пункт по

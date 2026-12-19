@@ -23,6 +23,128 @@
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 19.12.2026 — установщик 1.4.0: портативный PostgreSQL «под ключ», настройка без прав администратора
+
+Установщик `Portal-Setup-1.4.0.exe` ставит программу в профиль пользователя
+(`{localappdata}\Programs\NotaryPortal`) и сам настраивает базу: права
+администратора и служба Windows не нужны, кластер заводить руками по README
+больше не требуется.
+
+- `desktop/build.py`: находит PostgreSQL 17 (`--pg-dir`, `desktop\pgsql`,
+  `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`, `C:\Program Files\PostgreSQL\17`),
+  проверяет обязательные файлы (`bin\initdb.exe`, `pg_ctl.exe`, `postgres.exe`,
+  `psql.exe`, `libpq.dll`, `lib\plpgsql.dll`, `share\postgres.bki`), передаёт
+  Inno Setup ключи `/DPgDir=…` и `/DAppVersion=…`, ключ `--install-inno`
+  ставит Inno Setup, если его нет; версия по умолчанию — 1.4.0.
+- `desktop/portal.iss`: в установщик входят `bin`, `lib`, `share` портативного
+  PostgreSQL (без `doc`, `include`, pgAdmin 4 и StackBuilder); программа
+  сервера кладётся в `{localappdata}\PortalPostgreSQL\pgsql` — туда же, откуда
+  её берут `launcher.py` (`ensure_local_postgres`) и `scripts\start_pg.bat`.
+  Секция `[Code]` (`InitDatabase`): `initdb -E UTF8 --locale=C -A scram-sha-256`
+  со случайным паролем `postgres` (24 симв., временный `--pwfile`),
+  `postgresql.conf` (127.0.0.1, порт 5432, `max_connections = 60`, UTC),
+  `pg_ctl -w -t 60 start` (журнал `pg.log`), `psql` — роль `portal`
+  (LOGIN CREATEDB) и база `portal` (UTF-8, локаль C), проверка входа ролью
+  `portal`, `credentials.txt` (`portal=…` / `postgres=…`, KEY=VALUE — тот же
+  формат, что при ручной настройке по README) и `.env` рядом с `Portal.exe`
+  (`SECRET_KEY` 64 hex, `DATABASE_URL` с паролем роли `portal`,
+  `PORTAL_PORT=8000`). Каждый шаг — через `RunLogged`
+  (`cmd /C … > файл 2>&1`); при ошибке — `MsgBox` с путём к журналу
+  (`initdb.log`, `pg_ctl.out`, `psql.out`).
+- Существующий кластер (`data\PG_VERSION`) не трогается: `InitDatabase`
+  пишет только недостающий `.env` (или файл с заглушкой `CHANGE-ME`) — пароль
+  роли `portal` берётся из `credentials.txt` (`PortalPasswordFromCredentials`:
+  строки `portal=…` и `portal: …`), файл создаёт `WriteEnvFile`; рабочий
+  `.env` без заглушки не меняется («Файл настроек уже есть … не меняю»).
+- До копирования файлов и при удалении (`CurStepChanged` → `ssInstall`,
+  `CurUninstallStepChanged` → `usUninstall`) останавливаются портал
+  (`taskkill /F /IM Portal.exe`) и PostgreSQL этого кластера
+  (`pg_ctl stop -m fast`). `[UninstallDelete]`: `pgsql` удаляется всегда;
+  кластер, `credentials.txt`, `.env`, `backups\` и журнал — только при
+  отмеченной задаче `removedata`.
+- Документация: `README.md` (раздел установщика), `PROJECT_MAP.md`
+  (`desktop/portal.iss`, `desktop/build.py`), `memory-bank/activeContext.md`.
+
+**Проверки:** пересборка после правок — `EXIT=0`, `Successful compile
+(87,797 sec)`, `desktop/output/Portal-Setup-1.4.0.exe` — 63 541 870 Б
+(19.12.2026 18:16:56). Прогоны на этой машине (тихо: `/VERYSILENT
+/SUPPRESSMSGBOXES /NORESTART`, журнал установщика — `%TEMP%\setup_*.log`):
+- установка `/TASKS=autostart,desktopicon` — `exit=0` за 47 с; `{app}` и
+  `_internal` (59 элементов), `pgsql\bin\initdb.exe` на месте; существующий
+  кластер не изменён (`PG_VERSION` и `credentials.txt` — те же mtime/SHA);
+  `.env` создан (заглушки нет, `SECRET_KEY` 64 hex, пароль в `DATABASE_URL`
+  совпадает с `portal=` из `credentials.txt`); 4 ярлыка в меню «Пуск»,
+  ярлык на рабочем столе, `HKCU\…\Run\NotaryPortal` = `…NotaryPortal\Portal.exe
+  --autostart`, запись «Удаление программ» 1.4.0; в журнале «Кластер
+  PostgreSQL уже есть … не трогаю» → «Записан файл настроек»;
+- запуск `Portal.exe --no-browser` из `{app}` — `launcher` поднял кластер
+  (`postgres.exe` из `%LOCALAPPDATA%\PortalPostgreSQL\pgsql\bin`, 6
+  процессов), порты 5432 и 8000 открыты, `GET /auth/login` → 200 (5375 Б),
+  `portal-desktop.json` = `{"port": 8000}`, в `portal-desktop.log` —
+  «PostgreSQL запущен…», «Application startup complete», «Портал слушает …»,
+  `Traceback` — 0;
+- повторная установка поверх работающего портала — `exit=0`: `.env` тот же
+  SHA и mtime, `PG_VERSION` не тронут, файл-маркер в `backups\` выжил, в
+  журнале «Кластер PostgreSQL уже есть …» и «Файл настроек уже есть … не меняю»;
+- удаление без `removedata` — `exit=0`: удалены `Portal.exe`, `_internal`,
+  `unins000.exe`, `pgsql`, ключ `Run` и запись в «Удалении программ»;
+  остались `.env` (тот же SHA), `backups\`, `portal-desktop.json/log`,
+  кластер (`data\PG_VERSION`), `credentials.txt`; ярлыков, указывающих на
+  `NotaryPortal`, в меню «Пуск» и на рабочем столе не осталось;
+- финальная переустановка «как для пользователя» (`/TASKS=autostart,desktopicon`)
+  — `exit=0` за 48 с (18:23:06 → 18:23:54), `.env` тот же SHA, ярлыки (4 + 1)
+  и `Run` восстановлены, `Portal.exe` сам поднял кластер, `/auth/login` → 200
+  через 1 с, `portal-desktop.json` = `{"port": 8000}`. Удаление с
+  `removedata` на этой машине не запускалось (стёрло бы рабочий кластер).
+
+## 19.12.2026 — настольная сборка: авто-подъём PostgreSQL и понятная причина вместо «Сервер не поднялся»
+
+Жалоба: после запуска `Portal.exe` — окно «Портал не запустился. Сервер не
+поднялся на порту 8000», а в `portal-desktop.log` только «Waiting for
+application startup.».
+
+- Причина на компьютере: переносной кластер PostgreSQL
+  (`%LOCALAPPDATA%\PortalPostgreSQL`) был остановлен (закрыто консольное окно
+  с `pg_ctl` — в `pg.log` остановка 11:10 UTC), а в `desktop\dist\Portal\.env`
+  стоял пароль-заглушка `CHANGE-ME`: `lifespan` не успевал подключиться к
+  базе за 40 с (asyncpg ждёт 60 с), и в журнал ничего не попадало.
+- `desktop/launcher.py`: новые `_tcp_is_open()`, `database_endpoint()`
+  (хост и порт из `DATABASE_URL`), `_pg_ctl_and_data()` и
+  `ensure_local_postgres()`: если строка подключения ведёт на этот компьютер
+  (`127.0.0.1`/`localhost`), а порт закрыт, поднимает кластер
+  `%LOCALAPPDATA%\PortalPostgreSQL` командой `pg_ctl -w -t 30 start -l pg.log`
+  с `CREATE_NO_WINDOW` (как `scripts\start_pg.bat`; сначала переносная сборка
+  `pgsql\bin\pg_ctl.exe`, затем установленный PostgreSQL 17 на порту 5433) и
+  ждёт открытия порта до 30 с; внешние адреса только проверяются TCP-пробой.
+  Вывод `pg_ctl` пишется в файл `pg_ctl.out` (не в канал: запущенный сервер
+  наследует дескрипторы и держал бы канал открытым — с `capture_output=True`
+  запуск портала зависал навсегда).
+  `port_is_open()` теперь делегирует `_tcp_is_open("127.0.0.1", port)`.
+  В `main()` до `seed_default_admin()`: отказ с понятным текстом при
+  `CHANGE-ME` в `DATABASE_URL` (подсказка про пароль роли portal и путь
+  к `.env`) и при недоступной базе («Нет связи с сервером PostgreSQL на
+  host:port»); проверка выполняется до поднятия uvicorn.
+- `alembic/env.py`: `fileConfig(config.config_file_name)` вызывается только
+  при запуске Alembic из командной строки (у корневого логгера ещё нет
+  обработчиков) — раньше миграции при старте портала заменяли обработчики
+  логов и в `portal-desktop.log` пропадали «Портал слушает …» и текст ошибки.
+- Документация: `README.md` (раздел установщика), `PROJECT_MAP.md`,
+  `memory-bank/activeContext.md`.
+
+**Проверки:** `py_compile` `desktop/launcher.py` и `alembic/env.py` — OK;
+`database_endpoint()` → `('127.0.0.1', 5432)`, внешний адрес не трогает
+локальный кластер; после `pg_ctl stop -m fast` `ensure_local_postgres()`
+поднял кластер за 4 с (порт 5432 слушает, 6 процессов postgres), повторный
+вызов — 0,00 с. Установщик 1.3.0 пересобран (Portal-Setup-1.3.0.exe,
+37 238 167 Б) и проверен этим `Portal.exe` при остановленной базе: журнал
+пишет «… не отвечает — запускаю кластер», «PostgreSQL запущен, порт 5432
+слушает» (через 1,2 с), «Портал слушает http://127.0.0.1:8000»,
+`GET /auth/login` → 200 (5375 байт), `portal-desktop.json` = `{"port": 8000}`.
+Пути ошибок (`main()` в отдельном процессе): `CHANGE-ME` в `DATABASE_URL` →
+«Не указан пароль PostgreSQL: замените CHANGE-ME в DATABASE_URL на пароль
+роли portal» и путь к `.env`, `rc=1`; адрес `10.0.0.5:5999` → «Нет связи
+с сервером PostgreSQL на 10.0.0.5:5999» и путь к `.env`, `rc=1`.
+
 ## 19.12.2026 — «Ответы из Росреестра»: один тип «Выписка после регистрации» для двух форматов
 
 Требование: в фильтре и на экране показывать один тип «Выписка после

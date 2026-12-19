@@ -4,6 +4,7 @@ DSN берётся из ``DATABASE_URL`` (.env, app/core/config.py), поэто�
 её не хранит: одна точка переключения БД на всё приложение.
 """
 import asyncio
+import logging
 from logging.config import fileConfig
 
 from alembic import context
@@ -26,7 +27,12 @@ from app.models import case as case_models  # noqa: F401
 
 config = context.config
 
-if config.config_file_name is not None:
+# Настройки журналирования из alembic.ini применяются только при запуске
+# Alembic из командной строки (обработчиков ещё нет). Портал зовёт миграции
+# при старте (lifespan, desktop/launcher.py) со своим файловым журналом, а
+# fileConfig() заменил бы корневой обработчик и отключил уже созданные логгеры —
+# сообщения портала и uvicorn пропали бы из portal-desktop.log.
+if config.config_file_name is not None and not logging.getLogger().handlers:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata

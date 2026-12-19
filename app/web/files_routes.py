@@ -20,15 +20,21 @@ router = APIRouter(tags=["files-web"])
 async def archive_pdf(user: CurrentUser, token: str = Query("")) -> Response:
     """PDF из сохранённого файла по подписанной ссылке.
 
-    404 — ссылка подделана или истекла, файл удалён или в архиве нет PDF:
-    вкладка показывает короткое сообщение вместо пустой страницы.
+    Ссылка указывает файл и, у архива из нескольких PDF, запись архива
+    (``member`` в подписанных данных) — отдаётся именно выбранный документ.
+    404 — ссылка подделана или истекла, файл удалён, в архиве нет PDF или
+    нужной записи: вкладка показывает короткое сообщение вместо пустой
+    страницы.
     """
-    path = file_preview.verify_token(token)
-    if path is None:
+    target = file_preview.verify_target(token)
+    if target is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, "Ссылка устарела или файл не найден"
         )
-    found = await asyncio.to_thread(file_preview.pdf_from_file, path)
+    path, member = target
+    found = await asyncio.to_thread(
+        file_preview.pdf_from_file, path, member or None
+    )
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "В файле нет PDF-документа")
     name, data = found

@@ -95,16 +95,15 @@ class CardTemplateInput(BaseModel):
 
 
 class MailAccountInput(BaseModel):
-    """Данные формы ящика Росреестра: сервер, вход, папка и обработка ответов.
+    """Данные формы ящика Росреестра: сервер, вход, папка и фильтр отправителя.
 
     ``sender_filter`` — поле «Проверять письма от адресата»: заполненное поле
     ограничивает чтение почты письмами этого адреса, пустое — читаются все
     письма в папке. Новый ящик открывается со значением по умолчанию
     (``noreply-site@rosreestr.ru``).
 
-    Вторая настройка обработки (копия архива в папку дела) действует только
-    вместе с первой (автоматическая привязка к делу): без привязки архиву
-    некуда попасть. Поэтому отметка второй галки без первой не сохраняется.
+    Настройки обработки ответов (автопривязка, копия в папку дела и др.)
+    общие для раздела — их проверяет ``MailProcessingInput``.
     """
 
     host: str = ""
@@ -114,8 +113,6 @@ class MailAccountInput(BaseModel):
     folder_kind: str = mail_settings.FOLDER_INBOX
     folder: str = ""
     sender_filter: str = mail_settings.DEFAULT_SENDER_FILTER
-    auto_link: bool = False
-    auto_copy_to_case: bool = False
 
     @field_validator("host")
     @classmethod
@@ -229,20 +226,60 @@ class MailAccountInput(BaseModel):
         return cleaned
 
     @model_validator(mode="after")
-    def normalize_flags(self) -> "MailAccountInput":
-        """Согласует папку и настройки обработки ответов.
-
-        Для «входящих» имя папки не нужно; для своей папки оно обязательно.
-        Отметка «скачивать в папку дела» без автоматической привязки
-        снимается: без привязки архиву некуда попасть.
-        """
+    def normalize_folder(self) -> "MailAccountInput":
+        """Согласует папку: для «входящих» имя не нужно, для своей — обязательно."""
         if self.folder_kind == mail_settings.FOLDER_CUSTOM:
             if not self.folder:
                 raise ValueError("Укажите папку с письмами Росреестра")
         else:
             self.folder = ""
+        return self
+
+
+class MailProcessingInput(BaseModel):
+    """Данные формы «Обработка ответов»: общие настройки раздела.
+
+    Чек-боксы приходят строкой «1» или не приходят вовсе (снятая галка).
+    «Скачивать файл ответа в папку дела» действует только вместе с
+    автопривязкой: без привязки архиву некуда попасть, поэтому отметка второй
+    галки без первой снимается.
+
+    ``auto_check_minutes`` — поле «минут»: пустая строка (галка автопроверки
+    снята, поле заблокировано и не отправляется) означает «не менять» —
+    маршрут подставит сохранённый интервал. Нецифровые символы отклоняются:
+    в поле принимается только целое число минут.
+    """
+
+    auto_link: bool = False
+    auto_copy_to_case: bool = False
+    rename_archive_members: bool = False
+    auto_check: bool = False
+    auto_check_minutes: str = ""
+
+    @field_validator("auto_check_minutes")
+    @classmethod
+    def validate_minutes(cls, value: str) -> str:
+        """Минуты — целое число в допустимых пределах; пустое поле разрешено."""
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        if not cleaned.isascii() or not cleaned.isdigit():
+            raise ValueError("Минуты должны быть целым числом")
+        number = int(cleaned)
+        if not (
+            mail_settings.MIN_POLL_MINUTES
+            <= number
+            <= mail_settings.MAX_POLL_MINUTES
+        ):
+            raise ValueError(
+                f"Минут должно быть от {mail_settings.MIN_POLL_MINUTES} "
+                f"до {mail_settings.MAX_POLL_MINUTES}"
+            )
+        return str(number)
+
+    @model_validator(mode="after")
+    def normalize_flags(self) -> "MailProcessingInput":
+        """Отметка «скачивать в папку дела» без автопривязки снимается."""
         if not self.auto_link:
             self.auto_copy_to_case = False
         return self
-
-        return cleaned

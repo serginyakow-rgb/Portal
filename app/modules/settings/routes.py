@@ -40,6 +40,7 @@ from app.modules.settings.schemas import (
     CardTemplateInput,
     InheritanceTariffInput,
     MailAccountInput,
+    MailProcessingInput,
 )
 from app.modules.settings.service import (
     create_card_template,
@@ -53,7 +54,7 @@ from app.modules.settings.service import (
     update_card_template,
     update_inheritance_tariff,
 )
-from app.services import mail_settings
+from app.services import mail_settings, rosreestr_scheduler
 
 router = APIRouter(tags=["settings"])
 
@@ -135,6 +136,8 @@ def _render_settings(
     mail_edit_account: mail_settings.MailAccountView | None = None,
     mail_form: dict[str, Any] | None = None,
     mail_active: mail_settings.MailAccount | None = None,
+    mail_processing: mail_settings.MailProcessingSettings | None = None,
+    mail_processing_form: dict[str, Any] | None = None,
     mail_env_available: bool = False,
     mail_url: str = ROSREESTR_MAIL_URL,
     mail_created: bool = False,
@@ -143,6 +146,7 @@ def _render_settings(
     mail_activated: bool = False,
     mail_seeded: bool = False,
     mail_checked: bool = False,
+    mail_processing_updated: bool = False,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """Рендерит страницу настроек с выбранным разделом справа от меню."""
@@ -195,6 +199,8 @@ def _render_settings(
         mail_edit_account=mail_edit_account,
         mail_form=mail_form or {},
         mail_active=mail_active,
+        mail_processing=mail_processing,
+        mail_processing_form=mail_processing_form or {},
         mail_env_available=mail_env_available,
         mail_url=mail_url,
         mail_created=mail_created,
@@ -203,6 +209,7 @@ def _render_settings(
         mail_activated=mail_activated,
         mail_seeded=mail_seeded,
         mail_checked=mail_checked,
+        mail_processing_updated=mail_processing_updated,
         status_code=status_code,
     )
 
@@ -1447,10 +1454,9 @@ def _mail_form_values(
 ) -> dict[str, Any]:
     """Значения полей формы: сохранённый ящик или значения нового ящика.
 
-    Новый ящик открывается с включёнными настройками обработки ответов: так
-    портал ведёт себя как до появления файла настроек, а выключить их можно
-    снятой галкой. Поле «Проверять письма от адресата» тоже заполнено
-    значением по умолчанию.
+    Поле «Проверять письма от адресата» нового ящика заполнено значением по
+    умолчанию (``noreply-site@rosreestr.ru``); настройки обработки ответов
+    в форме ящика не показываются — они общие для раздела.
     """
     if account is None:
         return {
@@ -1460,8 +1466,6 @@ def _mail_form_values(
             "folder_kind": mail_settings.FOLDER_INBOX,
             "folder": "",
             "sender_filter": mail_settings.DEFAULT_SENDER_FILTER,
-            "auto_link": True,
-            "auto_copy_to_case": True,
         }
     return {
         "host": account.host,
@@ -1474,8 +1478,6 @@ def _mail_form_values(
             else ""
         ),
         "sender_filter": account.sender_filter,
-        "auto_link": account.auto_link,
-        "auto_copy_to_case": account.auto_copy_to_case,
     }
 
 
@@ -1487,8 +1489,6 @@ def _mail_form_from_post(
     folder_kind: str,
     folder: str,
     sender_filter: str,
-    auto_link: str,
-    auto_copy_to_case: str,
 ) -> dict[str, Any]:
     """Введённые значения формы — чтобы вернуть их после ошибки проверки.
 
@@ -1505,8 +1505,6 @@ def _mail_form_from_post(
         ),
         "folder": folder,
         "sender_filter": sender_filter,
-        "auto_link": bool(auto_link.strip()),
-        "auto_copy_to_case": bool(auto_copy_to_case.strip()),
     }
 
 
@@ -1519,10 +1517,8 @@ def _mail_account_input(
     folder_kind: str,
     folder: str,
     sender_filter: str,
-    auto_link: str,
-    auto_copy_to_case: str,
 ) -> MailAccountInput:
-    """Данные формы ящика: чек-боксы приходят строкой «1» или не приходят вовсе."""
+    """Данные формы ящика: поля ящика, без общих настроек обработки ответов."""
     return MailAccountInput(
         host=host,
         port=port,
@@ -1531,8 +1527,6 @@ def _mail_account_input(
         folder_kind=folder_kind,
         folder=folder,
         sender_filter=sender_filter,
-        auto_link=bool(auto_link.strip()),
-        auto_copy_to_case=bool(auto_copy_to_case.strip()),
     )
 
 
@@ -1579,6 +1573,7 @@ async def _render_rosreestr_mail_section(
     *,
     edit_id: str = "",
     form: dict[str, Any] | None = None,
+    processing_form: dict[str, Any] | None = None,
     error: str | None = None,
     created: bool = False,
     updated: bool = False,
@@ -1586,15 +1581,17 @@ async def _render_rosreestr_mail_section(
     activated: bool = False,
     seeded: bool = False,
     checked: bool = False,
+    processing_updated: bool = False,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """Рендерит раздел «Ответы из Росреестра» с текущим списком ящиков.
 
-    ``form`` — введённые значения после ошибки проверки; без него поля
-    заполняются сохранённым ящиком, открытым на правку (``edit_id``).
-    ``checked`` — сохранение прошло проверку доступа к папке. Подписи
-    checkbox читает шаблон, а действующий ящик (сохранённый или из mail.env)
-    страница показывает строкой статуса.
+    ``form`` — введённые значения формы ящика после ошибки проверки; без него
+    поля заполняются сохранённым ящиком, открытым на правку (``edit_id``).
+    ``processing_form`` — введённые значения блока «Обработка ответов» после
+    ошибки проверки минут. ``checked`` — сохранение прошло проверку доступа
+    к папке. Подписи checkbox читает шаблон, а действующий ящик (сохранённый
+    или из mail.env) страница показывает строкой статуса.
     """
     accounts = await run_in_threadpool(mail_settings.list_accounts)
     edit_account = (
@@ -1610,6 +1607,8 @@ async def _render_rosreestr_mail_section(
         mail_edit_account=edit_account,
         mail_form=form or _mail_form_values(edit_account),
         mail_active=await run_in_threadpool(mail_settings.effective_account),
+        mail_processing=await run_in_threadpool(mail_settings.processing_settings),
+        mail_processing_form=processing_form,
         mail_env_available=await run_in_threadpool(mail_settings.env_available),
         mail_url=ROSREESTR_MAIL_URL,
         mail_created=created,
@@ -1618,6 +1617,7 @@ async def _render_rosreestr_mail_section(
         mail_activated=activated,
         mail_seeded=seeded,
         mail_checked=checked,
+        mail_processing_updated=processing_updated,
         error=error,
         status_code=status_code,
     )
@@ -1633,6 +1633,7 @@ async def settings_rosreestr_mail_page(
     activated: bool = False,
     seeded: bool = False,
     checked: bool = False,
+    processing: bool = False,
     edit: str = "",
     error: str | None = None,
 ) -> HTMLResponse:
@@ -1641,6 +1642,7 @@ async def settings_rosreestr_mail_page(
     Ссылка «Изменить» несёт ``?edit=<id>``: форма заполняется сохранённым
     ящиком, пароль при этом остаётся пустым («не менять»). ``checked``
     приходит после сохранения, которое прошло проверку доступа к папке;
+    ``processing`` — после сохранения блока «Обработка ответов»;
     ``error`` — после действий с ящиком, которые завершились отказом.
     """
     return await _render_rosreestr_mail_section(
@@ -1653,6 +1655,7 @@ async def settings_rosreestr_mail_page(
         activated=activated,
         seeded=seeded,
         checked=checked,
+        processing_updated=processing,
         error=error,
     )
 
@@ -1671,8 +1674,6 @@ async def settings_rosreestr_mail_create(
     # поэтому адрес по умолчанию задаёт сама форма (``_mail_form_values``),
     # а пустая строка здесь означает «читать все письма».
     sender_filter: Annotated[str, Form()] = "",
-    auto_link: Annotated[str, Form()] = "",
-    auto_copy_to_case: Annotated[str, Form()] = "",
     skip_check: Annotated[str, Form()] = "",
 ) -> HTMLResponse | RedirectResponse:
     """Добавляет почтовый ящик Росреестра и возвращается в раздел.
@@ -1681,7 +1682,8 @@ async def settings_rosreestr_mail_create(
     открытие папки только на чтение. Без доступа ящик не сохраняется —
     иначе ошибка в пароле или имени папки всплыла бы позже, при проверке
     почты. ``skip_check`` — кнопка «Сохранить без проверки»: ею пользуются,
-    когда почтовый сервер временно недоступен.
+    когда почтовый сервер временно недоступен. Настройки обработки ответов
+    в форме ящика не задаются: они общие и сохраняются своим блоком.
     """
     form = _mail_form_from_post(
         host=host,
@@ -1690,8 +1692,6 @@ async def settings_rosreestr_mail_create(
         folder_kind=folder_kind,
         folder=folder,
         sender_filter=sender_filter,
-        auto_link=auto_link,
-        auto_copy_to_case=auto_copy_to_case,
     )
     try:
         data = _mail_account_input(
@@ -1702,8 +1702,6 @@ async def settings_rosreestr_mail_create(
             folder_kind=folder_kind,
             folder=folder,
             sender_filter=sender_filter,
-            auto_link=auto_link,
-            auto_copy_to_case=auto_copy_to_case,
         )
     except ValidationError as exc:
         return await _render_rosreestr_mail_section(
@@ -1750,8 +1748,6 @@ async def settings_rosreestr_mail_create(
             folder_kind=data.folder_kind,
             folder=data.folder,
             sender_filter=data.sender_filter,
-            auto_link=data.auto_link,
-            auto_copy_to_case=data.auto_copy_to_case,
         )
     except OSError:
         logger.exception("Не удалось сохранить настройки почты Росреестра")
@@ -1791,8 +1787,6 @@ async def settings_rosreestr_mail_update(
     # умолчанию и для пустого поля формы, поэтому адрес по умолчанию задаёт
     # сама форма при открытии ящика на правку.
     sender_filter: Annotated[str, Form()] = "",
-    auto_link: Annotated[str, Form()] = "",
-    auto_copy_to_case: Annotated[str, Form()] = "",
     skip_check: Annotated[str, Form()] = "",
 ) -> HTMLResponse | RedirectResponse:
     """Сохраняет правку ящика; пустой пароль оставляет сохранённый.
@@ -1819,8 +1813,6 @@ async def settings_rosreestr_mail_update(
         folder_kind=folder_kind,
         folder=folder,
         sender_filter=sender_filter,
-        auto_link=auto_link,
-        auto_copy_to_case=auto_copy_to_case,
     )
     try:
         data = _mail_account_input(
@@ -1831,8 +1823,6 @@ async def settings_rosreestr_mail_update(
             folder_kind=folder_kind,
             folder=folder,
             sender_filter=sender_filter,
-            auto_link=auto_link,
-            auto_copy_to_case=auto_copy_to_case,
         )
     except ValidationError as exc:
         return await _render_rosreestr_mail_section(
@@ -1873,8 +1863,6 @@ async def settings_rosreestr_mail_update(
             folder_kind=data.folder_kind,
             folder=data.folder,
             sender_filter=data.sender_filter,
-            auto_link=data.auto_link,
-            auto_copy_to_case=data.auto_copy_to_case,
         )
     except OSError:
         logger.exception("Не удалось сохранить настройки почты Росреестра")
@@ -1899,6 +1887,89 @@ async def settings_rosreestr_mail_update(
     query = "updated=1" if skip_check.strip() else "updated=1&checked=1"
     return RedirectResponse(
         f"{ROSREESTR_MAIL_URL}?{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(
+    f"{ROSREESTR_MAIL_URL}/processing",
+    response_class=HTMLResponse,
+    response_model=None,
+)
+async def settings_rosreestr_mail_processing(
+    request: Request,
+    user: AdminUser,
+    auto_link: Annotated[str, Form()] = "",
+    auto_copy_to_case: Annotated[str, Form()] = "",
+    rename_archive_members: Annotated[str, Form()] = "",
+    auto_check: Annotated[str, Form()] = "",
+    auto_check_minutes: Annotated[str, Form()] = "",
+) -> HTMLResponse | RedirectResponse:
+    """Сохраняет блок «Обработка ответов»: общие настройки раздела.
+
+    Чек-боксы приходят строкой «1» или не приходят вовсе (снятая галка).
+    Поле «минут» при снятой галке «Проверять почту автоматически» заблокировано
+    и не отправляется — пустое значение сохраняет прежний интервал. Доступ
+    к почтовому серверу здесь не проверяется: ящик эти настройки не меняют.
+    Галка автопроверки и интервал применяются сразу после сохранения:
+    планировщик перезапускается здесь же (rosreestr_scheduler.reload_scheduler),
+    перезапускать портал не нужно.
+    """
+    current = await run_in_threadpool(mail_settings.processing_settings)
+    form = {
+        "auto_link": bool(auto_link.strip()),
+        "auto_copy_to_case": bool(auto_copy_to_case.strip()),
+        "rename_archive_members": bool(rename_archive_members.strip()),
+        "auto_check": bool(auto_check.strip()),
+        "auto_check_minutes": auto_check_minutes.strip()
+        or str(current.auto_check_minutes),
+    }
+    try:
+        data = MailProcessingInput(**form)
+    except ValidationError as exc:
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            processing_form=form,
+            error=_validation_message(exc),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        await run_in_threadpool(
+            mail_settings.save_processing_settings,
+            auto_link=data.auto_link,
+            auto_copy_to_case=data.auto_copy_to_case,
+            rename_archive_members=data.rename_archive_members,
+            auto_check=data.auto_check,
+            auto_check_minutes=data.auto_check_minutes
+            or current.auto_check_minutes,
+        )
+    except OSError:
+        logger.exception(
+            "Не удалось сохранить настройки обработки ответов Росреестра"
+        )
+        return await _render_rosreestr_mail_section(
+            request,
+            user,
+            processing_form=form,
+            error=(
+                "Не удалось сохранить настройку: проверьте права на папку "
+                "портала"
+            ),
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    # Галка автопроверки и интервал вступают в силу сразу после нажатия
+    # «Сохранить настройки обработки»: планировщик перезапускается здесь же,
+    # перезапуск портала не нужен
+    try:
+        rosreestr_scheduler.reload_scheduler()
+    except Exception:  # noqa: BLE001 — настройки уже сохранены
+        logger.exception(
+            "Не удалось перезапустить автопроверку почты Росреестра"
+        )
+    return RedirectResponse(
+        f"{ROSREESTR_MAIL_URL}?processing=1",
         status_code=status.HTTP_303_SEE_OTHER,
     )
 

@@ -7,6 +7,10 @@
 ограниченное время: путь к файлу нельзя подменить в адресе, а сам маршрут
 не знает, из какого раздела пришёл файл. Путь передаёт раздел — обычно уже
 проверенный его собственным ``resolve_path`` (файл внутри каталога хранения).
+
+Если в архиве несколько PDF, раздел берёт :func:`pdf_links` — пары
+«подпись, ссылка» на каждый файл: запись архива тоже входит в подписанные
+данные, поэтому окно выбора файла открывает именно выбранный документ.
 """
 import base64
 import hashlib
@@ -56,32 +60,54 @@ def _decode(value: str) -> str | None:
         return None
 
 
-def sign_path(path: Path, ttl_seconds: int = PREVIEW_TTL_SECONDS) -> str:
+def sign_path(
+    path: Path, ttl_seconds: int = PREVIEW_TTL_SECONDS, member: str = ""
+) -> str:
     """Подписанная ссылка-токен: срок годности и путь к файлу внутри.
 
-    ``ttl_seconds`` отрицательный — токен уже просрочен (так проверяют срок
-    в тестах, не подменяя системные часы).
+    ``member`` — запись ZIP-архива, которую нужно показать (пусто — первая
+    подходящая); она входит в подписанные данные, поэтому подменить её в
+    адресе нельзя. ``ttl_seconds`` отрицательный — токен уже просрочен (так
+    проверяют срок в тестах, не подменяя системные часы).
     """
     payload = f"{int(time.time()) + ttl_seconds}.{path}"
+    if member:
+        # Имя записи — после перевода строки: в пути его не бывает, а сам
+        # путь может содержать любые знаки, кроме разделителей payload
+        payload = f"{payload}\n{member}"
     return f"{_encode(payload)}.{_signature(payload)}"
 
 
-def verify_token(token: str) -> Path | None:
-    """Файл из токена или None: подпись не сходится, срок истёк, файла нет."""
+def verify_target(token: str) -> tuple[Path, str] | None:
+    """Файл и запись архива из токена: (path, member); member пуст — первая.
+
+    None — подпись не сходится, срок истёк или файла нет. Старая ссылка без
+    записи возвращает пустой member: показывается первый подходящий PDF.
+    """
     encoded, _, signature = (token or "").partition(".")
     payload = _decode(encoded) if signature else None
     if payload is None:
         return None
     if not hmac.compare_digest(_signature(payload), signature):
         return None
-    expires, _, text = payload.partition(".")
+    expires, _, rest = payload.partition(".")
     try:
         if int(expires) < time.time():
             return None
     except ValueError:
         return None
+    text, _, member = rest.partition("\n")
     path = Path(text)
-    return path.resolve() if path.is_file() else None
+    resolved = path.resolve() if path.is_file() else None
+    if resolved is None:
+        return None
+    return resolved, member
+
+
+def verify_token(token: str) -> Path | None:
+    """Файл из токена или None: подпись не сходится, срок истёк, файла нет."""
+    target = verify_target(token)
+    return target[0] if target is not None else None
 
 
 def _pdf_name(member: str) -> str:
@@ -126,11 +152,41 @@ def pdf_names(path: Path | None) -> list[str]:
         return []
 
 
-def pdf_from_file(path: Path | None) -> tuple[str, bytes] | None:
-    """Имя и содержимое PDF: файл целиком или первая подходящая запись ZIP.
+def pdf_entries(path: Path | None) -> list[tuple[str, str]]:
+    """PDF файла: (подпись, запись архива) — по паре на каждый документ.
 
-    None — файла нет, он не PDF/ZIP, архив битый, PDF в нём нет или он больше
-    ``MAX_PDF_BYTES``: маршрут ответит 404, а карточка просто не покажет кнопку.
+    У ZIP — записи архива в порядке ``_pdf_infos``: обычный документ раньше
+    служебного уведомления; запись — имя в архиве как есть, её подписывает
+    ссылка. У отдельного PDF — одна пара: имя без расширения и пустая запись
+    (файл отдаётся целиком). Пусто — PDF нет, архив битый или файла нет.
+    """
+    if path is None:
+        return []
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        return [(_pdf_name(path.name), "")]
+    if suffix != ".zip":
+        return []
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return [
+                (_pdf_name(info.filename), info.filename)
+                for info in _pdf_infos(archive)
+            ]
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
+        return []
+
+
+def pdf_from_file(
+    path: Path | None, member: str | None = None
+) -> tuple[str, bytes] | None:
+    """Имя и содержимое PDF: файл целиком или запись ZIP.
+
+    ``member`` — запись архива из подписанной ссылки; None — первая подходящая
+    (обычный документ раньше служебного уведомления). None в ответе — файла
+    нет, он не PDF/ZIP, архив битый, PDF в нём нет, запись не найдена или PDF
+    больше ``MAX_PDF_BYTES``: маршрут ответит 404, а карточка просто не покажет
+    кнопку.
     """
     if path is None:
         return None
@@ -144,6 +200,8 @@ def pdf_from_file(path: Path | None) -> tuple[str, bytes] | None:
             return None
         with zipfile.ZipFile(path) as archive:
             infos = _pdf_infos(archive)
+            if member:
+                infos = [info for info in infos if info.filename == member]
             if not infos:
                 return None
             info = infos[0]
@@ -154,11 +212,28 @@ def pdf_from_file(path: Path | None) -> tuple[str, bytes] | None:
         return None
 
 
-def preview_url(path: Path | None) -> str | None:
+def _url(path: Path, member: str) -> str:
+    """Адрес просмотра: общий маршрут и токен с путём и записью архива."""
+    return f"{PREVIEW_ROUTE}?token={sign_path(path, member=member)}"
+
+
+def preview_url(path: Path | None, member: str = "") -> str | None:
     """Адрес просмотра PDF в новой вкладке или None, если показывать нечего."""
-    if not pdf_names(path):
+    if path is None or not pdf_names(path):
         return None
-    return f"{PREVIEW_ROUTE}?token={sign_path(path)}"
+    return _url(path, member)
+
+
+def pdf_links(path: Path | None) -> list[tuple[str, str]]:
+    """Подпись и адрес просмотра каждого PDF — для окна выбора файла архива.
+
+    Оглавление архива читается один раз (``pdf_entries``), ссылка каждой
+    записи подписана отдельно: у ZIP — своя запись архива, у отдельного PDF —
+    файл целиком. Пустой список — показывать нечего.
+    """
+    if path is None:
+        return []
+    return [(label, _url(path, member)) for label, member in pdf_entries(path)]
 
 
 def content_disposition(name: str) -> str:

@@ -73,12 +73,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     await _prepare_backup_dir()
     await run_in_threadpool(upgrade_postgres_schema)
-    # Автопроверка почты Росреестра: интервал из mail.env; без настроек — None
-    scheduler = start_scheduler()
+    # Автопроверка почты Росреестра: галка и интервал блока «Обработка
+    # ответов» раздела настроек; выключена — None. После сохранения блока
+    # планировщик перезапускает сам маршрут настроек (reload_scheduler).
+    start_scheduler()
     try:
         yield
     finally:
-        stop_scheduler(scheduler)
+        stop_scheduler()
         await engine.dispose()
 
 

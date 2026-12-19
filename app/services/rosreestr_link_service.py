@@ -318,7 +318,8 @@ async def autolink_response(
     Настройка «Привязывать ответ к наследственному делу автоматически»
     проверяется здесь: если она выключена, ответ остаётся несвязанным до
     ручной привязки сотрудником. Вторая настройка («Скачивать файл ответа
-    в папку дела») решает, копировать ли архив.
+    в папку дела») решает, копировать ли архив. Обе — общие для раздела
+    «Ответы из Росреестра» (mail_settings.processing_settings).
 
     Если разобранные объекты не переданы, они берутся из уже созданных строк,
     а после отвязки — из сохранённого архива. Так повторная автопривязка
@@ -326,8 +327,8 @@ async def autolink_response(
     """
     if response.case_id is not None:
         return False
-    account = await asyncio.to_thread(mail_settings.effective_account)
-    if not account.auto_link:
+    processing = await asyncio.to_thread(mail_settings.processing_settings)
+    if not processing.auto_link:
         return False
     if properties is None:
         properties = await _properties_for_link(db, response)
@@ -340,7 +341,7 @@ async def autolink_response(
         case,
         source,
         properties,
-        copy_file=account.auto_copy_to_case,
+        copy_file=processing.auto_copy_to_case,
     )
     return True
 
@@ -383,20 +384,20 @@ async def link_manual(
     После отвязки объекты созданных строк уже удалены, поэтому они заново
     разбираются из сохранённого архива — вместе с долей наследодателя.
     Копия архива в папку дела зависит от настройки «Скачивать файл ответа
-    в папку наследственного дела».
+    в папку наследственного дела» — общей для раздела.
     """
     case = await case_repository.get_case(db, case_id)
     if case is None:
         raise RosreestrLinkError("Дело не найдено — обновите список дел")
     properties = await _properties_for_link(db, response)
-    account = await asyncio.to_thread(mail_settings.effective_account)
+    processing = await asyncio.to_thread(mail_settings.processing_settings)
     return await link_response(
         db,
         response,
         case,
         "manual",
         properties,
-        copy_file=account.auto_copy_to_case,
+        copy_file=processing.auto_copy_to_case,
     )
 
 

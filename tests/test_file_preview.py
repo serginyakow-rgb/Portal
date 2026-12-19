@@ -59,6 +59,27 @@ def test_token_roundtrip_and_expiry(tmp_path: Path) -> None:
     assert file_preview.verify_token(file_preview.sign_path(missing)) is None
 
 
+def test_token_keeps_zip_member(tmp_path: Path) -> None:
+    """Запись архива входит в подписанные данные: подмена ломает подпись."""
+    path = tmp_path / "response.zip"
+    path.write_bytes(b"PK\\x03\\x04zip")
+
+    token = file_preview.sign_path(path, member=DOCUMENT)
+    assert file_preview.verify_target(token) == (path.resolve(), DOCUMENT)
+    # Старая ссылка без записи — пустой member, показывается первый PDF
+    assert file_preview.verify_target(file_preview.sign_path(path)) == (
+        path.resolve(),
+        "",
+    )
+    assert file_preview.verify_token(token) == path.resolve()
+
+    # Подменённая запись архива — подпись не сходится
+    encoded, _, signature = token.partition(".")
+    payload = f"{file_preview._decode(encoded).splitlines()[0]}\\n{NOTICE}"
+    forged = f"{file_preview._encode(payload)}.{signature}"
+    assert file_preview.verify_target(forged) is None
+
+
 def test_pdf_from_zip_prefers_document_over_notice(tmp_path: Path) -> None:
     """Из двух PDF берётся документ, служебное уведомление — только запасной."""
     path = archive(tmp_path, {NOTICE: b"notice", DOCUMENT: PDF})
@@ -106,6 +127,50 @@ def test_pdf_file_and_preview_url(tmp_path: Path) -> None:
     assert file_preview.content_disposition("Документ ЭП").startswith("inline;")
 
 
+def test_pdf_links_and_member_selection(tmp_path: Path) -> None:
+    """У каждого PDF архива своя подписанная ссылка и своя запись в токене."""
+    path = archive(tmp_path, {NOTICE: b"notice", DOCUMENT: PDF})
+    links = file_preview.pdf_links(path)
+    # Порядок тот же, что у списка файлов: документ раньше уведомления
+    assert [label for label, _ in links] == [DOCUMENT[:-4], NOTICE[:-4]]
+    assert all(url.startswith(f"{ROUTE}?token=") for _, url in links)
+    tokens = [url.split("token=", 1)[1] for _, url in links]
+    assert tokens[0] != tokens[1]
+    assert file_preview.verify_target(tokens[0]) == (path.resolve(), DOCUMENT)
+    assert file_preview.verify_target(tokens[1]) == (path.resolve(), NOTICE)
+
+    # Запись из ссылки отдаёт именно её PDF, а не первый попавшийся
+    assert file_preview.pdf_from_file(path, NOTICE) == (NOTICE[:-4], b"notice")
+    assert file_preview.pdf_from_file(path, DOCUMENT) == (DOCUMENT[:-4], PDF)
+    # Записи нет в архиве или она не PDF — показывать нечего
+    assert file_preview.pdf_from_file(path, "report.xml") is None
+    assert file_preview.pdf_from_file(path, "нет.pdf") is None
+    # Без записи — прежний выбор: документ раньше уведомления
+    assert file_preview.pdf_from_file(path)[0] == DOCUMENT[:-4]
+
+    # Один PDF в архиве: ссылка одна, запись архива в ней та же
+    only = archive(tmp_path, {DOCUMENT: PDF}, name="only.zip")
+    one = file_preview.pdf_links(only)
+    assert [label for label, _ in one] == [DOCUMENT[:-4]]
+    assert file_preview.verify_target(one[0][1].split("token=", 1)[1]) == (
+        only.resolve(),
+        DOCUMENT,
+    )
+
+    # Отдельный PDF: одна пара с пустой записью — файл отдаётся целиком
+    single = tmp_path / "Документ ЭП.pdf"
+    single.write_bytes(PDF)
+    pair = file_preview.pdf_links(single)
+    assert [label for label, _ in pair] == ["Документ ЭП"]
+    assert file_preview.verify_target(pair[0][1].split("token=", 1)[1]) == (
+        single.resolve(),
+        "",
+    )
+
+    assert file_preview.pdf_links(None) == []
+    assert file_preview.pdf_links(tmp_path / "нет.zip") == []
+
+
 # ----------------------------------------------- Маршрут /files/archive-pdf ---
 
 
@@ -133,6 +198,24 @@ async def test_archive_pdf_404_for_bad_token_and_empty_zip(
     page = await client.get(ROUTE, params={"token": token})
     assert page.status_code == 404
     assert "PDF" in page.text
+
+
+async def test_archive_pdf_opens_member_from_link(
+    client: AsyncClient, tmp_path: Path
+) -> None:
+    """Ссылка с записью архива отдаёт выбранный PDF; чужая запись — 404."""
+    path = archive(tmp_path, {NOTICE: b"notice", DOCUMENT: PDF})
+    links = dict(file_preview.pdf_links(path))
+    token = links[NOTICE[:-4]].split("token=", 1)[1]
+
+    page = await client.get(ROUTE, params={"token": token})
+    assert page.status_code == 200
+    assert page.headers["content-type"] == "application/pdf"
+    assert page.content == b"notice"
+
+    # Запись не из PDF архива по честно подписанной ссылке — 404
+    foreign = file_preview.sign_path(path, member="report.xml")
+    assert (await client.get(ROUTE, params={"token": foreign})).status_code == 404
 
 
 async def test_archive_pdf_requires_login(

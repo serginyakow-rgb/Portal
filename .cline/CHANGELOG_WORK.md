@@ -14,6 +14,223 @@ Access; ранее — `1d038d7` (выбор ключа Google Календар�
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 19.12.2026 — «Ответы из Росреестра»: встречный импорт — предупреждение вместо дублирования
+
+Требование: не допускать одновременного импорта ответов двумя операциями
+(«Проверить почту» и «Загрузить ZIP» или два одновременных прохода) —
+встречная операция не начинается, раздел показывает предупреждение; кнопки
+остаются активными (без `disabled`).
+
+- `app/services/rosreestr_response_service.py`: `import_files` — обёртка над
+  `_mail_sync_lock` (тот же ключ `MAIL_SYNC_LOCK_KEY`, что у `sync_mailbox`):
+  занятый замок → `RosreestrSyncResult(busy=True)` без обработки файлов
+  (строка INFO в журнал), прежнее тело вынесено в `_import_files_locked`.
+  Новая константа `UPLOAD_BUSY_MESSAGE` = «Загрузка файлов уже идёт —
+  повторите через минуту»; комментарий к ключу и docstring `_mail_sync_lock`
+  теперь говорят об импорте ответов целиком (почта и ZIP/XML).
+- `app/web/rosreestr_routes.py`: `rosreestr_upload` при `result.busy` —
+  редирект `303` на `/rosreestr/?error=Загрузка файлов уже идёт — повторите
+  через минуту` (без `uploaded=1`); docstring обеих кнопок-маршрутов
+  дополнены общим замком.
+- `app/schemas/rosreestr.py`: docstring `RosreestrSyncResult` — `busy`
+  означает и встречную проверку почты, и встречную загрузку ZIP/XML.
+- `tests/test_rosreestr.py`: `test_html_upload_reports_busy_while_import_runs`
+  (занятый `pg_advisory_lock(MAIL_SYNC_LOCK_KEY)`: `import_files` отдаёт
+  `busy=True`/`scanned=0`/`added=0`, `POST /rosreestr/upload` — `303` с
+  баннером и без `uploaded=1`/`added=`, строк в БД нет; после снятия замка
+  тот же файл импортируется). Проверено: `pytest tests/test_rosreestr.py -k
+  busy` — 2 passed; полный прогон `pytest tests/test_rosreestr.py
+  tests/test_mail_settings.py -q` — 187 passed, 7 skipped (JUnit: tests=194,
+  failures=0, errors=0).
+- Документация: `docs/modules/rosreestr.md` (кнопки и таблица маршрутов),
+  `README.md`.
+
+## 19.12.2026 — «Ответы из Росреестра»: окно со списком PDF у кнопки «Просмотр документа»
+
+Требование: если в архиве ответа несколько PDF (например, «Документ…» и
+«Уведомление о получении ответа»), кнопка-глаз открывает не первый файл сразу,
+а окно со списком всех PDF архива. Левый верхний угол окна — в левом верхнем
+углу нажатой кнопки; не помещается под кнопкой — окно раскрывается вверх
+(нижний край на уровне верхнего края кнопки, не выше 8px от края экрана).
+Каждая строка — ссылка на свой PDF в новой вкладке. Один PDF — окна нет, кнопка
+открывает файл сразу, как раньше. Окно работает в списке «Ответы из Росреестра»,
+в карточке ответа и на вкладке «Росреестр» карточки дела.
+
+- `app/services/file_preview.py`: ссылка теперь подписывает и запись архива —
+  `sign_path(path, ttl_seconds, member="")` кладёт `member` в payload после
+  перевода строки; `verify_target(token)` возвращает `(path, member)` (`None` —
+  подделка, срок или файла нет), `verify_token` остался прежним (`Path` /
+  `None`). Новые `pdf_entries(path)` (пары «подпись, запись ZIP»; у отдельного
+  PDF — одна пара с пустой записью), `pdf_links(path)` (пары «подпись, адрес»
+  на каждый PDF архива) и `_url(path, member)`; `pdf_from_file(path, member=None)`
+  отдаёт выбранную запись ZIP (`None` — запись не PDF / не найдена). Порядок
+  PDF прежний: «Документ…» раньше «Уведомления…».
+- `app/web/files_routes.py`: `GET /files/archive-pdf` берёт из токена
+  `(path, member)` (`verify_target`) и отдаёт выбранный PDF (`pdf_from_file`
+  в `asyncio.to_thread`); 404 «Ссылка устарела или файл не найден» /
+  «В файле нет PDF-документа» — как раньше.
+- `app/services/rosreestr_response_service.py`: `preview_links(items)` заменён
+  на `preview_files(items)` — словарь `id → [(подпись, адрес), …]` по всем PDF
+  архива (`file_preview.pdf_links`); ответы без архива или без PDF в словарь не
+  попадают.
+- `app/web/rosreestr_routes.py` (`rosreestr_list` — один расчёт через
+  `asyncio.to_thread` на страницу, `rosreestr_detail` — `file_preview.pdf_links`
+  для своего архива) и `app/web/routes.py` (`cases_detail`, вкладка «Росреестр»)
+  передают в шаблоны `preview_files`.
+- Шаблоны: `rosreestr/list.html` — `href` кнопки-глаза остаётся адресом первого
+  файла (запасной путь без скрипта), при нескольких PDF у кнопки
+  `data-pdf-list="pdf-list-{id}"`, рядом скрытый `ul.case-files[id]` со ссылками
+  на каждый PDF; то же в `rosreestr/detail.html` (`pdf-list-detail`) и
+  `cases/detail.html` (вкладка «Росреестр», `id="pdf-list-{id}"`); в каждом
+  шаблоне одно окно `dialog.modal.modal--pdf#pdf-list-dialog` с
+  `ul[data-pdf-list-items]` и подключение `js/pdf-list.js?v=1`.
+- `app/static/js/pdf-list.js` (новый, ES5): клик по кнопке с `data-pdf-list`
+  (в том числе по иконке внутри) копирует строки скрытого списка в окно и
+  открывает его `showModal()`; `left`/`top` — левый верхний угол кнопки
+  (`getBoundingClientRect`), не помещается вниз — окно поднимается вверх от
+  кнопки (отступ 8px от края экрана); клик по подложке закрывает окно, клик по
+  строке открывает PDF в новой вкладке и закрывает окно; Ctrl/Cmd/Shift/Alt не
+  перехватываются; после закрытия фокус возвращается на кнопку. Без
+  `<dialog>`/`showModal` скрипт ничего не делает — ссылка работает как обычная.
+- `app/static/css/styles.css`: `.modal--pdf` (`position: fixed; inset: auto;
+  margin: 0; width: min(420px, calc(100% - 32px)); padding: 12px 18px`) снимает
+  браузерное центрирование `<dialog>`; `app/templates/base.html` —
+  `styles.css?v=65`.
+- Тесты: `tests/test_file_preview.py` — +3 (`test_token_keeps_zip_member`,
+  `test_pdf_links_and_member_selection`, `test_archive_pdf_opens_member_from_link`);
+  `tests/test_rosreestr.py::test_pdf_list_popup_for_several_pdfs` — список,
+  карточка ответа и вкладка дела: кнопка, скрытый список, окно и скрипт на
+  странице, строки в порядке «документ → уведомление», каждая ссылка открывает
+  свой PDF; у вкладки дела сверяются цели ссылок через
+  `file_preview.verify_target` (токен подписывает метку времени заново, поэтому
+  адреса строк буквально различаются).
+- Документация: `docs/modules/file_preview.md`, `docs/modules/rosreestr.md`,
+  `docs/modules/cases.md` (вкладка «Росреестр»: `preview_files` вместо
+  устаревшего `preview_urls`/`preview_links`, окно списка PDF),
+  `PROJECT_MAP.md`, `memory-bank/activeContext.md`, `memory-bank/progress.md`.
+
+Проверки: `node --check app\static\js\pdf-list.js` — без ошибок; полный прогон
+`tests` — 338 passed, 7 skipped (0:05:23), до него одиночный
+`tests/test_rosreestr.py::test_pdf_list_popup_for_several_pdfs` — passed.
+
+## 19.12.2026 — «Ответы из Росреестра»: перебор XML и переименование выписки после регистрации
+
+- **Несколько XML в архиве.** `app/adapters/rosreestr_parser.py`: вместо
+  `_read_zip_xml` (строго первый по алфавиту) — `_zip_xml_members` и перебор
+  в `parse_attachment`: XML идут по алфавиту, пока не определится тип
+  документа; битые и слишком большие пропускаются (причина — в
+  предупреждениях). Тип не определён ни у одного — берётся первый успешно
+  разобранный (`doc_type = None`); все битые — `ParseError` с прежним
+  текстом. Предупреждения: «в архиве несколько XML-файлов (N), взят первый:
+  …» (первый по алфавиту подошёл), «… взят первый с определённым типом: …»
+  (пришлось перейти к следующему), «пропущены XML-файлы: …».
+- **Переименование файлов выписки после регистрации.** Новая чистая функция
+  `rosreestr_parser.rename_after_reg_members(data)`: комплект Росреестра из
+  четырёх файлов (`report-…-02-01[0].xml`, `… ЭП.pdf`, `… .xml.sig`,
+  `… ЭП.pdf.sig`) получает имена `ФИО.xml`, `ФИО.ЭП.pdf`, `ФИО.xml.sig`,
+  `ФИО.ЭП.pdf.sig`; ФИО — `recipient_statement` того же XML (прямой ребёнок
+  корня; проверено на 13 реальных архивах «Выписка рег. прав.» из `Test_zip` —
+  у всех 4 файла и полное ФИО; у справок там же «…, нотариус» — хвост после
+  запятой отрезается, запрещённые Windows символы снимаются
+  `core.case_folder.clean_name`). Занятые имена нумеруются без пробела —
+  `ФИО(1).pdf`, сравнение без учёта регистра; неполный набор (нет всех
+  четырёх файлов), повтор роли и набор без ФИО не меняются. ZIP
+  пересобирается с сохранением `date_time`, сжатия и атрибутов записей;
+  нечего менять / не ZIP / битый архив — возвращаются исходные байты.
+  Константа `AFTER_REG_DOC_TYPES` — оба типа: «Выписка после регистрации»
+  (старый формат) и «Выписка после регистрации:» (новый).
+- **Подключение.** `app/services/rosreestr_response_service.py`:
+  `_renamed_archive()` читает галку `rename_archive_members`
+  (`mail_settings.processing_settings()`), `import_attachment` вызывает её
+  в `asyncio.to_thread` для `doc_type in AFTER_REG_DOC_TYPES` и сохраняет
+  переписанный архив (`save_archive`) — новые имена попадают в скачивание,
+  список файлов архива, превью и копию в папку дела; отпечатки и дубли
+  считаются по исходному вложению. Ошибка переименования импорт не отменяет
+  (лог `exception`, архив сохраняется как есть). Ранее сохранённые архивы
+  не переписываются.
+- Обновлены docstring `adapters/rosreestr_parser.py`,
+  `services/mail_settings.py`, `docs/modules/rosreestr.md`,
+  `rosreestr_rules.md` (§12: несколько XML, битый XML).
+- Тесты `tests/test_rosreestr.py`: перебор XML (неизвестный первый →
+  выписка второй, битый первый → валидный второй, все неизвестные, все
+  битые), переименование (оба формата, дубль `(1)` без учёта регистра,
+  «, нотариус», нет ФИО, неполный набор, сохранность `date_time`, не-ZIP и
+  битый вход), интеграционный `test_import_renames_after_reg_archive_by_setting`
+  (галка выключена/включена, повтор письма).
+
+**Проверки:** `python -m compileall -q app` — 0; `git diff --check` — чисто;
+`pytest tests/test_rosreestr.py tests/test_mail_settings.py -q` — 191 passed,
+7 skipped (папки `Test`/`test-zip` на машине отсутствуют), EXIT=0; скрипт по
+13 реальным архивам `Test_zip` — комплекты переименованы, повторный разбор
+определяет тип, `archive_date` сохранена. Портал (uvicorn) не перезапускался.
+
+## 19.12.2026 — «Ответы из Росреестра»: правки блока «Обработка ответов»
+
+- Поле «минут» рядом с галкой «Проверять почту автоматически»: ширина 90px
+  теперь применяется в браузере — добавлен `min-width: 0` (снимает браузерный
+  минимум текстового поля ~180px, из-за которого поле было шире заданного и
+  подпись рядом переносилась). 90px — в восемь раз меньше растянутого на всю
+  строку поля.
+- Подпись галки автопроверки — в одну строку (`.mail-processing__check-text`
+  с `white-space: nowrap`), на две строки не рвётся.
+- Все настройки блока вступают в силу после нажатия «Сохранить настройки
+  обработки», включая «Проверять почту автоматически»: в
+  `app/services/rosreestr_scheduler.py` запущенный планировщик запоминается в
+  модуле (`_scheduler`), `start_scheduler()` останавливает прежний, новый
+  `reload_scheduler()` перезапускает автопроверку по сохранённым настройкам;
+  `app/modules/settings/routes.py` (`settings_rosreestr_mail_processing`)
+  вызывает `reload_scheduler()` после сохранения; `app/main.py` —
+  `start_scheduler()`/`stop_scheduler()` без локальной ссылки. Перезапуск
+  портала больше не нужен, тексты баннера и подсказки обновлены.
+- `app/static/css/styles.css`, `app/templates/base.html` (`styles.css?v=64`).
+
+Документация: `README.md`, `docs/modules/rosreestr.md`. Проверки по просьбе
+пользователя не запускались — проверяет сам.
+
+## 19.12.2026 — «Ответы из Росреестра»: общий блок «Обработка ответов»
+
+Четыре настройки обработки ответов вынесены из карточки ящика в отдельный блок
+«Обработка ответов» (`#mail-processing`) над «Сохранёнными ящиками» — они общие
+для раздела и действуют на все ящики: «Привязывать ответ к наследственному делу
+автоматически», «Скачивать файл ответа в папку наследственного дела» (вторая
+без первой не включается), «Переименовывать файлы внутри архива для выписок,
+пришедших после регистрации права (перехода права)» (пока только хранится,
+к скачанным архивам не применяется) и «Проверять почту автоматически» + поле
+«минут» (1–1440, по умолчанию 30). Новый интервал автопроверки начинает
+действовать после перезапуска портала.
+
+`app/services/mail_settings.py` — `MailProcessingSettings`,
+`processing_settings()` и `save_processing_settings()` хранят общие настройки
+в разделе `settings` файла `config/rosreestr/mail.json` (документ —
+`{"accounts": [...], "settings": {...}}`); старый файл без раздела `settings`
+читается как раньше: галки `auto_link`/`auto_copy_to_case` — из основного
+ящика, автопроверка — по `MAIL_POLL_INTERVAL_MINUTES` (0 — выключена).
+`autolink_enabled()` читает общие настройки; `add_account`/`update_account`
+галками больше не занимаются. `app/services/rosreestr_link_service.py`
+(`autolink_response`, `link_manual`) и `app/services/rosreestr_scheduler.py`
+(`start_scheduler`) читают общие настройки раздела.
+
+`app/modules/settings/schemas.py` — `MailAccountInput` без галок;
+`MailProcessingInput` — четыре настройки и поле «минут» (целое 1–1440, пустое
+значение — «не менять»), вторая галка без первой снимается (`normalize_flags`).
+`app/modules/settings/routes.py` — новый маршрут
+`POST /settings/rosreestr-mail/processing` (баннер `?processing=1`, ошибка
+минут — `400` с формой); создание и правка ящика галки не принимают.
+
+`app/templates/_rosreestr_mail_panel.html` — блок `#mail-processing` перед
+«Сохранёнными ящиками», у ящика убраны галки и колонка «Обработка ответов»;
+`app/static/js/rosreestr-mail.js` — связка галок («копия в папку дела» без
+автопривязки недоступна), доступность поля «минут» (только при галке
+автопроверки) и фильтр нецифровых символов; `app/static/css/styles.css`,
+`app/templates/base.html` (css v=63), `app/templates/settings/index.html`
+(скрипт v=2). Документация: `README.md`, `docs/modules/rosreestr.md`,
+`docs/modules/settings.md`.
+
+**Проверки:** `python -m pytest tests/test_mail_settings.py -q` — 54 passed,
+1 skipped (планировщик: в venv нет APScheduler); `compileall app tests` — ok;
+Jinja-разбор всех шаблонов — ok; `node --check app/static/js/rosreestr-mail.js`
+— ok.
+
 ## 18.12.2026 — «Ответы из Росреестра»: один проход проверки почты и отпечатки в базе
 
 Инцидент: письма 452741 (`back16.prod.lk`) и 452742 (`back15.prod.lk`) с одним

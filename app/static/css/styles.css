@@ -488,6 +488,15 @@ a.card { color: inherit; text-decoration: none; }
   column-gap: 14px;
   row-gap: 10px;
 }
+/* Фильтр «Ответы из Росреестра» (app/templates/rosreestr/list.html): полей
+   три — поиск, тип документа и статус, поэтому колонок тоже три. Список
+   «Статус» стоит в третьей колонке и вдвое шире общей колонки 90px —
+   180px: в нём пункты «Связано с делом» и «Не связано», которым 90px тесно.
+   Модификатор ставится на ту же форму вместе с .registry-filters; в реестре
+   дел (шесть колонок) ширины не меняются */
+.registry-filters--rosreestr {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) 180px;
+}
 /* Строка действий: свободное место между кнопками и пагинацией. На узком окне
    пагинация переносится под кнопки целиком, а не разрывается по кнопкам.
    Зазор и выравнивание по вертикали даёт .calc__row (12px, center) */
@@ -844,6 +853,15 @@ a.card { color: inherit; text-decoration: none; }
   cursor: pointer;
 }
 .field .gcal__time { width: 108px; flex: none; }
+/* Блок «Обработка ответов» раздела «Ответы из Росреестра»: в строке с галкой
+   «Проверять почту автоматически» поле «минут» узкое — 90px, в восемь раз
+   меньше растянутого на всю строку поля, а не на всю ширину панели.
+   min-width: 0 снимает браузерный минимум текстового поля (size=20): без него
+   поле в строке-флексе не сжималось ниже ~180px, и подпись рядом переносилась */
+.field #mail_auto_check_minutes { width: 90px; min-width: 0; flex: none; }
+/* Подпись галки автопроверки — всегда в одну строку: рядом с ней в той же
+   строке поле «минут» и слово «минут», и подпись не должна рваться надвое */
+.field .mail-processing__check-text { white-space: nowrap; }
 /* Метка сотрудника в формах раздела «Пользователи»: поле цвета повторяет метку
    из списка (.table svg rect) — квадрат 18×18 со скруглением 4px. Ширину 100%
    и padding общего правила .field input снимаем: это не поле ввода текста.
@@ -1414,6 +1432,21 @@ dialog:not([open]) { display: none; }
    и полосой прогресса под именем — та же полоса, что в карточке доски,
    шкала от нуля до максимума задач у одного сотрудника */
 .modal--assignees { width: min(420px, calc(100% - 32px)); }
+
+/* Окно «PDF-файлы архива»: кнопка «Просмотр документа» у ответа Росреестра,
+   в архиве которого несколько PDF. Строки — .case-files (список файлов, как
+   в карточке ответа). Окно встаёт в левый верхний угол нажатой кнопки:
+   js/pdf-list.js пишет style.left/top, поэтому inset: auto и margin: 0 снимают
+   браузерное центрирование <dialog> (у модального окна top/bottom и auto-
+   отступы ставятся по центру экрана), а если список не помещается вниз —
+   поднимает окно вверх от кнопки. */
+.modal--pdf {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(420px, calc(100% - 32px));
+  padding: 12px 18px;
+}
 .assignees { display: grid; margin: 0; padding: 0; list-style: none; }
 .assignees__item {
   display: flex;
@@ -1719,6 +1752,22 @@ dialog:not([open]) { display: none; }
   font-weight: 700;
   letter-spacing: .2px;
 }
+
+/* Список файлов сохранённого архива в карточке ответа Росреестра: строки
+   с разделителем, как в окне «Задачи по сотрудникам» (.assignees). Имена
+   записей ZIP длинные и без пробелов (report-<uuid>-Vedomstvo-…xml),
+   поэтому переносятся в любом месте, а не вылезают за карточку */
+.case-files { display: grid; margin: 0; padding: 0; list-style: none; }
+.case-files__item {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--divider);
+  font-size: 13.5px;
+}
+.case-files__item:last-child { border-bottom: 0; }
+.case-files__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* Сетка группы: 12 колонок, поле занимает 6 (полстроки) по умолчанию.
    Колонка подписи — фиксированной ширины (--case-label-w), иначе значения

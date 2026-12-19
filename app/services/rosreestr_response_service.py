@@ -25,12 +25,14 @@ from app.adapters import mail_receiver
 from app.adapters.mail_receiver import MailAttachment
 from app.adapters.rosreestr_fingerprint import describe_archive
 from app.adapters.rosreestr_parser import (
+    AFTER_REG_DOC_TYPES,
     PDF_NOTICE_PREFIX,
     ParseError,
     ParsedDocument,
     ParsedPdf,
     parse_attachment,
     pdf_document,
+    rename_after_reg_members,
 )
 from app.core.errors import RosreestrNotFound
 from app.models.rosreestr import Property, RosreestrResponse
@@ -49,12 +51,17 @@ logger = logging.getLogger(__name__)
 # от случайного выбора папки целиком
 MAX_UPLOAD_FILES = 20
 
-# Ключ advisory-lock PostgreSQL «проверка почты Росреестра»: произвольное
-# 32-битное число, одинаковое у всех экземпляров портала на этой базе
+# Ключ advisory-lock PostgreSQL «импорт ответов Росреестра»: произвольное
+# 32-битное число, одинаковое у всех экземпляров портала на этой базе.
+# Ключ общий для проверки почты и загрузки ZIP/XML: пока идёт одна операция,
+# встречная не начинается — иначе два прохода приняли бы один документ дважды
 MAIL_SYNC_LOCK_KEY = 0x524F5353
 
-# Текст баннера раздела, когда проверка уже идёт в другом проходе
+# Текст баннера раздела, когда проверку почты уже ведёт другой проход
 MAIL_SYNC_BUSY_MESSAGE = "Проверка почты уже идёт — повторите через минуту"
+
+# Текст баннера раздела, когда загрузку ZIP/XML уже ведёт другой проход
+UPLOAD_BUSY_MESSAGE = "Загрузка файлов уже идёт — повторите через минуту"
 
 
 def _identity_hashes(data: bytes, file_name: str) -> tuple[str, ...]:
@@ -68,8 +75,11 @@ def _identity_hashes(data: bytes, file_name: str) -> tuple[str, ...]:
 
 @asynccontextmanager
 async def _mail_sync_lock(db: AsyncSession) -> AsyncIterator[bool]:
-    """Межпроцессная блокировка проверки почты; False — проверка уже идёт.
+    """Межпроцессная блокировка импорта ответов; False — импорт уже идёт.
 
+    Один ключ на весь импорт раздела: проверка почты (``sync_mailbox``)
+    и загрузка ZIP/XML (``import_files``) взаимно исключаются — пока идёт
+    одна операция, встречная не начинается и сразу получает ``busy=True``.
     Advisory-lock живёт на соединении PostgreSQL, а сессия ``db`` после
     каждого импортированного файла коммитится и возвращает соединение в пул,
     поэтому блокировка берётся на отдельном соединении движка и снимается
@@ -101,6 +111,23 @@ async def _mail_sync_lock(db: AsyncSession) -> AsyncIterator[bool]:
             await conn.commit()
 
 
+def _renamed_archive(data: bytes) -> bytes | None:
+    """Архив выписки после регистрации с ФИО получателя в именах файлов.
+
+    ``None`` — галка «Переименовывать файлы внутри архива…»
+    (``rename_archive_members``) выключена или переименовать не удалось:
+    импорт сохраняет исходный архив. Ошибка переименования не должна
+    ронять импорт ответа.
+    """
+    try:
+        if not mail_settings.processing_settings().rename_archive_members:
+            return None
+        return rename_after_reg_members(data)
+    except Exception:  # noqa: BLE001 — переименование не должно ронять импорт
+        logger.exception("Не удалось переименовать файлы архива ответа")
+        return None
+
+
 def _first_property(
     parsed: ParsedDocument,
 ) -> tuple[str | None, str | None, str | None]:
@@ -126,6 +153,11 @@ async def import_attachment(
     Если XML в архиве нет, печатная форма PDF всё равно даёт имя документа
     («Уведомление о получении ответа: <имя PDF>») и дату: служебные части
     имени PDF («report-<uuid>-», « ЭП») снимаются.
+    Для выписки после регистрации (оба формата) при включённой галке
+    «Переименовывать файлы внутри архива…» (``rename_archive_members``)
+    комплект из четырёх файлов получает имена по ФИО получателя из XML
+    (``rename_after_reg_members``): переписанный архив сохраняется и дальше
+    идёт в скачивание, список файлов архива и копию в папку дела.
     «Получено» — дата создания файла в архиве (свойства ZIP-записи, «Создан»;
     00:00 UTC): она одна для письма и для ручной загрузки. Если ZIP такую
     дату не хранит, берётся дата из имени XML (``Vedomstvo-<дата>``), затем —
@@ -153,10 +185,19 @@ async def import_attachment(
         else None
     )
 
+    # Выписка после регистрации: по галке «Переименовывать файлы внутри
+    # архива…» сохраняется архив с именами файлов по ФИО получателя; отпечатки
+    # и повтор письма считаются по исходному вложению — оно не меняется
+    archive_data = attachment.data
+    if parsed is not None and parsed.doc_type in AFTER_REG_DOC_TYPES:
+        renamed = await asyncio.to_thread(_renamed_archive, attachment.data)
+        if renamed is not None:
+            archive_data = renamed
+
     stored_path: str | None = None
     try:
         path = await asyncio.to_thread(
-            rosreestr_files.save_archive, attachment.data, attachment.file_name
+            rosreestr_files.save_archive, archive_data, attachment.file_name
         )
         stored_path = str(path)
     except OSError as exc:
@@ -368,7 +409,23 @@ async def import_files(
     создания файла в архиве (см. :func:`import_attachment`), а не момент
     загрузки. Чужое расширение, перевес размера и лишние файлы попадают
     в ``errors`` и не мешают остальным.
+
+    Импорт идёт под тем же замком, что и проверка почты
+    (см. ``_mail_sync_lock``): пока почту проверяет кнопка «Проверить почту»,
+    планировщик или другая вкладка, файлы не обрабатываются — результат
+    приходит с ``busy=True``, и раздел показывает предупреждение.
     """
+    async with _mail_sync_lock(db) as acquired:
+        if not acquired:
+            logger.info("Ответы Росреестра: импорт уже идёт — загрузка пропущена")
+            return RosreestrSyncResult(busy=True)
+        return await _import_files_locked(db, files)
+
+
+async def _import_files_locked(
+    db: AsyncSession, files: Iterable[tuple[str, bytes]]
+) -> RosreestrSyncResult:
+    """Загрузка ZIP/XML под блокировкой: проверка файлов и импорт пачки."""
     attachments: list[MailAttachment] = []
     errors: list[str] = []
     received_at = datetime.now(timezone.utc)
@@ -527,21 +584,25 @@ def file_path(response: RosreestrResponse):
     return rosreestr_files.resolve_path(response.stored_path)
 
 
-def preview_links(items: Iterable[RosreestrResponse]) -> dict[int, str]:
-    """Ссылки просмотра PDF для строк: id ответа → адрес страницы.
+def preview_files(
+    items: Iterable[RosreestrResponse],
+) -> dict[int, list[tuple[str, str]]]:
+    """PDF-файлы ответов для кнопки «Просмотр документа»: id → пункты окна.
 
-    Считается один раз на страницу: `preview_url` читает оглавление архива,
-    поэтому вызов уходит в рабочий поток (`asyncio.to_thread`) — пятнадцать
-    файлов не держат событийный цикл. Ответ без архива или без PDF в ссылки
-    не попадает: в строке будет тире, а не кнопка. Один расчёт на список
-    «Ответы из Росреестра» и на вкладку «Росреестр» карточки дела.
+    Пункт — пара «подпись, адрес просмотра» на каждый PDF архива
+    (`file_preview.pdf_links`): один PDF — кнопка открывает его сразу, больше
+    одного — окно выбора файла. Считается один раз на страницу: оглавления
+    ZIP читаются в рабочем потоке (`asyncio.to_thread`). Ответ без архива
+    или без PDF в словарь не попадает: в строке будет тире, а не кнопка.
+    Один расчёт на список «Ответы из Росреестра», карточку ответа и вкладку
+    «Росреестр» карточки дела.
     """
-    links: dict[int, str] = {}
+    found: dict[int, list[tuple[str, str]]] = {}
     for item in items:
-        url = file_preview.preview_url(file_path(item))
-        if url:
-            links[item.id] = url
-    return links
+        links = file_preview.pdf_links(file_path(item))
+        if links:
+            found[item.id] = links
+    return found
 
 
 async def shown_file_name(response: RosreestrResponse) -> str:
@@ -554,3 +615,22 @@ async def shown_file_name(response: RosreestrResponse) -> str:
     return await rosreestr_files.download_name(
         response.stored_path, response.file_name, response.received_at
     )
+
+
+async def archive_files(response: RosreestrResponse) -> list[str] | None:
+    """Файлы внутри сохранённого архива ответа — для блока «Файлы архива».
+
+    ``None`` — сохранённого файла нет (или он потерян): блока в карточке не
+    будет, как нет и кнопок просмотра и скачивания. У ZIP — записи архива
+    в его порядке (включая подписи ``.sig``): читается только оглавление,
+    в рабочем потоке. У «голого» XML архив — сам файл, поэтому список из
+    одного имени: имя, сохранённое при импорте (на диске файл лежит под
+    случайным UUID). Пустой список — файл есть, но оглавление не читается
+    или архив пуст: карточка покажет подсказку вместо списка.
+    """
+    path = file_path(response)
+    if path is None:
+        return None
+    if path.suffix.lower() != ".zip":
+        return [response.file_name]
+    return await asyncio.to_thread(rosreestr_files.zip_members, path)

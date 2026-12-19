@@ -108,15 +108,21 @@ POST-редиректа. Ссылки «Назад» пагинации реес
 
 **Вкладка «Росреестр»** (`?tab=rosreestr`) — две рамки; данные готовит
 `cases_detail`: `responses` — `rosreestr_response_service.list_for_case`,
-`preview_urls` — `preview_links` (тот же расчёт, что в списке `/rosreestr/`,
-в `asyncio.to_thread`), `properties` — `list_properties`:
+`preview_files` — словарь «id ответа → пункты окна „подпись, адрес“ на каждый
+PDF архива» (`rosreestr_response_service.preview_files` в `asyncio.to_thread`,
+тот же расчёт, что в списке `/rosreestr/`), `properties` — `list_properties`:
 
 - «Ответы из Росреестра» — первый столбец без подписи (`th` с
   `aria-label="Просмотр"`): кнопки «Просмотр документа» (глаз, ссылка
   `/files/archive-pdf?token=…` в новой вкладке) и «Скачать архив»
   (`/rosreestr/{id}/download`) — разметка и условия показа те же, что
   в списке: глаз только при PDF в архиве, скачивание — при `stored_path`,
-  ни того ни другого нет — тире. Дальше столбцы «Дата» (момент получения
+  ни того ни другого нет — тире. Если в архиве несколько PDF, глаз открывает
+  окно со списком файлов у нажатой кнопки (`data-pdf-list`, скрытый
+  `ul.case-files#pdf-list-{id}`, одно окно `#pdf-list-dialog` и
+  `js/pdf-list.js`; каждая строка — ссылка на свой PDF в новой вкладке) —
+  как в списке и карточке ответа, см. `docs/modules/rosreestr.md`.
+  Дальше столбцы «Дата» (момент получения
   ответа `received_at` в формате `ДД.ММ.ГГГГ` — то же выражение, что в
   столбце «Дата» списка `/rosreestr/`), «Документ» (ссылка на карточку
   ответа, `display_name or file_name`) и «Объект» (только кадастровый

@@ -622,11 +622,11 @@ async def cases_detail(
         if tab_name == "rosreestr"
         else []
     )
-    # Ссылки просмотра PDF для таблицы ответов — те же кнопки, что в списке
-    # «Ответы из Росреестра»; оглавление архивов читается в рабочем потоке
-    preview_urls = (
+    # PDF-файлы ответов для кнопки «Просмотр документа» — те же кнопки, что в
+    # списке «Ответы из Росреестра»; оглавление архивов читается в потоке
+    preview_files = (
         await asyncio.to_thread(
-            rosreestr_response_service.preview_links, responses
+            rosreestr_response_service.preview_files, responses
         )
         if tab_name == "rosreestr"
         else {}
@@ -644,7 +644,7 @@ async def cases_detail(
         case=case,
         tab=tab_name,
         responses=responses,
-        preview_urls=preview_urls,
+        preview_files=preview_files,
         properties=properties,
         folder_name=folder_name,
         folder_name_error=folder_name_error,

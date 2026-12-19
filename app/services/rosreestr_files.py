@@ -22,6 +22,7 @@ import filecmp
 import logging
 import os
 import shutil
+import zipfile
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from uuid import uuid4
@@ -83,6 +84,25 @@ def resolve_path(stored_path: str | None) -> Path | None:
     except (OSError, ValueError):
         return None
     return resolved if resolved.is_file() else None
+
+
+def zip_members(path: Path | None) -> list[str]:
+    """Имена файлов внутри ZIP-архива в порядке архива (каталоги пропущены).
+
+    Читается только центральный каталог, без распаковки, поэтому список
+    можно строить при отрисовке карточки ответа. ``None``, битый архив или
+    сбой чтения — пустой список: карточка покажет подсказку вместо списка.
+    Подписи ``.sig`` не отфильтровываются: это тоже файлы архива.
+    """
+    if path is None:
+        return []
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return [
+                info.filename for info in archive.infolist() if not info.is_dir()
+            ]
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
+        return []
 
 
 async def download_name(

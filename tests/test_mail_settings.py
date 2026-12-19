@@ -1,13 +1,17 @@
 """Тесты настроек почты раздела «Ответы из Росреестра».
 
-Проверяются файл настроек ящиков (``services/mail_settings.py``), схема формы
-(``MailAccountInput``), страница «Настройки → Ответы из Росреестра» и то, что
-две галки действительно управляют обработкой ответов:
+Проверяются файл настроек (``services/mail_settings.py``): ящики и общие
+настройки обработки ответов (``MailProcessingSettings``, раздел ``settings``
+файла), схемы форм (``MailAccountInput`` и ``MailProcessingInput``), страница
+«Настройки → Ответы из Росреестра» и то, что галки блока «Обработка ответов»
+действительно управляют обработкой:
 
 * «Привязывать ответ к наследственному делу автоматически» — без неё импорт
   оставляет ответ несвязанным;
 * «Скачивать файл ответа в папку наследственного дела» — без неё архив не
-  копируется в папку дела, хотя привязка состоялась.
+  копируется в папку дела, хотя привязка состоялась;
+* «Проверять почту автоматически» и поле «минут» — их читает планировщик
+  (``rosreestr_scheduler.start_scheduler``).
 
 Файл настроек в тестах лежит во временной папке (tests/conftest.py,
 фикстура mail_settings_dir), архивы — во временной папке ``storage``.
@@ -15,7 +19,7 @@
 import io
 import json
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +37,12 @@ from app.adapters import mail_receiver
 from app.adapters.mail_receiver import MailAttachment
 from app.adapters.rosreestr_fingerprint import describe_archive
 from app.core.config import get_settings
-from app.modules.settings.schemas import MailAccountInput
-from app.services import mail_settings, rosreestr_response_service
+from app.modules.settings.schemas import MailAccountInput, MailProcessingInput
+from app.services import (
+    mail_settings,
+    rosreestr_response_service,
+    rosreestr_scheduler,
+)
 
 SETTINGS_URL = "/settings/rosreestr-mail"
 
@@ -71,6 +79,7 @@ def env_settings(monkeypatch: pytest.MonkeyPatch) -> Any:
             "MAIL_USER": "rosreestr@example.ru",
             "MAIL_PASSWORD": "env-secret",
             "MAIL_FOLDER": "INBOX",
+            "MAIL_POLL_INTERVAL_MINUTES": 30,
         }
     )
     monkeypatch.setattr(mail_settings, "get_settings", lambda: settings)
@@ -91,6 +100,7 @@ def no_env_settings(monkeypatch: pytest.MonkeyPatch) -> Any:
             "MAIL_USER": "",
             "MAIL_PASSWORD": "",
             "MAIL_FOLDER": "INBOX",
+            "MAIL_POLL_INTERVAL_MINUTES": 30,
         }
     )
     monkeypatch.setattr(mail_settings, "get_settings", lambda: settings)
@@ -166,23 +176,19 @@ async def create_case(client: AsyncClient, **overrides: Any) -> dict[str, Any]:
 # ------------------------------------------------- Файл настроек ящиков ---
 
 
-def test_first_account_becomes_active_and_flags_are_normalized(
+def test_first_account_becomes_active_and_is_stored(
     mail_settings_dir: Path,
 ) -> None:
-    """Первый ящик сохраняется основным; копия без автопривязки снимается."""
+    """Первый ящик сохраняется основным; файл настроек создаётся."""
     account_id = mail_settings.add_account(
         host="imap.example.ru",
         port="993",
         login="box@example.ru",
         password="secret",
-        auto_link=False,
-        auto_copy_to_case=True,
     )
     account = mail_settings.get_account(account_id)
     assert account is not None
     assert account.is_active is True
-    assert account.auto_link is False
-    assert account.auto_copy_to_case is False
     assert account.folder == mail_settings.INBOX_FOLDER
     assert mail_settings.config_path().is_file()
 
@@ -194,8 +200,6 @@ def test_custom_folder_and_active_switch(mail_settings_dir: Path) -> None:
         port=993,
         login="one@test",
         password="one",
-        auto_link=True,
-        auto_copy_to_case=False,
     )
     second = mail_settings.add_account(
         host="imap.two",
@@ -204,8 +208,6 @@ def test_custom_folder_and_active_switch(mail_settings_dir: Path) -> None:
         password="two",
         folder_kind=mail_settings.FOLDER_CUSTOM,
         folder="Rosreestr",
-        auto_link=True,
-        auto_copy_to_case=True,
     )
     accounts = mail_settings.list_accounts()
     assert [item.login for item in accounts] == ["one@test", "two@test"]
@@ -222,10 +224,8 @@ def test_custom_folder_and_active_switch(mail_settings_dir: Path) -> None:
     assert mail_settings.active_account().id == first
 
 
-def test_update_keeps_password_and_normalizes_flags(
-    mail_settings_dir: Path,
-) -> None:
-    """Пустой пароль при правке оставляет сохранённый; вторая галка снимается."""
+def test_update_keeps_password(mail_settings_dir: Path) -> None:
+    """Пустой пароль при правке оставляет сохранённый."""
     account_id = mail_settings.add_account(
         host="imap.example.ru",
         port=993,
@@ -238,19 +238,89 @@ def test_update_keeps_password_and_normalizes_flags(
         port=993,
         login="box@example.ru",
         password="",
-        auto_link=True,
-        auto_copy_to_case=False,
     )
     account = mail_settings.get_account(account_id)
     assert account is not None
     assert account.password == "secret"
-    assert account.auto_copy_to_case is False
     assert (
         mail_settings.update_account(
             "нет-такого", host="imap", port=1, login="box", password="p"
         )
         is False
     )
+
+
+def test_processing_settings_defaults_and_legacy_flags(
+    mail_settings_dir: Path, env_settings: Any
+) -> None:
+    """Общие настройки обработки: значения по умолчанию и чтение старого файла.
+
+    Пока раздела ``settings`` в mail.json нет, галки берутся из основного
+    ящика (старый файл), а автопроверка — из MAIL_POLL_INTERVAL_MINUTES.
+    """
+    # Файла ещё нет: обе галки включены, переименование выключено,
+    # автопроверка идёт с интервалом из mail.env
+    processing = mail_settings.processing_settings()
+    assert processing.auto_link is True
+    assert processing.auto_copy_to_case is True
+    assert processing.rename_archive_members is False
+    assert processing.auto_check is True
+    assert processing.auto_check_minutes == mail_settings.DEFAULT_POLL_MINUTES
+
+    # Старый файл: ящик с выключенной автопривязкой, раздела settings нет
+    add = mail_settings.add_account(
+        host="imap.example.ru", port=993, login="box@example.ru", password="s"
+    )
+    data = json.loads(mail_settings.config_path().read_text(encoding="utf-8"))
+    data["accounts"][0].update({"auto_link": False, "auto_copy_to_case": True})
+    mail_settings.config_path().write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+    processing = mail_settings.processing_settings()
+    assert processing.auto_link is False
+    assert processing.auto_copy_to_case is False
+    assert mail_settings.autolink_enabled() is False
+    assert mail_settings.get_account(add) is not None
+
+    # Сохранение общих настроек пишет раздел settings и сохраняет ящики
+    saved = mail_settings.save_processing_settings(
+        auto_link=True,
+        auto_copy_to_case=False,
+        rename_archive_members=True,
+        auto_check=False,
+        auto_check_minutes=15,
+    )
+    assert saved.auto_link is True
+    assert saved.auto_copy_to_case is False
+    assert saved.rename_archive_members is True
+    assert saved.auto_check is False
+    assert saved.auto_check_minutes == 15
+    assert mail_settings.processing_settings() == saved
+    data = json.loads(mail_settings.config_path().read_text(encoding="utf-8"))
+    assert data["settings"]["auto_check_minutes"] == 15
+    assert len(data["accounts"]) == 1
+
+    # Правка ящика не затирает раздел settings
+    assert mail_settings.update_account(
+        add,
+        host="imap.example.ru",
+        port=993,
+        login="box@example.ru",
+        password="",
+    )
+    assert mail_settings.processing_settings() == saved
+
+    # Вторая галка без первой не сохраняется; минуты вне пределов — 30
+    normalized = mail_settings.save_processing_settings(
+        auto_link=False,
+        auto_copy_to_case=True,
+        rename_archive_members=False,
+        auto_check=True,
+        auto_check_minutes="99999",
+    )
+    assert normalized.auto_link is False
+    assert normalized.auto_copy_to_case is False
+    assert normalized.auto_check_minutes == mail_settings.DEFAULT_POLL_MINUTES
 
 
 def test_sender_filter_saved_and_defaults_for_old_records(
@@ -335,7 +405,6 @@ def test_effective_account_prefers_saved_and_falls_back_to_env(
     account = mail_settings.effective_account()
     assert account.id == mail_settings.ENV_ACCOUNT_ID
     assert account.configured is True
-    assert account.auto_link is True and account.auto_copy_to_case is True
     # Ящик из mail.env тоже читает письма Росреестра по адресу по умолчанию
     assert account.sender_filter == mail_settings.DEFAULT_SENDER_FILTER
 
@@ -344,14 +413,11 @@ def test_effective_account_prefers_saved_and_falls_back_to_env(
         port=993,
         login="portal@test",
         password="portal-secret",
-        auto_link=False,
-        auto_copy_to_case=True,
     )
     account = mail_settings.effective_account()
     assert account.id == saved
-    assert account.auto_link is False
-    assert account.auto_copy_to_case is False
-    assert mail_settings.autolink_enabled() is False
+    # Настройки обработки — общие для раздела, а не у ящика
+    assert mail_settings.autolink_enabled() is True
 
 
 def test_seed_from_env_copies_account_once(
@@ -481,21 +547,52 @@ def test_schema_sender_filter_defaults_and_allows_empty() -> None:
     )
 
 
-def test_schema_drops_copy_flag_without_link() -> None:
-    """Вторая галка без первой снимается; имя папки у «Входящих» не хранится."""
-    data = MailAccountInput(
+def test_schema_fixes_folder_and_processing_flags() -> None:
+    """Имя папки у «Входящих» не хранится; вторая галка без первой снимается."""
+    account = MailAccountInput(
         host="imap.test",
         port="993",
         login="box",
         folder_kind=mail_settings.FOLDER_INBOX,
         folder="Rosreestr",
+    )
+    assert account.port == 993
+    assert account.folder == ""
+
+    processing = MailProcessingInput(
         auto_link=False,
         auto_copy_to_case=True,
+        rename_archive_members=True,
+        auto_check=True,
+        auto_check_minutes=" 15 ",
     )
-    assert data.port == 993
-    assert data.auto_link is False
-    assert data.auto_copy_to_case is False
-    assert data.folder == ""
+    assert processing.auto_link is False
+    assert processing.auto_copy_to_case is False
+    assert processing.rename_archive_members is True
+    assert processing.auto_check is True
+    assert processing.auto_check_minutes == "15"
+
+
+@pytest.mark.parametrize(
+    ("minutes", "message"),
+    (
+        ("15 минут", "Минуты должны быть целым числом"),
+        ("1.5", "Минуты должны быть целым числом"),
+        ("0", "Минут должно быть от 1 до 1440"),
+        ("1441", "Минут должно быть от 1 до 1440"),
+    ),
+)
+def test_schema_rejects_bad_auto_check_minutes(minutes: str, message: str) -> None:
+    """Поле «минут» принимает только целое число в допустимых пределах."""
+    with pytest.raises(ValidationError) as error:
+        MailProcessingInput(auto_check=True, auto_check_minutes=minutes)
+    assert message in str(error.value)
+
+
+def test_schema_auto_check_minutes_empty_means_keep() -> None:
+    """Пустое поле «минут» (галка автопроверки снята) — «не менять»."""
+    data = MailProcessingInput(auto_check=False, auto_check_minutes="  ")
+    assert data.auto_check_minutes == ""
 
 
 # --------------------------------------- Страница «Настройки → Почта» ---
@@ -510,25 +607,45 @@ async def test_settings_menu_has_rosreestr_mail(client: AsyncClient) -> None:
     assert "Ответы из Росреестра" in html
 
 
-async def test_mail_panel_shows_both_checkboxes(
+async def test_mail_panel_shows_processing_before_accounts(
     client: AsyncClient, mail_settings_dir: Path, no_env_settings: Any
 ) -> None:
-    """Раздел показывает форму ящика и обе галки обработки ответов."""
+    """Блок «Обработка ответов» стоит выше «Сохранённых ящиков» и формы ящика."""
     response = await client.get(SETTINGS_URL)
     assert response.status_code == 200
     html = response.text
-    assert 'id="mail_auto_link"' in html
-    assert 'id="mail_auto_copy"' in html
+    assert 'id="mail-processing"' in html
+    assert html.index('id="mail-processing"') < html.index("Сохранённые ящики")
+    assert html.index("Сохранённые ящики") < html.index('id="mail-form"')
+
+    # Четыре настройки блока: обе галки обработки, переименование в архиве,
+    # автопроверка и поле «минут» в той же строке
+    processing_block = html[
+        html.index('id="mail-processing"') : html.index("Сохранённые ящики")
+    ]
+    assert 'id="mail_auto_link"' in processing_block
+    assert 'id="mail_auto_copy"' in processing_block
+    assert 'id="mail_rename_archive_members"' in processing_block
+    assert 'id="mail_auto_check"' in processing_block
+    assert 'id="mail_auto_check_minutes"' in processing_block
     assert "Привязывать ответ к наследственному делу автоматически" in html
     assert "Скачивать файл ответа в папку наследственного дела" in html
-    # Поле «Проверять письма от адресата» стоит перед галками и заполнено
+    assert "Переименовывать файлы внутри архива для выписок" in html
+    assert "Проверять почту автоматически" in html
+    assert ">минут<" in processing_block
+    assert processing_block.index('id="mail_auto_check"') < processing_block.index(
+        'id="mail_auto_check_minutes"'
+    )
+    # Новый раздел открывается с включёнными галками и интервалом из mail.env
+    assert "checked" in processing_block
+    assert f'value="{mail_settings.DEFAULT_POLL_MINUTES}"' in processing_block
+
+    # Поле «Проверять письма от адресата» осталось в форме ящика и заполнено
     # значением по умолчанию
     assert 'id="mail_sender_filter"' in html
     assert "Проверять письма от адресата" in html
     assert 'value="noreply-site@rosreestr.ru"' in html
-    assert html.index('id="mail_sender_filter"') < html.index('id="mail_auto_link"')
-    # Новый ящик открывается с включёнными галками
-    assert "mail_auto_link" in html and "checked" in html
+    assert html.index('id="mail_sender_filter"') > html.index("Сохранённые ящики")
     assert "Почта не настроена" in html
 
 
@@ -537,7 +654,7 @@ async def test_create_account_saves_form(
     mail_settings_dir: Path,
     mail_check_ok: list[mail_receiver.Mailbox],
 ) -> None:
-    """Форма добавляет ящик: обе галки и папка сохраняются в файл настроек.
+    """Форма добавляет ящик: сервер, вход и папка сохраняются в файл настроек.
 
     Перед сохранением портал проверяет доступ к папке: проверка идёт с данными
     формы, а раздел после сохранения сообщает, что она пройдена.
@@ -551,8 +668,6 @@ async def test_create_account_saves_form(
             "password": "secret",
             "folder_kind": mail_settings.FOLDER_INBOX,
             "folder": "",
-            "auto_link": "1",
-            "auto_copy_to_case": "1",
         },
     )
     assert response.status_code == 303, response.text
@@ -565,8 +680,6 @@ async def test_create_account_saves_form(
     account = mail_settings.get_account(accounts[0].id)
     assert account is not None
     assert account.password == "secret"
-    assert account.auto_link is True
-    assert account.auto_copy_to_case is True
     assert account.folder == mail_settings.INBOX_FOLDER
     # Поле «Проверять письма от адресата» форма не прислала — фильтр не задан:
     # читаются все письма. Адрес по умолчанию подставляет сама форма.
@@ -591,7 +704,6 @@ async def test_create_and_edit_account_saves_sender_filter(
             "login": "box@example.ru",
             "password": "secret",
             "sender_filter": "answers@example.ru",
-            "auto_link": "1",
         },
     )
     assert response.status_code == 303, response.text
@@ -612,7 +724,6 @@ async def test_create_and_edit_account_saves_sender_filter(
             "login": "box@example.ru",
             "password": "",
             "sender_filter": "",
-            "auto_link": "1",
         },
     )
     assert response.status_code == 303, response.text
@@ -641,8 +752,6 @@ async def test_create_account_with_russian_folder(
             "password": "secret",
             "folder_kind": mail_settings.FOLDER_CUSTOM,
             "folder": "Росреестр/Ответы",
-            "auto_link": "1",
-            "auto_copy_to_case": "1",
         },
     )
     assert response.status_code == 303, response.text
@@ -675,29 +784,74 @@ async def test_create_account_requires_password(
     assert mail_settings.list_accounts() == []
 
 
-async def test_second_checkbox_saved_only_with_first(
-    client: AsyncClient,
-    mail_settings_dir: Path,
-    mail_check_ok: list[mail_receiver.Mailbox],
+async def test_processing_saves_common_settings(
+    client: AsyncClient, mail_settings_dir: Path
 ) -> None:
-    """Отметка второй галки без первой не сохраняется: сервер её снимает."""
+    """Блок «Обработка ответов» сохраняет общие настройки раздела."""
     response = await client.post(
-        SETTINGS_URL,
+        f"{SETTINGS_URL}/processing",
         data={
-            "host": "imap.example.ru",
-            "port": "993",
-            "login": "box@example.ru",
-            "password": "secret",
+            "auto_link": "1",
             "auto_copy_to_case": "1",
+            "rename_archive_members": "1",
+            "auto_check": "1",
+            "auto_check_minutes": "15",
         },
     )
     assert response.status_code == 303, response.text
-    account = mail_settings.active_account()
-    assert account is not None
-    assert account.auto_link is False
-    assert account.auto_copy_to_case is False
+    assert response.headers["location"] == f"{SETTINGS_URL}?processing=1"
+    processing = mail_settings.processing_settings()
+    assert processing.auto_link is True
+    assert processing.auto_copy_to_case is True
+    assert processing.rename_archive_members is True
+    assert processing.auto_check is True
+    assert processing.auto_check_minutes == 15
 
-async def test_update_keeps_password_and_changes_flags(
+    page = await client.get(f"{SETTINGS_URL}?processing=1")
+    assert page.status_code == 200
+    assert "Настройки обработки ответов сохранены" in page.text
+    assert 'value="15"' in page.text
+
+    # Снятая галка автопроверки: поле «минут» не отправляется — интервал цел
+    response = await client.post(
+        f"{SETTINGS_URL}/processing",
+        data={"auto_link": "1", "auto_copy_to_case": "1"},
+    )
+    assert response.status_code == 303, response.text
+    processing = mail_settings.processing_settings()
+    assert processing.auto_check is False
+    assert processing.auto_check_minutes == 15
+
+
+async def test_second_checkbox_saved_only_with_first(
+    client: AsyncClient, mail_settings_dir: Path
+) -> None:
+    """Отметка второй галки без первой не сохраняется: сервер её снимает."""
+    response = await client.post(
+        f"{SETTINGS_URL}/processing",
+        data={"auto_copy_to_case": "1", "auto_check": "1", "auto_check_minutes": "30"},
+    )
+    assert response.status_code == 303, response.text
+    processing = mail_settings.processing_settings()
+    assert processing.auto_link is False
+    assert processing.auto_copy_to_case is False
+
+
+async def test_processing_rejects_bad_minutes(
+    client: AsyncClient, mail_settings_dir: Path
+) -> None:
+    """Нецелое значение поля «минут» не сохраняется: раздел показывает причину."""
+    before = mail_settings.processing_settings().auto_check_minutes
+    response = await client.post(
+        f"{SETTINGS_URL}/processing",
+        data={"auto_link": "1", "auto_check": "1", "auto_check_minutes": "полчаса"},
+    )
+    assert response.status_code == 400, response.text
+    assert "Минуты должны быть целым числом" in response.text
+    assert mail_settings.processing_settings().auto_check_minutes == before
+
+
+async def test_update_keeps_password(
     client: AsyncClient,
     mail_settings_dir: Path,
     mail_check_ok: list[mail_receiver.Mailbox],
@@ -712,8 +866,6 @@ async def test_update_keeps_password_and_changes_flags(
         port=993,
         login="box@example.ru",
         password="secret",
-        auto_link=True,
-        auto_copy_to_case=True,
     )
     response = await client.post(
         f"{SETTINGS_URL}/{account_id}/update",
@@ -722,7 +874,6 @@ async def test_update_keeps_password_and_changes_flags(
             "port": "993",
             "login": "box@example.ru",
             "password": "",
-            "auto_link": "1",
         },
     )
     assert response.status_code == 303, response.text
@@ -733,7 +884,6 @@ async def test_update_keeps_password_and_changes_flags(
     account = mail_settings.get_account(account_id)
     assert account is not None
     assert account.password == "secret"
-    assert account.auto_copy_to_case is False
 
     response = await client.get(f"{SETTINGS_URL}?edit={account_id}")
     assert response.status_code == 200
@@ -757,8 +907,6 @@ async def test_create_requires_available_folder(
             "password": "secret",
             "folder_kind": mail_settings.FOLDER_CUSTOM,
             "folder": "Работа/Rosreestr",
-            "auto_link": "1",
-            "auto_copy_to_case": "1",
         },
     )
     assert response.status_code == 400, response.text
@@ -785,7 +933,6 @@ async def test_create_without_check_saves_account(
             "password": "secret",
             "folder_kind": mail_settings.FOLDER_CUSTOM,
             "folder": "Работа/Rosreestr",
-            "auto_link": "1",
             "skip_check": "1",
         },
     )
@@ -820,7 +967,6 @@ async def test_update_requires_available_folder(
             "password": "",
             "folder_kind": mail_settings.FOLDER_CUSTOM,
             "folder": "Работа/Rosreestr",
-            "auto_link": "1",
         },
     )
     assert response.status_code == 400, response.text
@@ -896,8 +1042,13 @@ async def test_disabled_autolink_keeps_response_unlinked(
         port=993,
         login="portal@test",
         password="portal-secret",
+    )
+    mail_settings.save_processing_settings(
         auto_link=False,
         auto_copy_to_case=True,
+        rename_archive_members=False,
+        auto_check=True,
+        auto_check_minutes=mail_settings.DEFAULT_POLL_MINUTES,
     )
     async with session_maker() as db:
         response, created = await import_xml(db)
@@ -921,8 +1072,13 @@ async def test_autolink_without_copy_does_not_create_case_file(
         port=993,
         login="portal@test",
         password="portal-secret",
+    )
+    mail_settings.save_processing_settings(
         auto_link=True,
         auto_copy_to_case=False,
+        rename_archive_members=False,
+        auto_check=True,
+        auto_check_minutes=mail_settings.DEFAULT_POLL_MINUTES,
     )
     async with session_maker() as db:
         response, created = await import_xml(db)
@@ -947,8 +1103,13 @@ async def test_autolink_with_copy_creates_case_file(
         port=993,
         login="portal@test",
         password="portal-secret",
+    )
+    mail_settings.save_processing_settings(
         auto_link=True,
         auto_copy_to_case=True,
+        rename_archive_members=False,
+        auto_check=True,
+        auto_check_minutes=mail_settings.DEFAULT_POLL_MINUTES,
     )
     async with session_maker() as db:
         response, created = await import_xml(db)
@@ -1280,6 +1441,45 @@ async def test_sync_returns_busy_while_another_pass_runs(
         again = await rosreestr_response_service.sync_mailbox(db)
     assert again.busy is False
     assert calls
+
+
+# ------------------------------ Автопроверка почты по расписанию ---
+
+
+async def test_scheduler_uses_portal_auto_check_settings(
+    mail_settings_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Галка «Проверять почту автоматически» и «минут» управляют планировщиком."""
+    monkeypatch.setattr(mail_settings, "is_configured", lambda: True)
+    # Автопроверка выключена в настройках портала — планировщик не создаётся
+    mail_settings.save_processing_settings(
+        auto_link=True,
+        auto_copy_to_case=True,
+        rename_archive_members=False,
+        auto_check=False,
+        auto_check_minutes=15,
+    )
+    assert rosreestr_scheduler.start_scheduler() is None
+
+    # Без установленного APScheduler автоматика выключается с предупреждением
+    pytest.importorskip("apscheduler")
+
+    # Включена — задача создаётся с интервалом из поля «минут»
+    mail_settings.save_processing_settings(
+        auto_link=True,
+        auto_copy_to_case=True,
+        rename_archive_members=False,
+        auto_check=True,
+        auto_check_minutes=15,
+    )
+    scheduler = rosreestr_scheduler.start_scheduler()
+    assert scheduler is not None
+    try:
+        job = scheduler.get_job("rosreestr_mail")
+        assert job is not None
+        assert job.trigger.interval == timedelta(minutes=15)
+    finally:
+        rosreestr_scheduler.stop_scheduler(scheduler)
 
 
 

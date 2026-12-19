@@ -193,17 +193,19 @@ Portal/
 ├── scripts/seed_cases.py        демонстрационные дела для проверки реестра
 ├── scripts/drop_mojibake_cases.py  поиск/удаление дел с испорченной кодировкой
 ├── scripts/clear_cases.py       очистка реестра перед повторным экспортом
+├── scripts/clear_rosreestr.py   очистка раздела «Ответы из Росреестра»
 ├── scripts/start_pg.bat         поднять переносной PostgreSQL (зовут run.bat/start.bat)
 ├── scripts/stop_pg.bat          штатно остановить переносной PostgreSQL
 ├── docs/                        справка: memory_map.md, progress.md, modules/, changelog-archive/
 ├── desktop/                     настольная сборка: launcher.py, build.py, portal.spec, portal.iss
 ├── tests/                       pytest: conftest (база <portal>_test), test_cases, test_settings,
 │                                test_inheritance_export (импорт из .mdb), test_mail_settings,
-│                                test_rosreestr
+│                                test_rosreestr, test_clear_rosreestr
 ├── alembic.ini                  конфиг Alembic (DSN берётся из настроек портала)
 ├── requirements.txt             зафиксированные зависимости
 ├── run.bat                      запуск: venv, зависимости, .env, админ, сервер
 ├── clear_bd.bat                 очистка реестра наследственных дел (clear_cases.py)
+├── clear_rr.bat                 очистка раздела «Ответы из Росреестра» (clear_rosreestr.py)
 ├── README.md                    вход, роли, запуск, импорт наследственных дел
 ├── DB_ND.md                     поля базы наследственных дел Access (снимок 10.12.2026)
 ├── SetupCal.md                  инструкция подключения Google Календаря
@@ -250,14 +252,15 @@ Portal/
 | --- | --- | --- | --- | --- |
 | GET | `/` | все | `root` | `303` на `/dashboard` |
 | GET | `/dashboard` | авторизован | `dashboard` | `dashboard/index.html`; `?denied=1` — пояснение об отказе |
-| GET | `/files/archive-pdf` | авторизован | `files_routes.archive_pdf` | PDF из сохранённого файла (`application/pdf`, `Content-Disposition: inline`) по подписанной ссылке `?token=…`; `404` — подделанная или истёкшая ссылка, файла нет, PDF в архиве нет или он больше 32 МиБ |
+| GET | `/files/archive-pdf` | авторизован | `files_routes.archive_pdf` | PDF из сохранённого файла (`application/pdf`, `Content-Disposition: inline`) по подписанной ссылке `?token=…`; `404` — подделанная или истёкшая ссылка, файла нет, PDF в архиве нет, записи архива нет или он больше 32 МиБ |
 
-Ссылку для `/files/archive-pdf` строит `services/file_preview.preview_url(path)`
-(токен: срок + абсолютный путь, подпись HMAC-SHA256 на `SECRET_KEY`, TTL —
-час): раздел передаёт путь к своему файлу, подменить его в адресе нельзя.
-Маршрут отдаёт PDF из `.pdf` или из ZIP (обычный документ раньше служебного
-уведомления) и не знает, из какого раздела пришла ссылка, — порядок
-подключения в `docs/modules/file_preview.md`.
+Ссылку для `/files/archive-pdf` строит `services/file_preview.preview_url(path,
+member="")` (токен: срок + абсолютный путь [+ запись ZIP], подпись HMAC-SHA256
+на `SECRET_KEY`, TTL — час): раздел передаёт путь к своему файлу, подменить
+его (и запись архива) в адресе нельзя. `pdf_links(path)` даёт пары «подпись,
+адрес» на каждый PDF. Маршрут отдаёт PDF из `.pdf` или из ZIP (обычный
+документ раньше служебного уведомления) и не знает, из какого раздела пришла
+ссылка, — порядок подключения в `docs/modules/file_preview.md`.
 
 Обработчики ошибок: `401` → `/auth/login`, `403` → `/dashboard?denied=1`.
 
@@ -384,24 +387,31 @@ middleware tasks_menu_badge (GET, кроме /static) → request.state.tasks_ba
 
 ### Просмотр файла раздела (PDF во вкладке)
 
-1. В обработчике карточки получить путь к сохранённому файлу и ссылку:
-   `preview_url = file_preview.preview_url(path)` (`app/services/file_preview.py`)
-   — у ZIP сервис сам находит PDF (обычный документ раньше служебного
-   уведомления), отдельный `.pdf` берётся целиком; нет PDF или файла — `None`.
-2. Передать `preview_url` в `render()` и вывести ссылку на общий маршрут
+1. В обработчике карточки получить путь к сохранённому файлу и ссылки:
+   `preview_files = file_preview.pdf_links(path)` (`app/services/file_preview.py`)
+   — у ZIP сервис сам находит все PDF (обычный документ раньше служебного
+   уведомления), отдельный `.pdf` берётся целиком; нет PDF или файла — пустой
+   список. Одна ссылка — `file_preview.preview_url(path)` (адрес или `None`).
+2. Передать список в `render()` и вывести ссылку на общий маршрут
    `/files/archive-pdf` (`btn btn--ghost btn--icon`, макрос `icon_eye`,
-   `target="_blank" rel="noopener"`) только когда ссылка не `None`.
-   В карточке ответа Росреестра кнопка стоит перед подписью «Тип документа»
-   внутри её колонки (`case-field__label--action`, flex): ввод поля не
-   сдвигается и начинается на одной вертикали с остальными значениями карточки.
-3. В списке ссылки считают один раз на страницу — словарём `preview_urls`
-   (id строки → адрес) в `asyncio.to_thread`: оглавление каждого архива
-   читается один раз, а строки без PDF получают тире вместо кнопки.
-   Пример — `rosreestr_list` (`app/web/rosreestr_routes.py`): кнопка выводится
-   первым столбцом, перед «Получено», без заголовка (`<th aria-label="Просмотр">`).
+   `target="_blank" rel="noopener"`, `href` — адрес первого PDF) только когда
+   ссылки есть. PDF больше одного — кнопке `data-pdf-list="<id скрытого
+   списка>"`, рядом скрытый `ul.case-files[id]` со ссылками на каждый PDF,
+   на странице одно окно `dialog.modal.modal--pdf#pdf-list-dialog`
+   (`ul[data-pdf-list-items]`) и `js/pdf-list.js`: окно встаёт в левый верхний
+   угол кнопки (не помещается вниз — над кнопкой), строка открывает свой PDF
+   в новой вкладке. В карточке ответа Росреестра кнопка стоит перед подписью
+   «Тип документа» внутри её колонки (`case-field__label--action`, flex): ввод
+   поля не сдвигается и начинается на одной вертикали с остальными значениями.
+3. В списке ссылки считают один раз на страницу — словарём `preview_files`
+   (id строки → пункты «подпись, адрес») в `asyncio.to_thread`: оглавление
+   каждого архива читается один раз, а строки без PDF получают тире вместо
+   кнопки. Пример — `rosreestr_list` (`app/web/rosreestr_routes.py`):
+   `rosreestr_response_service.preview_files`, кнопка выводится первым
+   столбцом, перед «Получено», без заголовка (`<th aria-label="Просмотр">`).
    В блоке «Наследственное дело» поле «№ дела» шире на 40% (`case-field--num-40`).
-4. Свой маршрут разделу не нужен: путь защищён подписью в токене
-   (`SECRET_KEY`, срок 60 минут), доступ проверяет `CurrentUser`
+4. Свой маршрут разделу не нужен: путь и запись архива защищены подписью
+   в токене (`SECRET_KEY`, срок 60 минут), доступ проверяет `CurrentUser`
    в `app/web/files_routes.py`.
 
 ### Стили

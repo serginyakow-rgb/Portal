@@ -14,7 +14,7 @@ from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, unquote_plus, urlparse
 
 import pytest
 from httpx import AsyncClient
@@ -27,7 +27,12 @@ from sqlalchemy.ext.asyncio import (
 
 from app.adapters import mail_receiver, rosreestr_fingerprint
 from app.adapters.mail_receiver import MailAttachment, MailFetchResult
-from app.adapters.rosreestr_parser import ParseError, parse_attachment, pdf_document
+from app.adapters.rosreestr_parser import (
+    ParseError,
+    parse_attachment,
+    pdf_document,
+    rename_after_reg_members,
+)
 from app.adapters.rosreestr_rules import (
     DISPLAY_TITLES,
     DOC_TYPE_CADASTRAL,
@@ -44,7 +49,12 @@ from app.adapters.rosreestr_rules import (
 from app.models.case import Case
 from app.models.rosreestr import Property, RosreestrResponse
 from app.repositories import rosreestr_repository as repository
-from app.services import rosreestr_files, rosreestr_response_service
+from app.services import (
+    file_preview,
+    mail_settings,
+    rosreestr_files,
+    rosreestr_response_service,
+)
 
 API = "/api/v1/rosreestr"
 TEST_ARCHIVES = Path("Test")
@@ -312,6 +322,51 @@ def attachment(
         file_name=file_name,
         data=data,
     )
+
+
+# Служебное имя файлов комплекта выписки после регистрации (как в реальных
+# архивах): report-<uuid>-Vedomstvo-<дата>-<номер>-02-01[0]
+AFTER_REG_BASE = (
+    "report-1dbebe53-f93a-45eb-a570-81dd1dd6127f"
+    "-Vedomstvo-2026-12-17-351833-02-01[0]"
+)
+
+
+def after_reg_files(
+    xml: str,
+    base: str = AFTER_REG_BASE,
+    *,
+    roles: tuple[str, ...] = ("xml", "pdf", "xml.sig", "pdf.sig"),
+) -> dict[str, bytes]:
+    """Файлы комплекта выписки после регистрации под служебным именем.
+
+    ``roles`` — какие файлы комплекта положить в архив: по умолчанию все
+    четыре (XML, PDF, подписи обоих) — так архив приходит из почты.
+    """
+    templates = {
+        "xml": (".xml", xml.encode("utf-8")),
+        "pdf": (" ЭП.pdf", b"%PDF-1.7 print form"),
+        "xml.sig": (".xml.sig", b"xml-signature"),
+        "pdf.sig": (" ЭП.pdf.sig", b"pdf-signature"),
+    }
+    return {f"{base}{templates[role][0]}": templates[role][1] for role in roles}
+
+
+def with_recipient(xml: str, recipient: str | None) -> str:
+    """Выписка после регистрации с ``recipient_statement`` — ФИО получателя."""
+    if recipient is None:
+        return xml
+    return xml.replace(
+        "</extract_base_params_room>",
+        f"  <recipient_statement>{recipient}</recipient_statement>\n"
+        "</extract_base_params_room>",
+    )
+
+
+def archive_names(data: bytes) -> list[str]:
+    """Отсортированные имена файлов ZIP-архива."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return sorted(archive.namelist())
 
 
 async def import_xml(
@@ -584,6 +639,170 @@ def test_parse_zip_errors_and_warnings() -> None:
     )
     assert parsed.member == "a.xml"
     assert any("несколько XML" in warning for warning in parsed.warnings)
+
+
+def test_parse_zip_iterates_xml_until_type_found() -> None:
+    """Первый XML без типа пропускается: берётся следующий с известным типом."""
+    data = zip_bytes(
+        {
+            "a_unknown.xml": b"<unknown_root><item/></unknown_root>",
+            "b_spravka.xml": SPRAVKA_XML.encode("utf-8"),
+        }
+    )
+    parsed = parse_attachment("two.zip", data)
+    assert parsed.doc_type == DOC_TYPE_PERSON_RIGHTS
+    assert parsed.member == "b_spravka.xml"
+    assert parsed.person_fio == "Иванов Иван Иванович"
+    assert any("несколько XML" in warning for warning in parsed.warnings)
+    assert any("b_spravka.xml" in warning for warning in parsed.warnings)
+
+
+def test_parse_zip_skips_broken_xml_and_takes_next() -> None:
+    """Битый первый XML пропускается — тип определяется по следующему."""
+    data = zip_bytes(
+        {
+            "a_broken.xml": b"<broken",
+            "b_after_reg.xml": AFTER_REG_OLD_XML.encode("utf-8"),
+        }
+    )
+    parsed = parse_attachment("broken.zip", data)
+    assert parsed.doc_type == DOC_TYPE_RIGHTS_AFTER_REG
+    assert parsed.member == "b_after_reg.xml"
+    assert any(
+        "a_broken.xml" in w and "не удалось разобрать XML" in w
+        for w in parsed.warnings
+    )
+    assert any("несколько XML" in warning for warning in parsed.warnings)
+
+
+def test_parse_zip_unknown_types_pick_first_xml() -> None:
+    """Тип не определён ни у одного XML: берётся первый по алфавиту."""
+    data = zip_bytes(
+        {
+            "a.xml": b"<unknown_root><a/></unknown_root>",
+            "b.xml": b"<another_root><b/></another_root>",
+        }
+    )
+    parsed = parse_attachment("unknown.zip", data)
+    assert parsed.doc_type is None
+    assert parsed.member == "a.xml"
+    assert any("тип документа не определён" in w for w in parsed.warnings)
+    assert any(
+        "несколько XML" in w and "взят первый:" in w for w in parsed.warnings
+    )
+
+
+def test_parse_zip_all_xml_broken_is_error() -> None:
+    """Все XML битые — ошибка разбора, как у одиночного битого XML."""
+    data = zip_bytes({"a.xml": b"<broken", "b.xml": b"<also"})
+    with pytest.raises(ParseError, match="не удалось разобрать XML"):
+        parse_attachment("broken.zip", data)
+
+
+def test_rename_after_reg_members_uses_recipient_fio() -> None:
+    """Комплект из четырёх файлов получает имена по ФИО из recipient_statement."""
+    xml = with_recipient(AFTER_REG_OLD_XML, "Фомина Нина Федоровна")
+    # Секунды в ZIP хранятся с шагом 2 — 6 не округляется
+    data = zip_bytes(after_reg_files(xml), date_time=(2026, 12, 17, 9, 8, 6))
+    renamed = rename_after_reg_members(data)
+    assert renamed != data
+    assert archive_names(renamed) == [
+        "Фомина Нина Федоровна.pdf",
+        "Фомина Нина Федоровна.pdf.sig",
+        "Фомина Нина Федоровна.xml",
+        "Фомина Нина Федоровна.xml.sig",
+    ]
+    with zipfile.ZipFile(io.BytesIO(renamed)) as archive:
+        pdf = archive.read("Фомина Нина Федоровна.pdf")
+        info = archive.getinfo("Фомина Нина Федоровна.pdf")
+    assert pdf == b"%PDF-1.7 print form"
+    # Дата создания файла («Создан») сохраняется при пересборке архива
+    assert info.date_time == (2026, 12, 17, 9, 8, 6)
+    # Переименованный архив разбирается так же: тип, объект и дата на месте
+    parsed = parse_attachment("renamed.zip", renamed)
+    assert parsed.doc_type == DOC_TYPE_RIGHTS_AFTER_REG
+    assert parsed.member == "Фомина Нина Федоровна.xml"
+    assert parsed.archive_date == date(2026, 12, 17)
+    assert parsed.properties[0].cadastral_number == "02:59:000000:20"
+
+
+def test_rename_after_reg_members_new_format() -> None:
+    """Новый формат («Выписка после регистрации:») переименовывается так же."""
+    xml = with_recipient(AFTER_REG_NEW_XML, "Иванов Иван Иванович")
+    renamed = rename_after_reg_members(zip_bytes(after_reg_files(xml)))
+    assert archive_names(renamed) == [
+        "Иванов Иван Иванович.pdf",
+        "Иванов Иван Иванович.pdf.sig",
+        "Иванов Иван Иванович.xml",
+        "Иванов Иван Иванович.xml.sig",
+    ]
+    parsed = parse_attachment("new.zip", renamed)
+    assert parsed.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW
+
+
+def test_rename_after_reg_members_numbers_duplicates() -> None:
+    """Дубли ФИО в одном архиве нумеруются без пробела; регистр не важен."""
+    files: dict[str, bytes] = {}
+    files.update(
+        after_reg_files(
+            with_recipient(AFTER_REG_OLD_XML, "Иванов Иван Иванович"),
+            "report-aaa-Vedomstvo-2026-01-01-1-02-01[0]",
+        )
+    )
+    files.update(
+        after_reg_files(
+            with_recipient(AFTER_REG_OLD_XML, "ИВАНОВ ИВАН ИВАНОВИЧ"),
+            "report-bbb-Vedomstvo-2026-01-02-2-02-01[0]",
+        )
+    )
+    files["extra.txt"] = b"not a member"
+    renamed = rename_after_reg_members(zip_bytes(files))
+    assert archive_names(renamed) == [
+        "extra.txt",
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).pdf",
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).pdf.sig",
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).xml",
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).xml.sig",
+        "Иванов Иван Иванович.pdf",
+        "Иванов Иван Иванович.pdf.sig",
+        "Иванов Иван Иванович.xml",
+        "Иванов Иван Иванович.xml.sig",
+    ]
+
+
+def test_rename_after_reg_members_strips_notary_role() -> None:
+    """Хвост «, нотариус» в recipient_statement не попадает в имя файла."""
+    xml = with_recipient(AFTER_REG_OLD_XML, "Иняков Сергей Владимирович, нотариус")
+    renamed = rename_after_reg_members(zip_bytes(after_reg_files(xml)))
+    assert "Иняков Сергей Владимирович.xml" in archive_names(renamed)
+    assert not any("нотариус" in name for name in archive_names(renamed))
+
+
+def test_rename_after_reg_members_without_fio_keeps_archive() -> None:
+    """В XML нет recipient_statement — архив возвращается без изменений."""
+    data = zip_bytes(after_reg_files(AFTER_REG_OLD_XML))
+    assert rename_after_reg_members(data) == data
+
+
+def test_rename_after_reg_members_skips_incomplete_set() -> None:
+    """Нет всех четырёх файлов комплекта — набор не переименовывается."""
+    xml = with_recipient(AFTER_REG_OLD_XML, "Иванов Иван Иванович")
+    for roles in (
+        ("xml", "pdf", "pdf.sig"),
+        ("xml", "xml.sig", "pdf"),
+        ("pdf", "xml.sig", "pdf.sig"),
+        ("xml",),
+    ):
+        data = zip_bytes(after_reg_files(xml, roles=roles))
+        assert rename_after_reg_members(data) == data, roles
+
+
+def test_rename_after_reg_members_returns_raw_for_bad_input() -> None:
+    """Не ZIP и битый архив возвращаются как есть."""
+    raw = b"not a zip at all"
+    assert rename_after_reg_members(raw) == raw
+    broken = b"PK\x03\x04broken"
+    assert rename_after_reg_members(broken) == broken
 
 
 def test_parse_document_date_from_member_name() -> None:
@@ -881,6 +1100,55 @@ async def test_import_is_idempotent(
         assert created_again is False
         assert first.id == second.id
         assert await repository.count_responses(db) == 1
+
+
+async def test_import_renames_after_reg_archive_by_setting(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """Галка rename_archive_members переписывает архив выписки после регистрации.
+
+    Пока галка выключена, сохранённый архив остаётся как пришёл из почты;
+    включённая галка переписывает его с именами файлов по ФИО получателя.
+    Повтор письма при этом ловится по исходному вложению, а не по
+    переименованному архиву.
+    """
+    xml = with_recipient(AFTER_REG_OLD_XML, "Фомина Нина Федоровна")
+    data = zip_bytes(after_reg_files(xml))
+    async with session_maker() as db:
+        response, created = await rosreestr_response_service.import_attachment(
+            db, attachment("Выписка.zip", data, "after-reg-off")
+        )
+        assert created is True
+        assert response.doc_type == DOC_TYPE_RIGHTS_AFTER_REG
+        stored = Path(response.stored_path or "").read_bytes()
+    assert archive_names(stored) == sorted(after_reg_files(xml))
+
+    mail_settings.save_processing_settings(
+        auto_link=True,
+        auto_copy_to_case=True,
+        rename_archive_members=True,
+        auto_check=True,
+        auto_check_minutes=mail_settings.DEFAULT_POLL_MINUTES,
+    )
+    async with session_maker() as db:
+        renamed, created = await rosreestr_response_service.import_attachment(
+            db, attachment("Выписка 2.zip", data, "after-reg-on")
+        )
+        assert created is True
+        names = archive_names(Path(renamed.stored_path or "").read_bytes())
+    assert names == [
+        "Фомина Нина Федоровна.pdf",
+        "Фомина Нина Федоровна.pdf.sig",
+        "Фомина Нина Федоровна.xml",
+        "Фомина Нина Федоровна.xml.sig",
+    ]
+    # Повтор того же письма: строка не создаётся, архив не переписывается заново
+    async with session_maker() as db:
+        again, created = await rosreestr_response_service.import_attachment(
+            db, attachment("Выписка 2.zip", data, "after-reg-on")
+        )
+        assert created is False
+        assert again.id == renamed.id
 
 
 async def test_import_saves_content_hashes_and_delete_frees_them(
@@ -2883,8 +3151,10 @@ async def test_html_list_detail_and_case_tab(
     assert "Объекты недвижимости" not in detail.text
     assert "02:59:000000:1" in detail.text
     assert "Отвязать" in detail.text
-    # В карточке тип показан стандартным названием, а не внутренним ключом
-    assert 'value="Справка о правах отдельного лица"' in detail.text
+    # Поле «Тип документа» из карточки убрано: тип остаётся в БД и в списке,
+    # в карточке его нет — ни стандартным названием, ни внутренним ключом
+    assert "Тип документа" not in detail.text
+    assert 'value="Справка о правах отдельного лица"' not in detail.text
     # Заголовок карточки — заголовок типа и ФИО полностью
     assert (
         '<h1 class="panel__title">'
@@ -3129,6 +3399,9 @@ async def test_case_rosreestr_tab_preview_buttons(
     # Ответ без сохранённого архива: ни одной кнопки, тире
     assert by_id[lost_id][0].strip() == "—"
 
+    # Один PDF в архиве — окна выбора файла нет: глаз открывает файл сразу
+    assert "data-pdf-list=" not in tab.text
+
 
 async def test_html_detail_pdf_preview_button(
     storage: Path,
@@ -3143,6 +3416,18 @@ async def test_html_detail_pdf_preview_button(
     У архива без PDF остаётся только скачивание (глаз вёл бы в 404), у ответа
     без сохранённого архива нет ни одной кнопки.
     """
+
+    def doc_row_of(text: str) -> str:
+        """Первая строка блока «Документ»: от .case-row с «Датой» до «Адреса объекта».
+
+        Следующей строки .case-row у ответа без привязанного дела нет (блок
+        «Наследственное дело» пуст), поэтому границу строки задаёт идущее
+        следом поле «Адрес объекта».
+        """
+        date_at = text.index("<span>&nbsp;&nbsp;Дата</span>")
+        row_at = text.rindex('class="case-row"', 0, date_at)
+        return text[row_at:text.index("Адрес объекта", date_at)]
+
     pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
     data = zip_bytes(
         {
@@ -3167,28 +3452,33 @@ async def test_html_detail_pdf_preview_button(
 
     page = await client.get(f"/rosreestr/{with_pdf_id}")
     assert page.status_code == 200
-    assert "Тип документа" in page.text
+    # Поле «Тип документа» из карточки убрано: тип остаётся в БД и в списке
+    assert "Тип документа" not in page.text
     assert 'title="Просмотр документа (PDF файл из ответа)"' in page.text
     assert 'target="_blank"' in page.text
+    # Один PDF в архиве — окна выбора файла нет: глаз открывает файл сразу
+    assert "data-pdf-list=" not in page.text
+    assert 'id="pdf-list-detail"' not in page.text
     # Кнопки — в колонке подписи «Дата», перед надписью: сначала глаз, затем
-    # скачивание; за «Датой» идёт «Тип документа». Поле «Дата» шириной как
-    # «Кадастровый номер» (case-field--doc), «Тип документа» — тот же --grow,
-    # что у «Типа объекта»; отдельными элементами строки кнопки не стоят
-    # и поля не сдвигают
-    label_at = page.text.index("Тип документа")
-    row_at = page.text.rindex('class="case-row"', 0, label_at)
-    doc_row = page.text[row_at:page.text.index('class="case-row"', label_at)]
+    # скачивание; в той же строке за «Датой» идут «Кадастровый номер» и
+    # «Тип объекта». Поле «Дата» уже на 25% — case-field--date (118px вместо
+    # 152px у case-field--doc), «Кадастровый номер» — case-field--doc,
+    # «Тип объекта» — тот же --grow; отдельными элементами строки кнопки
+    # не стоят и поля не сдвигают
+    doc_row = doc_row_of(page.text)
     assert 'class="case-field__label case-field__label--action"' in doc_row
+    assert 'class="case-field case-field--date"' in doc_row
     assert 'class="case-field case-field--doc"' in doc_row
     assert 'class="case-field case-field--grow"' in doc_row
     assert "case-card__actions" not in doc_row
     assert f'class="mono" value="{date_shown}"' in doc_row
     assert (
-        doc_row.index('class="case-field case-field--doc"')
+        doc_row.index('class="case-field case-field--date"')
         < doc_row.index('title="Просмотр документа (PDF файл из ответа)"')
         < doc_row.index(f'href="/rosreestr/{with_pdf_id}/download"')
         < doc_row.index("<span>&nbsp;&nbsp;Дата</span>")
-        < doc_row.index("Тип документа")
+        < doc_row.index("Кадастровый номер")
+        < doc_row.index("Тип объекта")
     )
     assert doc_row.count('class="btn btn--ghost btn--icon"') == 2
     assert 'title="Скачать архив"' in doc_row
@@ -3204,11 +3494,7 @@ async def test_html_detail_pdf_preview_button(
     empty = await client.get(f"/rosreestr/{without_pdf_id}")
     assert empty.status_code == 200
     assert "Просмотр документа (PDF файл из ответа)" not in empty.text
-    empty_label_at = empty.text.index("Тип документа")
-    empty_doc_row = empty.text[
-        empty.text.rindex('class="case-row"', 0, empty_label_at):
-        empty.text.index('class="case-row"', empty_label_at)
-    ]
+    empty_doc_row = doc_row_of(empty.text)
     assert f'href="/rosreestr/{without_pdf_id}/download"' in empty_doc_row
     assert 'title="Скачать архив"' in empty_doc_row
     assert "<span>&nbsp;&nbsp;Дата</span>" in empty_doc_row
@@ -3216,14 +3502,117 @@ async def test_html_detail_pdf_preview_button(
     # Без сохранённого архива кнопок в подписи «Дата» нет
     lost_page = await client.get(f"/rosreestr/{lost_id}")
     assert lost_page.status_code == 200
-    lost_label_at = lost_page.text.index("Тип документа")
-    lost_doc_row = lost_page.text[
-        lost_page.text.rindex('class="case-row"', 0, lost_label_at):
-        lost_page.text.index('class="case-row"', lost_label_at)
-    ]
+    lost_doc_row = doc_row_of(lost_page.text)
     assert "/download" not in lost_doc_row
     assert "btn--icon" not in lost_doc_row
     assert "<span>&nbsp;&nbsp;Дата</span>" in lost_doc_row
+
+
+def test_zip_members_lists_files_without_directories(tmp_path: Path) -> None:
+    """Список файлов архива: только элементы, каталоги пропущены.
+
+    Битый файл и отсутствие пути — пустой список: карточка покажет подсказку
+    вместо списка, а не упадёт с ошибкой.
+    """
+    archive = tmp_path / "archive.zip"
+    archive.write_bytes(
+        zip_bytes(
+            {
+                "report.xml": b"<xml/>",
+                "folder/": b"",
+                "folder/readme.txt": b"text",
+            }
+        )
+    )
+    assert rosreestr_files.zip_members(archive) == [
+        "report.xml",
+        "folder/readme.txt",
+    ]
+    assert rosreestr_files.zip_members(None) == []
+    broken = tmp_path / "broken.zip"
+    broken.write_bytes(b"not a zip")
+    assert rosreestr_files.zip_members(broken) == []
+
+
+async def test_html_detail_archive_files_list(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Под блоком «Наследственное дело» — список файлов сохранённого архива.
+
+    Имена берутся из оглавления ZIP в порядке архива; подписи .sig тоже
+    показаны — это содержимое архива. У «голого» XML архив — сам файл,
+    поэтому пункт один — имя, сохранённое при импорте. Без сохранённого
+    файла блока нет (как нет и кнопок скачивания).
+    """
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    members = [
+        "report-1234-Vedomstvo-2026-01-15-398296-02-01[0].xml",
+        "report-1234-Vedomstvo-2026-01-15-398296-02-01[0].xml.sig",
+        "report-1234-Vedomstvo-2026-01-15-398296-02-01[0] ЭП.pdf",
+        "report-1234-Vedomstvo-2026-01-15-398296-02-01[0] ЭП.pdf.sig",
+    ]
+    data = zip_bytes(
+        {
+            members[0]: SPRAVKA_XML.encode("utf-8"),
+            members[1]: b"sig-xml",
+            members[2]: pdf,
+            members[3]: b"sig-pdf",
+        }
+    )
+    raw_name = "report-5678-Vedomstvo-2026-01-16-398296-02-01[0].xml"
+    async with session_maker() as db:
+        zipped, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip", data
+            ),
+        )
+        # «Голый» XML: архив — сам файл, список из одного имени
+        raw, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                raw_name,
+                land_extract("extract_about_property_land").encode("utf-8"),
+                "test-message-raw",
+            ),
+        )
+        lost, _ = await import_xml(db, SPRAVKA_XML, message_id="test-message-lost")
+        zipped_id, raw_id, lost_id = zipped.id, raw.id, lost.id
+        lost.stored_path = None
+        await db.commit()
+
+    title = '<div class="case-card__title">Файлы архива</div>'
+    page = await client.get(f"/rosreestr/{zipped_id}")
+    assert page.status_code == 200
+    # Блок «Файлы архива» — под «Наследственным делом», перед «Запись создана»
+    assert (
+        page.text.index("Наследственное дело")
+        < page.text.index(title)
+        < page.text.index("Запись создана")
+    )
+    files_html = page.text.split(title, 1)[1].split("</ul>", 1)[0]
+    # Строки списка — имена записей ZIP в порядке архива, включая подписи
+    assert files_html.count('<li class="case-files__item">') == len(members)
+    positions = [files_html.index(name) for name in members]
+    assert positions == sorted(positions)
+    for name in members:
+        assert f'<span class="case-files__name">{name}</span>' in files_html
+    # Файлы только перечислены: ссылок и кнопок в списке нет
+    assert "href=" not in files_html
+    assert "btn" not in files_html
+
+    raw_page = await client.get(f"/rosreestr/{raw_id}")
+    assert raw_page.status_code == 200
+    raw_html = raw_page.text.split(title, 1)[1].split("</ul>", 1)[0]
+    assert raw_html.count('<li class="case-files__item">') == 1
+    assert f'<span class="case-files__name">{raw_name}</span>' in raw_html
+
+    # Без сохранённого архива блока нет
+    lost_page = await client.get(f"/rosreestr/{lost_id}")
+    assert lost_page.status_code == 200
+    assert title not in lost_page.text
 
 
 async def test_html_list_pdf_preview_column(
@@ -3297,12 +3686,111 @@ async def test_html_list_pdf_preview_column(
 
     assert 'title="Просмотр документа (PDF файл из ответа)"' in page.text
     assert 'target="_blank"' in page.text
+    # Один PDF в архиве — окна выбора файла нет: глаз открывает файл сразу
+    assert "data-pdf-list=" not in page.text
     token = page.text.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
 
     opened = await client.get(f"/files/archive-pdf?token={token}")
     assert opened.status_code == 200
     assert opened.headers["content-type"] == "application/pdf"
     assert opened.content == pdf
+
+
+async def test_pdf_list_popup_for_several_pdfs(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Архив с двумя PDF: глаз открывает окно со списком файлов у кнопки.
+
+    Кнопка несёт data-pdf-list с id скрытого списка, в котором по ссылке
+    на каждый PDF архива — документ раньше уведомления (тот же порядок,
+    что у списка файлов). Ссылки ведут на общий маршрут и отдают именно
+    свой PDF. Окно #pdf-list-dialog одно на страницу, строки в него
+    переносит js/pdf-list.js. То же в списке ответов, в карточке ответа
+    и на вкладке «Росреестр» карточки дела.
+    """
+    case = await create_case(client)
+    doc = b"%PDF-1.4\ndocument\n%%EOF\n"
+    notice = b"%PDF-1.4\nnotice\n%%EOF\n"
+    labels = [
+        "Документ 02-59-0000000-1 ЭП",
+        "Уведомление о получении ответа 15.01.2026 ЭП",
+    ]
+    data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            f"{labels[0]}.pdf": doc,
+            f"{labels[1]}.pdf": notice,
+        }
+    )
+    async with session_maker() as db:
+        response, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip", data
+            ),
+        )
+        response_id = response.id
+
+    def links_of(text: str, list_id: str) -> list[tuple[str, str]]:
+        """Ссылки скрытого списка PDF: пары «адрес, подпись»."""
+        hidden = text.split(f' id="{list_id}" hidden>', 1)[1].split("</ul>", 1)[0]
+        return re.findall(
+            r'<a class="table__link" href="([^"]+)" target="_blank" rel="noopener">'
+            r"([^<]+)</a>",
+            hidden,
+        )
+
+    # Список ответов: кнопка-глаз, скрытый список и окно на странице
+    listing = await client.get("/rosreestr/")
+    assert listing.status_code == 200
+    list_id = f"pdf-list-{response_id}"
+    assert f'data-pdf-list="{list_id}"' in listing.text
+    assert 'id="pdf-list-dialog"' in listing.text
+    assert 'data-pdf-list-items' in listing.text
+    assert "js/pdf-list.js?v=1" in listing.text
+    links = links_of(listing.text, list_id)
+    assert [label for _, label in links] == labels
+    assert f'href="{links[0][0]}"' in listing.text
+    opened = []
+    for url, _ in links:
+        assert url.startswith("/files/archive-pdf?token=")
+        page = await client.get(url)
+        assert page.status_code == 200
+        opened.append(page.content)
+    assert opened == [doc, notice]
+
+    # Карточка ответа: свой скрытый список, то же окно
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert 'data-pdf-list="pdf-list-detail"' in detail.text
+    assert 'id="pdf-list-dialog"' in detail.text
+    assert "js/pdf-list.js?v=1" in detail.text
+    detail_links = links_of(detail.text, "pdf-list-detail")
+    assert [label for _, label in detail_links] == labels
+    assert f'href="{detail_links[0][0]}"' in detail.text
+
+    # Вкладка «Росреестр» карточки дела: строки ответа — тот же список
+    tab = await client.get(f"/cases/{case['id']}?tab=rosreestr")
+    assert tab.status_code == 200
+    assert f'data-pdf-list="{list_id}"' in tab.text
+    assert 'id="pdf-list-dialog"' in tab.text
+    assert "js/pdf-list.js?v=1" in tab.text
+    tab_links = links_of(tab.text, list_id)
+    assert [label for _, label in tab_links] == labels
+
+    # Токен подписан заново со свежей меткой времени, поэтому адреса строк
+    # не совпадают буквально — сверяем, на какой файл и запись архива ведёт
+    # каждая ссылка: вкладка дела показывает те же PDF, что и список ответов
+    def targets(pairs: list[tuple[str, str]]) -> list[tuple[Path, str] | None]:
+        return [
+            file_preview.verify_target(url.split("token=", 1)[1])
+            for url, _ in pairs
+        ]
+
+    assert targets(tab_links) == targets(links)
+    assert all(targets(tab_links))
 
 
 async def test_html_list_download_button(
@@ -3965,3 +4453,46 @@ async def test_html_upload_rejects_foreign_file(
     assert "error=" in empty.headers["location"]
 
 
+async def test_html_upload_reports_busy_while_import_runs(
+    db_engine: AsyncEngine,
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+) -> None:
+    """Загрузка, пришедшая на идущий импорт, получает баннер и не пишет ответ.
+
+    Advisory-lock PostgreSQL общий для проверки почты и загрузки ZIP/XML:
+    пока импорт ведёт другой проход (планировщик, соседняя вкладка или
+    загрузка в соседней вкладке), «Загрузить ZIP» файлы не обрабатывает —
+    раздел показывает баннер «Загрузка файлов уже идёт», сервис отдаёт
+    ``busy=True``. После освобождения блокировки тот же файл импортируется.
+    """
+    data = zip_bytes({"report.xml": SPRAVKA_XML.encode("utf-8")})
+    files = [("files", ("result.zip", data, "application/zip"))]
+    async with db_engine.connect() as conn:
+        await conn.execute(
+            text("SELECT pg_advisory_lock(:key)"),
+            {"key": rosreestr_response_service.MAIL_SYNC_LOCK_KEY},
+        )
+        busy = await client.post("/rosreestr/upload", files=files)
+        async with session_maker() as db:
+            direct = await rosreestr_response_service.import_files(
+                db, [("result.zip", data)]
+            )
+    assert direct.busy is True
+    assert direct.scanned == 0
+    assert direct.added == 0
+    assert busy.status_code == 303
+    location = busy.headers["location"]
+    assert "uploaded=1" not in location
+    assert "added=" not in location
+    assert "Загрузка файлов уже идёт" in unquote_plus(location)
+    assert "повторите" in unquote_plus(location)
+    async with session_maker() as db:
+        assert await repository.count_responses(db) == 0
+
+    ok = await client.post("/rosreestr/upload", files=files)
+    assert ok.status_code == 303
+    assert "added=1" in ok.headers["location"]
+    async with session_maker() as db:
+        assert await repository.count_responses(db) == 1

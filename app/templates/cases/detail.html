@@ -194,11 +194,15 @@
             {# Те же кнопки, что в списке «Ответы из Росреестра»: глаз открывает
                PDF из сохранённого архива (/files/archive-pdf, ссылка подписана
                и живёт час), стрелка скачивает архив (/rosreestr/{id}/download).
+               Если в архиве несколько PDF, глаз открывает окно со списком
+               файлов у кнопки (data-pdf-list + скрытый список, js/pdf-list.js).
                Кнопок нет — тире #}
             <td class="table__actions">
-              {% if preview_urls.get(item.id) %}
-              <a class="btn btn--ghost btn--icon" href="{{ preview_urls.get(item.id) }}"
+              {% set pdfs = preview_files.get(item.id) or [] %}
+              {% if pdfs %}
+              <a class="btn btn--ghost btn--icon" href="{{ pdfs[0][1] }}"
                  target="_blank" rel="noopener"
+                 {% if pdfs|length > 1 %}data-pdf-list="pdf-list-{{ item.id }}"{% endif %}
                  title="Просмотр документа (PDF файл из ответа)"
                  aria-label="Просмотр документа: {{ item.display_name or item.file_name }}">{{ icon_eye(16) }}</a>
               {% endif %}
@@ -207,7 +211,7 @@
                  title="Скачать архив"
                  aria-label="Скачать архив: {{ item.display_name or item.file_name }}">{{ icon_download(16) }}</a>
               {% endif %}
-              {% if not preview_urls.get(item.id) and not item.stored_path %}—{% endif %}
+              {% if not pdfs and not item.stored_path %}—{% endif %}
             </td>
             {# Дата документа — та же, что в столбце «Дата» списка ответов
                (/rosreestr/): момент получения ответа, формат ДД.ММ.ГГГГ #}
@@ -225,6 +229,20 @@
         </tbody>
       </table>
     </div>
+    {# Списки PDF для окна выбора файла: у ответа с несколькими PDF кнопка-глаз
+       несёт data-pdf-list с id этого скрытого списка, а js/pdf-list.js
+       переносит строки в окно #pdf-list-dialog и ставит его в левый верхний
+       угол нажатой кнопки #}
+    {% for item in responses %}
+    {% set pdfs = preview_files.get(item.id) or [] %}
+    {% if pdfs|length > 1 %}
+    <ul class="case-files" id="pdf-list-{{ item.id }}" hidden>
+      {% for name, url in pdfs %}
+      <li class="case-files__item"><a class="table__link" href="{{ url }}" target="_blank" rel="noopener">{{ name }}</a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% endfor %}
     {% else %}
     <p class="panel__hint">
       К делу пока не привязано ни одного ответа. Ответы принимаются
@@ -416,6 +434,14 @@
   {% endif %}
 </section>
 
+{# Окно «PDF-файлы архива»: открывается кнопкой «Просмотр документа» на
+   вкладке «Росреестр», когда в архиве ответа несколько PDF; строки-ссылки
+   (в новую вкладку) переносит js/pdf-list.js. Одно на страницу — кнопка
+   каждого ответа передаёт свой скрытый список через data-pdf-list #}
+<dialog class="modal modal--pdf" id="pdf-list-dialog" aria-label="PDF-файлы архива">
+  <ul class="case-files" data-pdf-list-items></ul>
+</dialog>
+
 {# Окно подтверждения удаления — своё, а не window.confirm(): у браузерного
    окна сверху печатается служебная строка «Подтвердите действие на сайте».
    Показывает его js/cases.js для форм с data-confirm. #}
@@ -431,4 +457,6 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', path='js/cases.js') }}?v=5"></script>
+{# Окно со списком PDF у кнопки «Просмотр документа» на вкладке «Росреестр» #}
+<script src="{{ url_for('static', path='js/pdf-list.js') }}?v=1"></script>
 {% endblock %}

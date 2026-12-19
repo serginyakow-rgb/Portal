@@ -1,9 +1,11 @@
 """Разбор ZIP/XML Росреестра: тип документа, наследодатель и объекты.
 
 Вход — байты вложения из письма и его имя. ZIP может содержать несколько
-XML: берётся первый по алфавиту, остальные дают предупреждение. «Голый» XML
-поддерживается так же, как архив. Лимиты повторяют правила: 64 МиБ на файл,
-256 МиБ на XML внутри архива.
+XML: они перебираются по алфавиту, пока не определится тип документа; битые
+и слишком большие файлы пропускаются. Если тип не определён ни у одного,
+берётся первый успешно разобранный, а о выборе среди нескольких XML парсер
+предупреждает. «Голый» XML поддерживается так же, как архив. Лимиты
+повторяют правила: 64 МиБ на файл, 256 МиБ на XML внутри архива.
 
 Тип документа определяется по корневому тегу. У выписок о правах
 (``extract_base_params_*``) корень один, но приходят они в трёх видах,
@@ -37,6 +39,15 @@ XML: берётся первый по алфавиту, остальные да�
 :func:`pdf_document` отдаёт имя PDF без служебных частей и дату создания
 файла — по ним раздел называет документ «Уведомление о получении ответа: …».
 
+Выписка после регистрации приходит комплектом из четырёх файлов с одним
+служебным именем (``report-…-02-01[0].xml``, ``… ЭП.pdf``, ``… .xml.sig``,
+``… ЭП.pdf.sig``). :func:`rename_after_reg_members` переименовывает такой
+комплект по ФИО получателя из ``recipient_statement`` XML: ``ФИО.xml``,
+``ФИО.pdf``, ``ФИО.xml.sig``, ``ФИО.pdf.sig``; повторные имена
+нумеруются «ФИО(1)». Функция только переписывает ZIP и о настройках не
+знает: включает переименование сервис импорта по галке
+``rename_archive_members``.
+
 Парсер ничего не пишет в БД и не знает про HTTP: его результат — неизменяемые
 dataclass-объекты.
 """
@@ -52,10 +63,13 @@ from xml.etree import ElementTree as ET
 
 from app.adapters.rosreestr_fingerprint import REPORT_PREFIX_RE
 from app.adapters.rosreestr_rules import (
+    DOC_TYPE_RIGHTS_AFTER_REG,
+    DOC_TYPE_RIGHTS_AFTER_REG_NEW,
     classify_document,
     display_name,
     strip_address_prefix,
 )
+from app.core.case_folder import clean_name
 
 # Лимиты из правил Росреестра: защита от zip-бомб
 MAX_ZIP_BYTES = 64 * 1024 * 1024
@@ -91,6 +105,19 @@ PDF_FILE_PREFIX = "Документ"
 # Служебные части имени PDF: «report-<uuid>-» (константа отпечатков) и хвост
 # « ЭП» — отметка подписи; в имени документа их нет
 PDF_SIGN_TAIL_RE = re.compile(r"\s+ЭП$", re.IGNORECASE)
+
+# Выписки после регистрации (старый и новый формат): их архив сервис импорта
+# переименовывает по ФИО получателя (``rename_after_reg_members``)
+AFTER_REG_DOC_TYPES = frozenset(
+    {DOC_TYPE_RIGHTS_AFTER_REG, DOC_TYPE_RIGHTS_AFTER_REG_NEW}
+)
+# Тег ФИО получателя: прямой ребёнок корня, «Иванов Иван Иванович»; у справок
+# встречается «Иванов Иван Иванович, нотариус» — после запятой не ФИО
+RECIPIENT_TAG = "recipient_statement"
+# Четыре роли файлов комплекта выписки после регистрации
+AFTER_REG_ROLES = ("xml", "pdf", "xml.sig", "pdf.sig")
+# Хвост отметки подписи PDF в имени файла архива: «… ЭП.pdf»
+PDF_SIGN_TAIL = " эп"
 
 
 class ParseError(Exception):
@@ -576,53 +603,27 @@ def _extract_properties(
     return properties
 
 
-def _read_zip_xml(data: bytes) -> tuple[bytes, str, date | None, tuple[str, ...]]:
-    """Достаёт первый по алфавиту XML из ZIP; остальные дают предупреждение.
-
-    Кроме содержимого и имени возвращается дата создания файла в архиве
-    (``date_time`` записи ZIP — свойства «Создан»): она заполняет «Получено».
-    """
-    try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
-        raise ParseError(f"не удалось открыть ZIP: {exc}") from exc
-    with archive:
-        members = sorted(
-            (
-                info
-                for info in archive.infolist()
-                if not info.is_dir() and info.filename.lower().endswith(".xml")
-            ),
-            key=lambda info: info.filename,
-        )
-        if not members:
-            raise ParseError("в архиве нет XML-файлов")
-        member = members[0]
-        if member.file_size > MAX_XML_BYTES:
-            raise ParseError(f"XML слишком большой: {member.file_size} байт")
-        warnings: list[str] = []
-        if len(members) > 1:
-            warnings.append(
-                f"в архиве несколько XML-файлов ({len(members)}), "
-                f"взят первый: {member.filename}"
-            )
-        try:
-            return (
-                archive.read(member),
-                member.filename,
-                _archive_date(member),
-                tuple(warnings),
-            )
-        except (OSError, RuntimeError) as exc:
-            raise ParseError(f"не удалось прочитать XML из ZIP: {exc}") from exc
+def _zip_xml_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    """XML-записи архива по алфавиту — кандидаты на разбор."""
+    return sorted(
+        (
+            info
+            for info in archive.infolist()
+            if not info.is_dir() and info.filename.lower().endswith(".xml")
+        ),
+        key=lambda info: info.filename,
+    )
 
 
 def parse_attachment(file_name: str, data: bytes) -> ParsedDocument:
     """Разбирает вложение: ZIP или «голый» XML.
 
     ``ParseError`` — файл пустой, больше лимита, битый ZIP/XML или в архиве
-    нет XML. Неизвестный корень ошибкой не считается: тип остаётся None,
-    документ уходит в ручную разметку.
+    нет XML. Если XML в архиве несколько, они перебираются по алфавиту,
+    пока не определится тип документа: битые и слишком большие файлы
+    пропускаются. Когда тип не определён ни у одного, берётся первый
+    успешно разобранный. Неизвестный корень ошибкой не считается: тип
+    остаётся None, документ уходит в ручную разметку.
     """
     name = (file_name or "attachment").strip() or "attachment"
     if not data:
@@ -630,26 +631,74 @@ def parse_attachment(file_name: str, data: bytes) -> ParsedDocument:
     if len(data) > MAX_ZIP_BYTES:
         raise ParseError(f"файл слишком большой: {len(data)} байт")
 
-    warnings: list[str] = []
-    member = ""
-    archive_date: date | None = None
+    problems: list[str] = []
+    members: list[zipfile.ZipInfo] = []
+    raw: list[tuple[bytes, zipfile.ZipInfo | None]] = []
     if data[:2] == b"PK":
-        xml, member, archive_date, zip_warnings = _read_zip_xml(data)
-        warnings.extend(zip_warnings)
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile as exc:
+            raise ParseError(f"не удалось открыть ZIP: {exc}") from exc
+        with archive:
+            members = _zip_xml_members(archive)
+            if not members:
+                raise ParseError("в архиве нет XML-файлов")
+            for info in members:
+                label = f"{info.filename}: " if len(members) > 1 else ""
+                if info.file_size > MAX_XML_BYTES:
+                    problems.append(
+                        f"{label}XML слишком большой: {info.file_size} байт"
+                    )
+                    continue
+                try:
+                    raw.append((archive.read(info), info))
+                except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+                    problems.append(f"{label}не удалось прочитать XML из ZIP: {exc}")
     else:
-        xml = data
-        if len(xml) > MAX_XML_BYTES:
-            raise ParseError(f"XML слишком большой: {len(xml)} байт")
+        if len(data) > MAX_XML_BYTES:
+            raise ParseError(f"XML слишком большой: {len(data)} байт")
+        raw.append((data, None))
 
-    try:
-        root = ET.fromstring(xml)
-    except ET.ParseError as exc:
-        raise ParseError(f"не удалось разобрать XML: {exc}") from exc
-
-    root_tag = _local(root.tag) or ""
-    doc_type, method = classify_document(
-        root_tag, _document_paths(root), tuple(root.attrib)
+    # Кандидаты в порядке алфавита: первый с определённым типом и есть выбор;
+    # если тип не определился ни у кого — остаётся первый разобранный
+    candidates: list[tuple[ET.Element, str, str | None, str, str, date | None]] = []
+    for xml, info in raw:
+        member = info.filename if info is not None else ""
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError as exc:
+            label = f"{member}: " if len(members) > 1 and member else ""
+            problems.append(f"{label}не удалось разобрать XML: {exc}")
+            continue
+        root_tag = _local(root.tag) or ""
+        doc_type, method = classify_document(
+            root_tag, _document_paths(root), tuple(root.attrib)
+        )
+        archive_date = _archive_date(info) if info is not None else None
+        candidates.append((root, root_tag, doc_type, method, member, archive_date))
+        if doc_type is not None:
+            break
+    if not candidates:
+        raise ParseError(problems[0] if problems else "не удалось разобрать XML")
+    typed = [item for item in candidates if item[2] is not None]
+    root, root_tag, doc_type, method, member, archive_date = (
+        typed[0] if typed else candidates[0]
     )
+
+    warnings: list[str] = []
+    if len(members) > 1:
+        if member == members[0].filename:
+            warnings.append(
+                f"в архиве несколько XML-файлов ({len(members)}), "
+                f"взят первый: {member}"
+            )
+        else:
+            warnings.append(
+                f"в архиве несколько XML-файлов ({len(members)}), "
+                f"взят первый с определённым типом: {member}"
+            )
+    if problems:
+        warnings.append("пропущены XML-файлы: " + "; ".join(problems))
     if doc_type is None:
         warnings.append("тип документа не определён")
     person_fio, person_birth_date = _extract_person(root)
@@ -666,3 +715,169 @@ def parse_attachment(file_name: str, data: bytes) -> ParsedDocument:
         properties=tuple(_extract_properties(root, person_fio)),
         warnings=tuple(warnings),
     )
+
+
+def _member_role(name: str) -> tuple[str, str, bool] | None:
+    """Роль файла комплекта выписки: (база, роль, отметка ЭП) или None.
+
+    Роли — ``xml``, ``pdf``, ``xml.sig``, ``pdf.sig``. У PDF Росреестр
+    добавляет перед расширением « ЭП» — отметку подписи: от базы она
+    отрезается и в имя файла после переименования не попадает. Файлы
+    других видов — None.
+    """
+    lowered = name.lower()
+    if lowered.endswith(".pdf.sig"):
+        base, role = name[: -len(".pdf.sig")], "pdf.sig"
+    elif lowered.endswith(".xml.sig"):
+        base, role = name[: -len(".xml.sig")], "xml.sig"
+    elif lowered.endswith(".pdf"):
+        base, role = name[: -len(".pdf")], "pdf"
+    elif lowered.endswith(".xml"):
+        base, role = name[: -len(".xml")], "xml"
+    else:
+        return None
+    signed = base.lower().endswith(PDF_SIGN_TAIL)
+    if signed:
+        base = base[: -len(PDF_SIGN_TAIL)]
+    return base, role, signed
+
+
+def _role_suffix(role: str) -> str:
+    """Расширение файла после переименования: «.pdf», «.pdf.sig», «.xml»."""
+    if role == "pdf":
+        return ".pdf"
+    if role == "pdf.sig":
+        return ".pdf.sig"
+    return ".xml" if role == "xml" else ".xml.sig"
+
+
+def _after_reg_groups(
+    infos: list[zipfile.ZipInfo],
+) -> list[tuple[str, dict[str, tuple[zipfile.ZipInfo, bool]]]]:
+    """Комплекты файлов выписки после регистрации — по четыре файла на набор.
+
+    Набор — файлы одного каталога с общим базовым именем и всеми четырьмя
+    ролями (XML, PDF, подписи обоих). Неполные наборы и повторы роли
+    пропускаются: непонятно, что переименовывать.
+    """
+    groups: dict[
+        tuple[str, str], dict[str, tuple[zipfile.ZipInfo, bool] | None]
+    ] = {}
+    for info in infos:
+        if info.is_dir():
+            continue
+        parsed = _member_role(info.filename)
+        if parsed is None:
+            continue
+        base, role, signed = parsed
+        folder, _, file_base = base.rpartition("/")
+        members = groups.setdefault((folder, file_base), {})
+        # Две записи с одной ролью — набор неоднозначен
+        members[role] = None if role in members else (info, signed)
+    complete: list[tuple[str, dict[str, tuple[zipfile.ZipInfo, bool]]]] = []
+    for (folder, _), members in groups.items():
+        if any(members.get(role) is None for role in AFTER_REG_ROLES):
+            continue
+        complete.append((folder, members))  # type: ignore[arg-type]
+    return complete
+
+
+def _recipient_fio(xml: bytes) -> str | None:
+    """ФИО получателя из ``recipient_statement`` XML; не разобрать — None."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    value = _text(_child(root, RECIPIENT_TAG))
+    if not value:
+        return None
+    # «Иванов Иван Иванович, нотариус»: после запятой должность, не ФИО
+    cleaned = clean_name(value.split(",", 1)[0])
+    return cleaned or None
+
+
+def _numbered_name(prefix: str, fio: str, suffix: str, taken: set[str]) -> str:
+    """Свободное имя с номером: «ФИО(1).pdf», «ФИО(2).pdf» — без пробела."""
+    number = 1
+    while True:
+        candidate = f"{prefix}{fio}({number}){suffix}"
+        if candidate.casefold() not in taken:
+            return candidate
+        number += 1
+
+
+def _rebuild_zip(
+    archive: zipfile.ZipFile,
+    infos: list[zipfile.ZipInfo],
+    renames: dict[str, str],
+) -> bytes:
+    """ZIP с новыми именами записей: дата, сжатие и атрибуты сохраняются."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as result:
+        for info in infos:
+            new_info = zipfile.ZipInfo(
+                renames.get(info.filename, info.filename),
+                date_time=info.date_time,
+            )
+            new_info.compress_type = info.compress_type
+            new_info.external_attr = info.external_attr
+            new_info.create_system = info.create_system
+            new_info.comment = info.comment
+            result.writestr(
+                new_info, archive.read(info), compress_type=info.compress_type
+            )
+        result.comment = archive.comment
+    return buffer.getvalue()
+
+
+def rename_after_reg_members(data: bytes) -> bytes:
+    """Переименовывает файлы выписки после регистрации по ФИО получателя.
+
+    Комплект из четырёх файлов (XML, PDF, подписи обоих) получает имена
+    ``ФИО.xml``, ``ФИО.pdf``, ``ФИО.xml.sig``, ``ФИО.pdf.sig``, где
+    ФИО — ``recipient_statement`` того же XML (без «, нотариус»). Занятые
+    имена нумеруются без пробела: ``ФИО(1).pdf``; сравнение имён — без учёта
+    регистра. Если ФИО в XML нет или набор неполный, файлы не меняются.
+
+    ZIP пересобирается с сохранением даты, сжатия и атрибутов записей.
+    Когда переименовывать нечего, а также для не-ZIP и битого архива,
+    возвращаются исходные байты.
+    """
+    if not data or data[:2] != b"PK":
+        return data
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return data
+    with archive:
+        infos = archive.infolist()
+        groups = _after_reg_groups(infos)
+        if not groups:
+            return data
+        taken = {info.filename.casefold() for info in infos}
+        renames: dict[str, str] = {}
+        for folder, members in groups:
+            xml_info = members["xml"][0]
+            try:
+                fio = _recipient_fio(archive.read(xml_info))
+            except (OSError, RuntimeError, zipfile.BadZipFile):
+                continue
+            if not fio:
+                continue
+            prefix = f"{folder}/" if folder else ""
+            for role in AFTER_REG_ROLES:
+                info = members[role][0]
+                suffix = _role_suffix(role)
+                target = f"{prefix}{fio}{suffix}"
+                if info.filename.casefold() == target.casefold():
+                    continue
+                if target.casefold() in taken:
+                    target = _numbered_name(prefix, fio, suffix, taken)
+                renames[info.filename] = target
+                taken.add(target.casefold())
+        if not renames:
+            return data
+        try:
+            return _rebuild_zip(archive, infos, renames)
+        except (OSError, RuntimeError, zipfile.BadZipFile):
+            return data

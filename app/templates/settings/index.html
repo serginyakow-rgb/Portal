@@ -92,10 +92,10 @@
 {% endblock %}
 
 {% block scripts %}
-{# Связка галок и папки в разделе «Ответы из Росреестра»: вторая галка
-   включается только вместе с первой #}
+{# Связка галок обработки ответов, поле «минут» автопроверки и поле имени
+   другой папки в разделе «Ответы из Росреестра» #}
 {% if settings_section == 'rosreestr_mail' %}
-<script src="{{ url_for('static', path='js/rosreestr-mail.js') }}?v=1"></script>
+<script src="{{ url_for('static', path='js/rosreestr-mail.js') }}?v=2"></script>
 {% endif %}
 {# Опрос состояния входа в Google: нужен только разделу «Связь с Google Календарём» #}
 {% if settings_section == 'google_calendar' %}

@@ -2,21 +2,36 @@
 
 Ящики хранятся в ``config/rosreestr/mail.json`` — тот же каталог, что архивы
 ответов, и он уже исключён из git: в файле лежат логин и пароль. У каждого
-ящика свои сервер, папка с письмами и три настройки обработки ответов:
+ящика свои сервер, папка с письмами и фильтр отправителя:
 
 * ``sender_filter`` — «Проверять письма от адресата»: пока поле заполнено,
   ``mail_receiver.fetch_attachments`` читает только письма этого адреса
-  (по умолчанию ``noreply-site@rosreestr.ru``); пустое поле — все письма;
+  (по умолчанию ``noreply-site@rosreestr.ru``); пустое поле — все письма.
+
+Рядом с ящиками в том же файле лежит раздел ``settings`` — общие для всех
+ящиков раздела настройки обработки ответов (``MailProcessingSettings``):
+
 * ``auto_link`` — «Привязывать ответ к наследственному делу автоматически»:
   проверяется в ``rosreestr_link_service.autolink_response``;
 * ``auto_copy_to_case`` — «Скачивать файл ответа в папку наследственного
   дела»: проверяется в ``rosreestr_link_service.link_response`` и действует
-  только при включённой автопривязке (без неё ответ не связывается с делом).
+  только при включённой автопривязке (без неё ответ не связывается с делом);
+* ``rename_archive_members`` — «Переименовывать файлы внутри архива для
+  выписок, пришедших после регистрации права (перехода права)»:
+  проверяется в ``rosreestr_response_service.import_attachment`` — комплект
+  из четырёх файлов такой выписки получает имена по ФИО получателя из XML
+  (``rosreestr_parser.rename_after_reg_members``);
+* ``auto_check`` и ``auto_check_minutes`` — «Проверять почту автоматически»
+  и интервал в минутах: их читает ``rosreestr_scheduler.start_scheduler``.
+
+Пока раздела ``settings`` нет (файл сохранён до его появления), значения
+берутся из основного ящика, а интервал автопроверки — из
+``MAIL_POLL_INTERVAL_MINUTES`` (mail.env): портал ведёт себя так же, как до
+переноса галок в общий блок.
 
 Один ящик отмечен основным — его читает проверка почты: кнопка «Проверить
 почту» в разделе и планировщик. Пока сохранённых ящиков нет, используется
-ящик из ``mail.env`` с обеими настройками включёнными: портал ведёт себя так
-же, как до появления файла.
+ящик из ``mail.env``: портал ведёт себя так же, как до появления файла.
 
 Чтение и запись блокирующие: сервисы вызывают функции через
 ``asyncio.to_thread``, страница настроек — через ``run_in_threadpool``.
@@ -78,6 +93,12 @@ MAX_FOLDER_LEN = 200
 DEFAULT_SENDER_FILTER = "noreply-site@rosreestr.ru"
 MAX_SENDER_FILTER_LEN = 300
 
+# Интервал автопроверки почты: пределы поля «минут» и значение по умолчанию
+# (столько же задаёт MAIL_POLL_INTERVAL_MINUTES по умолчанию в core/config.py)
+DEFAULT_POLL_MINUTES = 30
+MIN_POLL_MINUTES = 1
+MAX_POLL_MINUTES = 1440
+
 # Идентификатор ящика из mail.env: сохранённой записи с таким id нет
 ENV_ACCOUNT_ID = "env"
 
@@ -102,8 +123,6 @@ class MailAccount:
     folder_kind: str = FOLDER_INBOX
     sender_filter: str = DEFAULT_SENDER_FILTER
     is_active: bool = False
-    auto_link: bool = True
-    auto_copy_to_case: bool = True
 
     @property
     def configured(self) -> bool:
@@ -127,8 +146,6 @@ class MailAccountView:
     folder: str
     folder_kind: str
     is_active: bool
-    auto_link: bool
-    auto_copy_to_case: bool
     sender_filter: str = DEFAULT_SENDER_FILTER
 
     @property
@@ -137,35 +154,67 @@ class MailAccountView:
         return f"{self.host}:{self.port}"
 
 
+@dataclass(frozen=True)
+class MailProcessingSettings:
+    """Общие для раздела настройки обработки ответов (раздел settings файла)."""
+
+    auto_link: bool = True
+    auto_copy_to_case: bool = True
+    rename_archive_members: bool = False
+    auto_check: bool = True
+    auto_check_minutes: int = DEFAULT_POLL_MINUTES
+
+
 def config_path() -> Path:
     """Путь к файлу настроек почты рядом с архивами ответов."""
     return SETTINGS_DIR / SETTINGS_FILE_NAME
 
 
-def _read_records() -> list[dict[str, object]]:
-    """Записи ящиков из файла; пустой список, если файла нет или он испорчен."""
+def _read_document() -> dict[str, object]:
+    """Содержимое mail.json целиком; пустой словарь, если файла нет или он испорчен."""
     try:
         raw = config_path().read_text(encoding="utf-8")
         data = json.loads(raw)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return []
+        return {}
     if not isinstance(data, dict):
-        return []
+        return {}
+    return data
+
+
+def _write_document(data: dict[str, object]) -> None:
+    """Записывает файл настроек атомарно: недописанный не заменит прежний.
+
+    Файл общий для ящиков (``accounts``) и общих настроек обработки ответов
+    (``settings``), поэтому запись ящиков сохраняет раздел ``settings``.
+    """
+    SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+    temp_path = SETTINGS_DIR / f"{SETTINGS_FILE_NAME}.tmp"
+    temp_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    os.replace(temp_path, config_path())
+
+
+def _records_from(data: Mapping[str, object]) -> list[dict[str, object]]:
+    """Записи ящиков из содержимого файла: только словари."""
     records = data.get("accounts")
     if not isinstance(records, list):
         return []
     return [item for item in records if isinstance(item, dict)]
 
 
+def _read_records() -> list[dict[str, object]]:
+    """Записи ящиков из файла; пустой список, если файла нет или он испорчен."""
+    return _records_from(_read_document())
+
+
 def _write_records(records: list[dict[str, object]]) -> None:
-    """Записывает ящики атомарно: недописанный файл не заменит прежний."""
-    SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
-    temp_path = SETTINGS_DIR / f"{SETTINGS_FILE_NAME}.tmp"
-    temp_path.write_text(
-        json.dumps({"accounts": records}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    os.replace(temp_path, config_path())
+    """Записывает ящики, сохраняя общие настройки обработки ответов."""
+    data = _read_document()
+    data["accounts"] = records
+    _write_document(data)
 
 
 def links_path() -> Path:
@@ -301,6 +350,17 @@ def _port(value: object) -> int:
     return number if MIN_PORT <= number <= MAX_PORT else DEFAULT_PORT
 
 
+def _minutes(value: object) -> int:
+    """Интервал автопроверки: целое в допустимых пределах, иначе 30 минут."""
+    if isinstance(value, bool):
+        return DEFAULT_POLL_MINUTES
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_POLL_MINUTES
+    return number if MIN_POLL_MINUTES <= number <= MAX_POLL_MINUTES else DEFAULT_POLL_MINUTES
+
+
 def _flag(value: object, *, default: bool) -> bool:
     """Логическое значение из файла: строка «0»/«false» считается выключенной."""
     if isinstance(value, bool):
@@ -324,7 +384,6 @@ def _record_to_account(record: dict[str, object]) -> MailAccount | None:
     folder = INBOX_FOLDER
     if folder_kind == FOLDER_CUSTOM:
         folder = _text(record.get("folder"), MAX_FOLDER_LEN) or INBOX_FOLDER
-    auto_link = _flag(record.get("auto_link"), default=True)
     return MailAccount(
         id=_text(record.get("id"), 32) or uuid4().hex[:12],
         host=host,
@@ -338,10 +397,6 @@ def _record_to_account(record: dict[str, object]) -> MailAccount | None:
             MAX_SENDER_FILTER_LEN,
         ),
         is_active=_flag(record.get("is_active"), default=False),
-        auto_link=auto_link,
-        auto_copy_to_case=(
-            _flag(record.get("auto_copy_to_case"), default=True) and auto_link
-        ),
     )
 
 
@@ -359,7 +414,7 @@ def _accounts() -> list[MailAccount]:
 
 
 def list_accounts() -> list[MailAccountView]:
-    """Ящики для страницы настроек: без паролей, с настройками обработки."""
+    """Ящики для страницы настроек: без паролей."""
     return [
         MailAccountView(
             id=account.id,
@@ -369,8 +424,6 @@ def list_accounts() -> list[MailAccountView]:
             folder=account.folder,
             folder_kind=account.folder_kind,
             is_active=account.is_active,
-            auto_link=account.auto_link,
-            auto_copy_to_case=account.auto_copy_to_case,
             sender_filter=account.sender_filter,
         )
         for account in _accounts()
@@ -448,14 +501,8 @@ def _build_record(
     folder_kind: str,
     folder: str,
     sender_filter: str = DEFAULT_SENDER_FILTER,
-    auto_link: bool,
-    auto_copy_to_case: bool,
 ) -> dict[str, object]:
-    """Запись ящика из проверенных значений формы.
-
-    Вторая настройка без первой не сохраняется: пока ответ не связывается
-    с делом автоматически, класть архив в папку дела некуда.
-    """
+    """Запись ящика из проверенных значений формы."""
     kind = folder_kind if folder_kind in FOLDER_KINDS else FOLDER_INBOX
     return {
         "host": (host or "").strip()[:MAX_HOST_LEN],
@@ -469,8 +516,6 @@ def _build_record(
             else INBOX_FOLDER
         ),
         "sender_filter": (sender_filter or "").strip()[:MAX_SENDER_FILTER_LEN],
-        "auto_link": bool(auto_link),
-        "auto_copy_to_case": bool(auto_copy_to_case) and bool(auto_link),
     }
 
 
@@ -483,8 +528,6 @@ def add_account(
     folder_kind: str = FOLDER_INBOX,
     folder: str = "",
     sender_filter: str = DEFAULT_SENDER_FILTER,
-    auto_link: bool = True,
-    auto_copy_to_case: bool = True,
 ) -> str:
     """Добавляет ящик и возвращает его идентификатор.
 
@@ -500,8 +543,6 @@ def add_account(
         folder_kind=folder_kind,
         folder=folder,
         sender_filter=sender_filter,
-        auto_link=auto_link,
-        auto_copy_to_case=auto_copy_to_case,
     )
     record["id"] = uuid4().hex[:12]
     record["is_active"] = not records
@@ -520,8 +561,6 @@ def update_account(
     folder_kind: str = FOLDER_INBOX,
     folder: str = "",
     sender_filter: str = DEFAULT_SENDER_FILTER,
-    auto_link: bool = True,
-    auto_copy_to_case: bool = True,
 ) -> bool:
     """Сохраняет правку ящика; пустой пароль оставляет прежний.
 
@@ -540,8 +579,6 @@ def update_account(
             folder_kind=folder_kind,
             folder=folder,
             sender_filter=sender_filter,
-            auto_link=auto_link,
-            auto_copy_to_case=auto_copy_to_case,
         )
         if not updated["password"]:
             updated["password"] = str(record.get("password") or "")
@@ -581,6 +618,81 @@ def set_active(account_id: str) -> bool:
     return True
 
 
+def processing_settings() -> MailProcessingSettings:
+    """Общие настройки обработки ответов — раздел ``settings`` файла.
+
+    Пока раздела нет (файл сохранён до появления блока «Обработка ответов»),
+    значения берутся из основного ящика: галки, снятые в форме ящика, продолжают
+    действовать. Автопроверка при этом смотрит на MAIL_POLL_INTERVAL_MINUTES
+    из mail.env: нулевой интервал её выключает, как и раньше.
+    """
+    data = _read_document()
+    stored = data.get("settings")
+    if isinstance(stored, dict):
+        auto_link = _flag(stored.get("auto_link"), default=True)
+        return MailProcessingSettings(
+            auto_link=auto_link,
+            auto_copy_to_case=(
+                _flag(stored.get("auto_copy_to_case"), default=True) and auto_link
+            ),
+            rename_archive_members=_flag(
+                stored.get("rename_archive_members"), default=False
+            ),
+            auto_check=_flag(stored.get("auto_check"), default=True),
+            auto_check_minutes=_minutes(stored.get("auto_check_minutes")),
+        )
+
+    records = _records_from(data)
+    legacy = next(
+        (
+            item
+            for item in records
+            if _flag(item.get("is_active"), default=False)
+        ),
+        records[0] if records else None,
+    )
+    auto_link = _flag(legacy.get("auto_link"), default=True) if legacy else True
+    env_minutes = get_settings().MAIL_POLL_INTERVAL_MINUTES
+    return MailProcessingSettings(
+        auto_link=auto_link,
+        auto_copy_to_case=(
+            (_flag(legacy.get("auto_copy_to_case"), default=True) if legacy else True)
+            and auto_link
+        ),
+        rename_archive_members=False,
+        auto_check=env_minutes > 0,
+        auto_check_minutes=(
+            _minutes(env_minutes) if env_minutes > 0 else DEFAULT_POLL_MINUTES
+        ),
+    )
+
+
+def save_processing_settings(
+    *,
+    auto_link: bool,
+    auto_copy_to_case: bool,
+    rename_archive_members: bool,
+    auto_check: bool,
+    auto_check_minutes: int | str,
+) -> MailProcessingSettings:
+    """Сохраняет общие настройки обработки ответов в раздел ``settings``.
+
+    «Скачивать файл ответа в папку дела» без автопривязки не сохраняется:
+    пока ответ не связывается с делом автоматически, класть архив в папку дела
+    некуда. Минуты вне допустимых пределов заменяются значением по умолчанию.
+    """
+    data = _read_document()
+    data["settings"] = {
+        "auto_link": bool(auto_link),
+        "auto_copy_to_case": bool(auto_copy_to_case) and bool(auto_link),
+        "rename_archive_members": bool(rename_archive_members),
+        "auto_check": bool(auto_check),
+        "auto_check_minutes": _minutes(auto_check_minutes),
+    }
+    _write_document(data)
+    return processing_settings()
+
+
 def seed_from_env() -> str | None:
     """Сохраняет ящик из mail.env, чтобы настройки можно было править в портале.
 
@@ -608,7 +720,7 @@ def seed_from_env() -> str | None:
 
 
 def autolink_enabled() -> bool:
-    """Включена ли автоматическая привязка ответов у действующего ящика."""
-    return effective_account().auto_link
+    """Включена ли автоматическая привязка ответов (общая настройка раздела)."""
+    return processing_settings().auto_link
 
 

@@ -3,9 +3,9 @@
 | Файл | Назначение |
 | --- | --- |
 | `models.py` | `InheritanceTariff` (таблица `inheritance_tariffs`: `asset_type`, `rate`); `CardTemplate` (таблица `card_templates`: `title`, `checks` JSON) |
-| `schemas.py` | `InheritanceTariffInput`: вид имущества до 200 символов, тариф — целое больше нуля; `CardTemplateInput`: название до 200 символов и до 10 пунктов проверки (`MAX_TEMPLATE_CHECKS`); `MailAccountInput`: ящик Росреестра — сервер, порт 1–65535, логин, пароль, папка (`inbox`/`custom`, без кавычки в имени) и две настройки обработки ответов (вторая без первой снимается) |
+| `schemas.py` | `InheritanceTariffInput`: вид имущества до 200 символов, тариф — целое больше нуля; `CardTemplateInput`: название до 200 символов и до 10 пунктов проверки (`MAX_TEMPLATE_CHECKS`); `MailAccountInput`: ящик Росреестра — сервер, порт 1–65535, логин, пароль, папка (`inbox`/`custom`, без кавычки в имени), адрес отправителя (`sender_filter`); `MailProcessingInput`: общие настройки обработки ответов — автопривязка, копия в папку дела (вторая без первой снимается), переименование файлов в архиве, автопроверка почты и поле «минут» (1–1440, пустое — «не менять») |
 | `service.py` | список, чтение, создание, правка и удаление строк справочника; `list_card_templates()`, `get_card_template()`, `create_card_template()`, `update_card_template()`, `delete_card_template()` — шаблоны карточек раздела «Задачи» |
-| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, наследственные дела (путь к базе, папка по умолчанию), шаблоны карточек, Google Календарь, почта Росреестра (`/settings/rosreestr-mail`) |
+| `routes.py` | `APIRouter(tags=["settings"])`: пользователи, тариф, наследственные дела (путь к базе, папка по умолчанию), шаблоны карточек, Google Календарь, почта Росреестра (`/settings/rosreestr-mail`, общие настройки обработки — `POST /settings/rosreestr-mail/processing`) |
 
 Особенности:
 

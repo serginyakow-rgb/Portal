@@ -85,7 +85,7 @@ def _render_list(
     pages: int,
     params: RosreestrListParams,
     numbers: dict[int, str],
-    preview_urls: dict[int, str],
+    preview_files: dict[int, list[tuple[str, str]]],
     sync_result: dict[str, Any] | None = None,
     upload_result: dict[str, Any] | None = None,
     deleted: bool = False,
@@ -110,7 +110,7 @@ def _render_list(
             "order": params.sort_dir,
         },
         numbers=numbers,
-        preview_urls=preview_urls,
+        preview_files=preview_files,
         list_query=_list_query(params),
         sort_links={
             "received": _sort_link(params, "received"),
@@ -172,8 +172,8 @@ async def rosreestr_list(
     items, total, numbers = await rosreestr_response_service.list_responses(
         db, params
     )
-    preview_urls = await asyncio.to_thread(
-        rosreestr_response_service.preview_links, items
+    preview_files = await asyncio.to_thread(
+        rosreestr_response_service.preview_files, items
     )
     pages = max(1, math.ceil(total / PAGE_SIZE))
     sync_result = (
@@ -206,7 +206,7 @@ async def rosreestr_list(
         pages=pages,
         params=params,
         numbers=numbers,
-        preview_urls=preview_urls,
+        preview_files=preview_files,
         sync_result=sync_result,
         upload_result=upload_result,
         deleted=bool(deleted),
@@ -218,9 +218,10 @@ async def rosreestr_list(
 async def rosreestr_sync(db: DbSession, user: CurrentUser) -> RedirectResponse:
     """Проверяет почту и возвращает список с итогом импорта.
 
-    Если почту уже проверяет другой проход (планировщик другого экземпляра
-    портала или кнопка в соседней вкладке), второй проход не начинается:
-    раздел показывает сообщение «Проверка почты уже идёт» вместо итога.
+    Если импорт ответов уже идёт (почту проверяет планировщик или кнопка
+    в соседней вкладке, либо файлы загружает «Загрузить ZIP»), второй проход
+    не начинается: раздел показывает сообщение «Проверка почты уже идёт»
+    вместо итога.
     """
     result = await rosreestr_response_service.sync_mailbox(db)
     if result.busy:
@@ -260,6 +261,10 @@ async def rosreestr_upload(
     ``rosreestr_response_service.import_files``. Размер и расширения
     проверяет сервис, здесь — только чтение байтов с пределом, чтобы
     перевес было видно до памяти.
+
+    Импорт ответов идёт одним проходом на всю базу: если в этот момент уже
+    проверяется почта или загружаются другие файлы (замок занят), выбранные
+    файлы не обрабатываются — редирект с баннером «Загрузка файлов уже идёт».
     """
     chosen: list[tuple[str, bytes]] = []
     for item in files or []:
@@ -274,6 +279,12 @@ async def rosreestr_upload(
             status_code=status.HTTP_303_SEE_OTHER,
         )
     result = await rosreestr_response_service.import_files(db, chosen)
+    if result.busy:
+        return RedirectResponse(
+            "/rosreestr/?"
+            + urlencode({"error": rosreestr_response_service.UPLOAD_BUSY_MESSAGE}),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     query: dict[str, Any] = {
         "uploaded": "1",
         "added": result.added,
@@ -339,14 +350,18 @@ async def rosreestr_detail(
     # Поле «Имя файла» показывает то же имя, под которым архив скачивается
     # и ложится в папку дела; в базе остаётся имя, сохранённое при импорте
     file_name_shown = await rosreestr_response_service.shown_file_name(response)
-    # Ссылка на просмотр PDF из архива: None — файла нет или в нём нет PDF,
-    # тогда кнопка в строке «Тип документа» не показывается
+    # PDF архива для кнопки «Просмотр документа»: пусто — файла нет или в нём
+    # нет PDF (кнопка не показывается), один пункт — кнопка открывает файл
+    # сразу, несколько — окно со списком PDF; оглавление читается в потоке
     archive_path = rosreestr_response_service.file_path(response)
-    preview_url = (
-        await asyncio.to_thread(file_preview.preview_url, archive_path)
+    preview_files = (
+        await asyncio.to_thread(file_preview.pdf_links, archive_path)
         if archive_path is not None
-        else None
+        else []
     )
+    # Файлы внутри сохранённого архива — для блока «Файлы архива»: None —
+    # архива нет (блока не будет), пустой список — архив не читается (подсказка)
+    archive_files = await rosreestr_response_service.archive_files(response)
     return render(
         request,
         "rosreestr/detail.html",
@@ -357,7 +372,8 @@ async def rosreestr_detail(
         case=case,
         candidates=candidates,
         file_name_shown=file_name_shown,
-        preview_url=preview_url,
+        preview_files=preview_files,
+        archive_files=archive_files,
         display_titles=DISPLAY_TITLES,
         link_sources=LINK_SOURCE_LABELS,
         linked=bool(linked),

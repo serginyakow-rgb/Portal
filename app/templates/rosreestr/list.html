@@ -10,10 +10,13 @@
    клик по заголовку меняет столбец и направление,
    «Объект», «Дело». Первый столбец — кнопки действий
    без заголовка (перед «Получено»): глаз открывает PDF из архива в новой
-   вкладке — ссылки для строк строит rosreestr_list (preview_urls,
+   вкладке — ссылки для строк строит rosreestr_list (preview_files,
    app/services/file_preview.py), за ним кнопка скачивания архива по тому же
    маршруту, что «Скачать архив» в карточке (/rosreestr/{id}/download).
-   У ответа без PDF остаётся только скачивание, без файла — тире.
+   Если в архиве несколько PDF, глаз открывает окно со списком файлов
+   (js/pdf-list.js: строки лежат в скрытом списке рядом с таблицей, окно
+   встаёт в левый верхний угол нажатой кнопки). У ответа без PDF остаётся
+   только скачивание, без файла — тире.
    Проверка почты и загрузка ZIP —
    POST-формы в шапке; результат приходит в адресе страницы (PRG). Панель
    фильтров обновляет список сама (data-autosubmit — app.js), кнопка
@@ -91,7 +94,10 @@
   {{ status_warn(error) }}
   {% endif %}
 
-  <form class="calc__form registry-filters" method="get" action="/rosreestr/">
+  {# Модификатор registry-filters--rosreestr задаёт сетку из трёх колонок:
+     список «Статус» получает 180px — вдвое шире общей колонки 90px из
+     .registry-filters (styles.css); реестр дел не затрагивается #}
+  <form class="calc__form registry-filters registry-filters--rosreestr" method="get" action="/rosreestr/">
     {# Столбец и направление сортировки едут скрытыми полями: «Найти»
        и отправка формы по data-autosubmit не сбрасывают выбранный порядок #}
     <input type="hidden" name="sort" value="{{ filters.sort }}">
@@ -160,9 +166,14 @@
              что у «Скачать архив» в карточке (/rosreestr/{id}/download),
              файл браузер сохраняет под коротким именем. Кнопок нет — тире #}
           <td>
-            {% if preview_urls.get(item.id) %}
-            <a class="btn btn--ghost btn--icon" href="{{ preview_urls.get(item.id) }}"
+            {% set pdfs = preview_files.get(item.id) or [] %}
+            {# Несколько PDF в архиве — data-pdf-list с id скрытого списка:
+               js/pdf-list.js откроет окно со списком у кнопки, а сам href
+               остаётся запасным адресом (первый файл) без скрипта #}
+            {% if pdfs %}
+            <a class="btn btn--ghost btn--icon" href="{{ pdfs[0][1] }}"
                target="_blank" rel="noopener"
+               {% if pdfs|length > 1 %}data-pdf-list="pdf-list-{{ item.id }}"{% endif %}
                title="Просмотр документа (PDF файл из ответа)"
                aria-label="Просмотр документа: {{ item.display_name or item.file_name }}">{{ icon_eye(16) }}</a>
             {% endif %}
@@ -171,7 +182,7 @@
                title="Скачать архив"
                aria-label="Скачать архив: {{ item.display_name or item.file_name }}">{{ icon_download(16) }}</a>
             {% endif %}
-            {% if not preview_urls.get(item.id) and not item.stored_path %}—{% endif %}
+            {% if not pdfs and not item.stored_path %}—{% endif %}
           </td>
           {# «Получено» — момент создания записи (как «Запись создана» в карточке
              ответа) в часовом поясе компьютера (created_at_local): дата
@@ -220,6 +231,21 @@
     </table>
   </div>
 
+  {# Списки PDF для окна выбора файла: у ответа с несколькими PDF кнопка-глаз
+     несёт data-pdf-list с id этого скрытого списка, а js/pdf-list.js
+     переносит строки в окно #pdf-list-dialog и ставит его в левый верхний
+     угол нажатой кнопки. Один PDF — окна нет, кнопка открывает файл сразу #}
+  {% for item in items %}
+  {% set pdfs = preview_files.get(item.id) or [] %}
+  {% if pdfs|length > 1 %}
+  <ul class="case-files" id="pdf-list-{{ item.id }}" hidden>
+    {% for name, url in pdfs %}
+    <li class="case-files__item"><a class="table__link" href="{{ url }}" target="_blank" rel="noopener">{{ name }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endfor %}
+
   {# Тот же переход по страницам под списком: после длинной таблицы «Назад» и
      «Вперёд» под рукой, без прокрутки наверх. .cards-more даёт верхний отступ
      от рамки таблицы, а .registry-pager в макросе прижимает блок вправо #}
@@ -227,10 +253,21 @@
   <div class="cards-more">{{ pager_nav(page, pages, list_query) }}</div>
   {% endif %}
 </section>
+
+{# Окно «PDF-файлы архива»: открывается кнопкой «Просмотр документа», когда в
+   архиве несколько PDF; строки-ссылки (в новую вкладку) переносит
+   js/pdf-list.js. Своё окно, а не window.prompt: список не влезает в
+   браузерный диалог, а позиция окна привязана к кнопке #}
+<dialog class="modal modal--pdf" id="pdf-list-dialog" aria-label="PDF-файлы архива">
+  <ul class="case-files" data-pdf-list-items></ul>
+</dialog>
 {% endblock %}
 
 {% block scripts %}
 {# Индикатор «Проверить почту»: спиннер слева от кнопки появляется при
    отправке формы и пропадает вместе со страницей после редиректа с итогом #}
 <script src="{{ url_for('static', path='js/form-sync.js') }}?v=1"></script>
+{# Окно со списком PDF у кнопки «Просмотр документа» (у ответа с несколькими
+   PDF в архиве) #}
+<script src="{{ url_for('static', path='js/pdf-list.js') }}?v=1"></script>
 {% endblock %}

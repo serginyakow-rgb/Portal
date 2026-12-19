@@ -81,6 +81,16 @@
   подтверждение (`Y`; `clear_bd.bat /yes` — без вопроса), поднимает
   PostgreSQL и вызывает `clear_cases.py --delete`. Остальные данные портала
   не трогаются.
+- `scripts/clear_rosreestr.py` — очистка раздела «Ответы из Росреестра»
+  (`--delete`; записи сначала сохраняются в `backups/rosreestr-all-*.json`).
+  Удаляет ответы, их отпечатки (каскадом), архивы в `config/rosreestr` и
+  историю проверки почты (`recent_links.json`, `recent_files.json`); ключ
+  `--keep-files` оставляет архивы на диске. Без флага — только показывает
+  счётчики. Дела и объекты недвижимости остаются (у объектов очищается
+  `source_response_id`).
+- `clear_rr.bat` (корень проекта) — то же в один щелчок: спрашивает
+  подтверждение (`Y`; `clear_rr.bat /yes` — без вопроса), поднимает
+  PostgreSQL и вызывает `clear_rosreestr.py --delete`.
 
 ### Тесты
 - `tests/conftest.py` — приложение целиком на отдельной базе PostgreSQL

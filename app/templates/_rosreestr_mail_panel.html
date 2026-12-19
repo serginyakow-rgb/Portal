@@ -2,15 +2,22 @@
    и автоматическая обработка пришедших ответов. Адрес действий задаёт страница
    настроек: mail_url = /settings/rosreestr-mail.
 
-   Две галки — это настройки обработки ответов:
+   Блок «Обработка ответов» (форма /processing) — общие для раздела настройки
+   (services/mail_settings.py, MailProcessingSettings, раздел settings файла):
      — «Привязывать ответ к наследственному делу автоматически»: проверяется
        в services/rosreestr_link_service.py, autolink_response;
      — «Скачивать файл ответа в папку наследственного дела»: проверяется там
-       же, link_response(copy_file=...).
+       же, link_response(copy_file=...);
+     — «Переименовывать файлы внутри архива для выписок, пришедших после
+       регистрации права»: пока только хранится (rename_archive_members);
+     — «Проверять почту автоматически» и поле «минут»: их читает
+       services/rosreestr_scheduler.py; после сохранения блока планировщик
+       перезапускается (reload_scheduler), поэтому изменения действуют сразу,
+       без перезапуска портала.
    Вторая галка включается только вместе с первой и снимается вместе с ней:
    без автопривязки архиву некуда попасть в папку дела. Связку галок без
    перезагрузки страницы держит js/rosreestr-mail.js; без скрипта сервер
-   всё равно снимает вторую галку при сохранении (MailAccountInput).
+   всё равно снимает вторую галку при сохранении (MailProcessingInput).
 
    Сохранённый пароль не показывается: при правке пустое поле означает
    «не менять» (services/mail_settings.py, update_account). Пока сохранённых
@@ -37,8 +44,16 @@
 {% set form_folder_kind = form.get('folder_kind', 'inbox') %}
 {% set form_folder = form.get('folder', '') %}
 {% set form_sender_filter = form.get('sender_filter', 'noreply-site@rosreestr.ru') %}
-{% set form_auto_link = form.get('auto_link', True) %}
-{% set form_auto_copy = form.get('auto_copy_to_case', True) and form_auto_link %}
+{# Блок «Обработка ответов»: после ошибки проверки минут — введённые значения
+   (mail_processing_form), иначе сохранённые общие настройки раздела
+   (MailProcessingSettings, mail_processing) #}
+{% set processing = mail_processing %}
+{% set proc_form = mail_processing_form|default({}) %}
+{% set proc_auto_link = proc_form.get('auto_link', processing.auto_link if processing else true) %}
+{% set proc_auto_copy = proc_form.get('auto_copy_to_case', processing.auto_copy_to_case if processing else true) and proc_auto_link %}
+{% set proc_rename = proc_form.get('rename_archive_members', processing.rename_archive_members if processing else false) %}
+{% set proc_auto_check = proc_form.get('auto_check', processing.auto_check if processing else true) %}
+{% set proc_minutes = proc_form.get('auto_check_minutes', processing.auto_check_minutes if processing else 30) %}
 {% set edit_id = mail_edit_account.id if mail_edit_account else '' %}
 
 <section class="panel">
@@ -48,7 +63,11 @@
   {% endif %}
 
   {% if mail_updated %}
-  {{ status_done("Изменения сохранены: ящик и настройки обработки ответов обновлены.") }}
+  {{ status_done("Изменения сохранены: ящик обновлён.") }}
+  {% endif %}
+
+  {% if mail_processing_updated %}
+  {{ status_done("Настройки обработки ответов сохранены: изменения применены и действуют сразу.") }}
   {% endif %}
 
   {% if mail_deleted %}
@@ -76,10 +95,11 @@
     <span class="panel__hint">Почтовый ящик, папка с письмами и обработка ответов</span>
   </div>
 
-  {# Действующий ящик: сохранённый основной или, пока его нет, из mail.env #}
+  {# Действующий ящик: сохранённый основной или, пока его нет, из mail.env;
+     настройки обработки — общие для раздела (блок «Обработка ответов») #}
   {% if mail_active and mail_active.configured %}
-  {% set link_hint = "автопривязка включена" if mail_active.auto_link else "автопривязка выключена" %}
-  {% set copy_hint = "копия в папку дела включена" if mail_active.auto_copy_to_case else "копия в папку дела выключена" %}
+  {% set link_hint = "автопривязка включена" if proc_auto_link else "автопривязка выключена" %}
+  {% set copy_hint = "копия в папку дела включена" if proc_auto_copy else "копия в папку дела выключена" %}
   {{ status_done("Проверка почты: " ~ mail_active.login ~ " на " ~ mail_active.server
      ~ ", папка «" ~ mail_active.folder ~ "», " ~ link_hint ~ ", " ~ copy_hint) }}
   {% else %}
@@ -97,6 +117,74 @@
   {% endif %}
 </section>
 
+<section class="panel" id="mail-processing">
+  <div class="panel__head">
+    <h2 class="panel__title">Обработка ответов</h2>
+    <span class="panel__hint">Общие настройки раздела — действуют на все ящики</span>
+  </div>
+
+  <form class="calc__form" method="post" action="{{ mail_url }}/processing">
+    <div class="field">
+      <label class="checklist__item">
+        <input id="mail_auto_link" name="auto_link" type="checkbox" value="1"
+               data-mail-auto-link {% if proc_auto_link %}checked{% endif %}>
+        <span>Привязывать ответ к наследственному делу автоматически</span>
+      </label>
+      <p class="panel__hint">
+        Ответ ищется по кадастровому номеру, затем по ФИО и дате рождения наследодателя.
+        Без этой галки ответ остаётся несвязанным до ручной привязки в разделе.
+      </p>
+    </div>
+
+    <div class="field">
+      <label class="checklist__item">
+        <input id="mail_auto_copy" name="auto_copy_to_case" type="checkbox" value="1"
+               data-mail-auto-copy {% if proc_auto_copy %}checked{% endif %}
+               {% if not proc_auto_link %}disabled{% endif %}>
+        <span>Скачивать файл ответа в папку наследственного дела</span>
+      </label>
+      <p class="panel__hint">
+        Включается только вместе с автоматической привязкой: архив копируется
+        в папку дела, когда ответ к нему привязан. Совпадающий файл не дублируется.
+      </p>
+    </div>
+
+    <div class="field">
+      <label class="checklist__item">
+        <input id="mail_rename_archive_members" name="rename_archive_members"
+               type="checkbox" value="1" {% if proc_rename %}checked{% endif %}>
+        <span>Переименовывать файлы внутри архива для выписок, пришедших после регистрации права (перехода права)</span>
+      </label>
+      <p class="panel__hint">
+        Настройка сохраняется в портале; к уже скачанным архивам она не применяется.
+      </p>
+    </div>
+
+    <div class="field">
+      <div class="calc__row">
+        <label class="checklist__item">
+          <input id="mail_auto_check" name="auto_check" type="checkbox" value="1"
+                 data-mail-auto-check {% if proc_auto_check %}checked{% endif %}>
+          <span class="mail-processing__check-text">Проверять почту автоматически</span>
+        </label>
+        <input id="mail_auto_check_minutes" name="auto_check_minutes" type="text"
+               inputmode="numeric" value="{{ proc_minutes }}" data-mail-auto-check-minutes
+               {% if not proc_auto_check %}disabled{% endif %}>
+        <span class="panel__hint">минут</span>
+      </div>
+      <p class="panel__hint">
+        Пока галка стоит, портал сам проверяет почту каждые указанные минуты.
+        Изменения вступают в силу после нажатия «Сохранить настройки обработки» —
+        перезапускать портал не нужно.
+      </p>
+    </div>
+
+    <div class="calc__row">
+      <button class="btn btn--primary" type="submit">Сохранить настройки обработки</button>
+    </div>
+  </form>
+</section>
+
 <section class="panel">
   <div class="panel__head">
     <h2 class="panel__title">Сохранённые ящики</h2>
@@ -110,7 +198,6 @@
         <tr>
           <th>Ящик</th>
           <th>Папка с письмами</th>
-          <th>Обработка ответов</th>
           <th>Действия</th>
         </tr>
       </thead>
@@ -123,18 +210,6 @@
             {% if item.is_active %}<span class="status status--done">Основной</span>{% endif %}
           </td>
           <td>{{ item.folder }}</td>
-          <td>
-            {% if item.auto_link %}
-            <div>Привязка к делу: автоматически</div>
-            {% else %}
-            <div>Привязка к делу: вручную</div>
-            {% endif %}
-            {% if item.auto_copy_to_case %}
-            <div class="panel__hint">Копия в папку дела: автоматически</div>
-            {% else %}
-            <div class="panel__hint">Копия в папку дела: не копируется</div>
-            {% endif %}
-          </td>
           <td>
             <div class="calc__row">
               <a class="btn btn--ghost" href="{{ mail_url }}?edit={{ item.id }}#mail-form">Изменить</a>
@@ -224,31 +299,6 @@
       <p class="panel__hint">
         Пока поле заполнено, проверка почты читает только письма этого адреса.
         Пустое поле — все письма в выбранной папке.
-      </p>
-    </div>
-
-    <div class="field">
-      <label class="checklist__item">
-        <input id="mail_auto_link" name="auto_link" type="checkbox" value="1"
-               data-mail-auto-link {% if form_auto_link %}checked{% endif %}>
-        <span>Привязывать ответ к наследственному делу автоматически</span>
-      </label>
-      <p class="panel__hint">
-        Ответ ищется по кадастровому номеру, затем по ФИО и дате рождения наследодателя.
-        Без этой галки ответ остаётся несвязанным до ручной привязки в разделе.
-      </p>
-    </div>
-
-    <div class="field">
-      <label class="checklist__item">
-        <input id="mail_auto_copy" name="auto_copy_to_case" type="checkbox" value="1"
-               data-mail-auto-copy {% if form_auto_copy %}checked{% endif %}
-               {% if not form_auto_link %}disabled{% endif %}>
-        <span>Скачивать файл ответа в папку наследственного дела</span>
-      </label>
-      <p class="panel__hint">
-        Включается только вместе с автоматической привязкой: архив копируется
-        в папку дела, когда ответ к нему привязан. Совпадающий файл не дублируется.
       </p>
     </div>
 

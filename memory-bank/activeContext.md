@@ -147,7 +147,9 @@
   XML наследодателя для запросов в Росреестр, «Папка наследственного дела»
   на вкладке «Запросы», «Директорий по умолчанию» вместо блока «Данные для
   экспорта».
-- Проверки: 19.12.2026 — `tests/test_rosreestr.py` и
+- Проверки: 19.12.2026 — `tests/test_tasks.py` — 14 passed (новые тесты
+  модуля «Задачи»), `tests/test_settings.py` — 31 passed (baseline до правок);
+  19.12.2026 — `tests/test_rosreestr.py` и
   `tests/test_mail_settings.py` — 187 passed, 7 skipped (JUnit: tests=194,
   failures=0, errors=0), `tests/test_inheritance_export.py` — 50 passed,
   `git diff --check` — чисто; 18.12.2026 — полный `pytest` — 307 passed,
@@ -233,6 +235,21 @@
 ## Последние изменения
 
 По одной строке на задачу; подробности — `memory-bank/archive/progress-2026-12.md`.
+
+- **19.12.2026** — «Задачи»: правила столбцов «На очереди» и исполнителя.
+  Карточка из «На очереди», сохранённая с выбранным исполнителем, переходит
+  в «В работе» (`service.update_task`: прежний столбец `was_in_queue` и
+  выбранный исполнитель → `move_task(status="in_progress")`, место — по
+  сроку); карточка, перенесённая в «На очереди» из любого столбца, теряет
+  исполнителя (`service.move_task`: `column_changed` и `DEFAULT_STATUS` →
+  `assignee_id = None`, связь `assignee` перечитывается — в ответе
+  `/tasks/move/{id}` приходят `assignee_id: null`/`assignee_name: null`,
+  JS пишет «Без исполнителя»). `routes.task_update` добавляет в адрес
+  возврата `&moved=<столбец>`; `tasks/index.html` — ветка
+  `moved == "in_progress"` («Изменения сохранены. Выбран исполнитель —
+  карточка перенесена в «В работе».»). Новый `tests/test_tasks.py` — 14
+  passed; `docs/modules/tasks.md` обновлён.
+  → `.cline/CHANGELOG_WORK.md`
 
 - **19.12.2026** — «Ответы из Росреестра»: встречная операция импорта больше
   не запускается — раздел показывает баннер. Advisory-lock PostgreSQL

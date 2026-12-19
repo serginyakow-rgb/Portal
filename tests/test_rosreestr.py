@@ -28,10 +28,12 @@ from sqlalchemy.ext.asyncio import (
 from app.adapters import mail_receiver, rosreestr_fingerprint
 from app.adapters.mail_receiver import MailAttachment, MailFetchResult
 from app.adapters.rosreestr_parser import (
+    AFTER_REG_DOC_TYPES,
     ParseError,
     parse_attachment,
     pdf_document,
     rename_after_reg_members,
+    rename_after_reg_new_members,
 )
 from app.adapters.rosreestr_rules import (
     DISPLAY_TITLES,
@@ -330,6 +332,23 @@ AFTER_REG_BASE = (
     "report-1dbebe53-f93a-45eb-a570-81dd1dd6127f"
     "-Vedomstvo-2026-12-17-351833-02-01[0]"
 )
+# Служебное имя комплекта нового формата (как в реальных архивах
+# config/rosreestr): «Выписка_по_ОН_…_получатель_<Представитель>;<Заявитель>»
+AFTER_REG_NEW_BASE = (
+    "Выписка_по_ОН_02_59_070306_1413_по_обращению_Vedomstvo-2026-12-16-418205"
+    "_получатель_Алехина_Регина_Рашитовна;_Герасимов_Михаил_Григорьевич"
+)
+# Уведомление нового формата: из архива удаляется по имени «Уведомление…»
+NOTICE_BASE = (
+    "Уведомление_№_КУВД-001_2026-88380851_1_по_обращению"
+    "_Vedomstvo-2026-12-16-418205_получатель_Герасимов_Михаил_Григорьевич"
+)
+NOTICE_XML = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<notification notificationType="16">'
+    "<commonData><recipient>Герасимов Михаил Григорьевич</recipient>"
+    "</commonData></notification>"
+)
 
 
 def after_reg_files(
@@ -348,6 +367,22 @@ def after_reg_files(
         "pdf": (" ЭП.pdf", b"%PDF-1.7 print form"),
         "xml.sig": (".xml.sig", b"xml-signature"),
         "pdf.sig": (" ЭП.pdf.sig", b"pdf-signature"),
+    }
+    return {f"{base}{templates[role][0]}": templates[role][1] for role in roles}
+
+
+def after_reg_new_files(
+    xml: str,
+    base: str = AFTER_REG_NEW_BASE,
+    *,
+    roles: tuple[str, ...] = ("xml", "pdf", "xml.sig", "pdf.sig"),
+) -> dict[str, bytes]:
+    """Файлы комплекта нового формата: расширения без отметки « ЭП»."""
+    templates = {
+        "xml": (".xml", xml.encode("utf-8")),
+        "pdf": (".pdf", b"%PDF-1.7 print form"),
+        "xml.sig": (".xml.sig", b"xml-signature"),
+        "pdf.sig": (".pdf.sig", b"pdf-signature"),
     }
     return {f"{base}{templates[role][0]}": templates[role][1] for role in roles}
 
@@ -726,18 +761,175 @@ def test_rename_after_reg_members_uses_recipient_fio() -> None:
     assert parsed.properties[0].cadastral_number == "02:59:000000:20"
 
 
-def test_rename_after_reg_members_new_format() -> None:
-    """Новый формат («Выписка после регистрации:») переименовывается так же."""
-    xml = with_recipient(AFTER_REG_NEW_XML, "Иванов Иван Иванович")
-    renamed = rename_after_reg_members(zip_bytes(after_reg_files(xml)))
+def test_after_reg_doc_types_keeps_old_format_only() -> None:
+    """Общий набор по ФИО получателя — только старый формат выписки."""
+    assert AFTER_REG_DOC_TYPES == frozenset({DOC_TYPE_RIGHTS_AFTER_REG})
+
+
+# Текст recipient_statement нового формата: сначала представитель, затем
+# заявитель через «;» — в имя файла идёт только заявитель
+APPLICANT_RECIPIENT = (
+    "Алехина Регина Рашитовна, представитель заявителя, действующий "
+    "на основании Приказ № 164 от 29.11.2023; "
+    "Заявитель: Герасимов Михаил Григорьевич"
+)
+
+
+def test_rename_after_reg_new_members_uses_applicant_fio() -> None:
+    """Новый формат: комплект получает имена по ФИО заявителя («Заявитель:»)."""
+    xml = with_recipient(AFTER_REG_NEW_XML, APPLICANT_RECIPIENT)
+    data = zip_bytes(after_reg_new_files(xml), date_time=(2026, 12, 17, 9, 8, 6))
+    renamed = rename_after_reg_new_members(data)
+    assert renamed != data
     assert archive_names(renamed) == [
+        "Герасимов Михаил Григорьевич.pdf",
+        "Герасимов Михаил Григорьевич.pdf.sig",
+        "Герасимов Михаил Григорьевич.xml",
+        "Герасимов Михаил Григорьевич.xml.sig",
+    ]
+    with zipfile.ZipFile(io.BytesIO(renamed)) as archive:
+        pdf = archive.read("Герасимов Михаил Григорьевич.pdf")
+        info = archive.getinfo("Герасимов Михаил Григорьевич.pdf")
+    assert pdf == b"%PDF-1.7 print form"
+    # Дата создания файла («Создан») сохраняется при пересборке архива
+    assert info.date_time == (2026, 12, 17, 9, 8, 6)
+    parsed = parse_attachment("new.zip", renamed)
+    assert parsed.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW
+    assert parsed.member == "Герасимов Михаил Григорьевич.xml"
+
+
+def test_rename_after_reg_new_members_deletes_notices() -> None:
+    """Новый формат: любые файлы «Уведомление…» из архива удаляются."""
+    xml = with_recipient(AFTER_REG_NEW_XML, APPLICANT_RECIPIENT)
+    files: dict[str, bytes] = {}
+    files.update(after_reg_new_files(xml))
+    files.update(after_reg_new_files(NOTICE_XML, NOTICE_BASE))
+    files.update(
+        after_reg_new_files(
+            NOTICE_XML,
+            "Уведомление_№_КУВД-001_2026-88380851_2_по_обращению"
+            "_Vedomstvo-2026-12-16-418205"
+            "_получатель_Алехина_Регина_Рашитовна",
+        )
+    )
+    files["extra.txt"] = b"not a member"
+    files["Уведомление_без_комплекта.txt"] = b"notice without set"
+    renamed = rename_after_reg_new_members(zip_bytes(files))
+    assert archive_names(renamed) == [
+        "extra.txt",
+        "Герасимов Михаил Григорьевич.pdf",
+        "Герасимов Михаил Григорьевич.pdf.sig",
+        "Герасимов Михаил Григорьевич.xml",
+        "Герасимов Михаил Григорьевич.xml.sig",
+    ]
+    parsed = parse_attachment("new.zip", renamed)
+    assert parsed.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW
+    assert parsed.member == "Герасимов Михаил Григорьевич.xml"
+
+
+def test_rename_after_reg_new_members_multiple_recipients() -> None:
+    """Несколько комплектов: каждый получает ФИО своего заявителя."""
+    first = with_recipient(AFTER_REG_NEW_XML, APPLICANT_RECIPIENT)
+    second = with_recipient(
+        AFTER_REG_NEW_XML,
+        "Алехина Регина Рашитовна, представитель заявителя, действующий "
+        "на основании Приказ № 164 от 29.11.2023; "
+        "Заявитель: Беркутов Богдан Ильдарович",
+    )
+    files: dict[str, bytes] = {}
+    files.update(after_reg_new_files(first))
+    files.update(
+        after_reg_new_files(
+            second,
+            "Выписка_по_ОН_02_59_070310_4455_по_обращению"
+            "_Vedomstvo-2026-12-16-855125"
+            "_получатель_Алехина_Регина_Рашитовна"
+            ";_Беркутов_Богдан_Ильдарович",
+        )
+    )
+    renamed = rename_after_reg_new_members(zip_bytes(files))
+    assert archive_names(renamed) == [
+        "Беркутов Богдан Ильдарович.pdf",
+        "Беркутов Богдан Ильдарович.pdf.sig",
+        "Беркутов Богдан Ильдарович.xml",
+        "Беркутов Богдан Ильдарович.xml.sig",
+        "Герасимов Михаил Григорьевич.pdf",
+        "Герасимов Михаил Григорьевич.pdf.sig",
+        "Герасимов Михаил Григорьевич.xml",
+        "Герасимов Михаил Григорьевич.xml.sig",
+    ]
+
+
+def test_rename_after_reg_new_members_numbers_duplicates() -> None:
+    """Совпавшие ФИО заявителей нумеруются без пробела; регистр не важен."""
+    files: dict[str, bytes] = {}
+    files.update(
+        after_reg_new_files(
+            with_recipient(AFTER_REG_NEW_XML, "Заявитель: Иванов Иван Иванович"),
+            "Выписка_по_ОН_02_59_070306_1413_по_обращению"
+            "_Vedomstvo-2026-12-16-1_получатель_Иванов_Иван_Иванович",
+        )
+    )
+    files.update(
+        after_reg_new_files(
+            with_recipient(AFTER_REG_NEW_XML, "Заявитель: ИВАНОВ ИВАН ИВАНОВИЧ"),
+            "Выписка_по_ОН_02_59_070306_1414_по_обращению"
+            "_Vedomstvo-2026-12-16-2_получатель_Иванов_Иван_Иванович",
+        )
+    )
+    renamed = rename_after_reg_new_members(zip_bytes(files))
+    assert archive_names(renamed) == [
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).pdf",
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).pdf.sig",
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).xml",
+        "ИВАНОВ ИВАН ИВАНОВИЧ(1).xml.sig",
         "Иванов Иван Иванович.pdf",
         "Иванов Иван Иванович.pdf.sig",
         "Иванов Иван Иванович.xml",
         "Иванов Иван Иванович.xml.sig",
     ]
-    parsed = parse_attachment("new.zip", renamed)
-    assert parsed.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW
+
+
+def test_rename_after_reg_new_members_keeps_incomplete_and_no_applicant() -> None:
+    """Неполный комплект, несколько заявителей и нет ФИО — без изменений."""
+    xml = with_recipient(AFTER_REG_NEW_XML, "Заявитель: Иванов Иван Иванович")
+    for roles in (
+        ("xml", "pdf", "pdf.sig"),
+        ("xml", "xml.sig", "pdf"),
+        ("pdf", "xml.sig", "pdf.sig"),
+        ("xml",),
+    ):
+        data = zip_bytes(after_reg_new_files(xml, roles=roles))
+        assert rename_after_reg_new_members(data) == data, roles
+    for recipient in (
+        None,
+        "Заявитель: Иванов Иван Иванович; Заявитель: Петров Петр Петрович",
+    ):
+        no_fio = zip_bytes(
+            after_reg_new_files(with_recipient(AFTER_REG_NEW_XML, recipient))
+        )
+        assert rename_after_reg_new_members(no_fio) == no_fio, recipient
+    # Без пометки «Заявитель:» — как в старом формате: ФИО до первой запятой
+    plain = with_recipient(
+        AFTER_REG_NEW_XML, "Иняков Сергей Владимирович, нотариус"
+    )
+    renamed = rename_after_reg_new_members(zip_bytes(after_reg_new_files(plain)))
+    assert "Иняков Сергей Владимирович.xml" in archive_names(renamed)
+    assert not any("нотариус" in name for name in archive_names(renamed))
+
+
+def test_rename_after_reg_new_members_without_groups_keeps_archive() -> None:
+    """Нет комплектов и уведомлений — архив возвращается без изменений."""
+    data = zip_bytes({"readme.txt": b"x"})
+    assert rename_after_reg_new_members(data) == data
+
+
+def test_rename_after_reg_new_members_returns_raw_for_bad_input() -> None:
+    """Не ZIP и битый архив возвращаются как есть."""
+    raw = b"not a zip at all"
+    assert rename_after_reg_new_members(raw) == raw
+    broken = b"PK\x03\x04broken"
+    assert rename_after_reg_new_members(broken) == broken
 
 
 def test_rename_after_reg_members_numbers_duplicates() -> None:
@@ -1146,6 +1338,58 @@ async def test_import_renames_after_reg_archive_by_setting(
     async with session_maker() as db:
         again, created = await rosreestr_response_service.import_attachment(
             db, attachment("Выписка 2.zip", data, "after-reg-on")
+        )
+        assert created is False
+        assert again.id == renamed.id
+
+
+async def test_import_renames_after_reg_new_archive_by_setting(
+    storage: Path, session_maker: async_sessionmaker
+) -> None:
+    """Новый формат: галка снимает «Уведомление…» и именует по заявителю.
+
+    Пока галка выключена, архив сохраняется как пришёл из почты (вместе
+    с уведомлениями); включённая галка удаляет уведомления и переименовывает
+    комплект выписки по ФИО из «Заявитель:». Повтор письма ловится
+    по исходному вложению, а не по переписанному архиву.
+    """
+    xml = with_recipient(AFTER_REG_NEW_XML, APPLICANT_RECIPIENT)
+    files: dict[str, bytes] = {}
+    files.update(after_reg_new_files(xml))
+    files.update(after_reg_new_files(NOTICE_XML, NOTICE_BASE))
+    data = zip_bytes(files)
+    async with session_maker() as db:
+        response, created = await rosreestr_response_service.import_attachment(
+            db, attachment("Выписка new.zip", data, "after-reg-new-off")
+        )
+        assert created is True
+        assert response.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW
+        stored = Path(response.stored_path or "").read_bytes()
+    assert archive_names(stored) == sorted(files)
+
+    mail_settings.save_processing_settings(
+        auto_link=True,
+        auto_copy_to_case=True,
+        rename_archive_members=True,
+        auto_check=True,
+        auto_check_minutes=mail_settings.DEFAULT_POLL_MINUTES,
+    )
+    async with session_maker() as db:
+        renamed, created = await rosreestr_response_service.import_attachment(
+            db, attachment("Выписка new 2.zip", data, "after-reg-new-on")
+        )
+        assert created is True
+        names = archive_names(Path(renamed.stored_path or "").read_bytes())
+    assert names == [
+        "Герасимов Михаил Григорьевич.pdf",
+        "Герасимов Михаил Григорьевич.pdf.sig",
+        "Герасимов Михаил Григорьевич.xml",
+        "Герасимов Михаил Григорьевич.xml.sig",
+    ]
+    # Повтор того же письма: строка не создаётся, архив не переписывается заново
+    async with session_maker() as db:
+        again, created = await rosreestr_response_service.import_attachment(
+            db, attachment("Выписка new 2.zip", data, "after-reg-new-on")
         )
         assert created is False
         assert again.id == renamed.id
@@ -3539,12 +3783,11 @@ async def test_html_detail_archive_files_list(
     session_maker: async_sessionmaker,
     client: AsyncClient,
 ) -> None:
-    """Под блоком «Наследственное дело» — список файлов сохранённого архива.
+    """Блока «Файлы архива» в карточке нет: список файлов архива не выводится.
 
-    Имена берутся из оглавления ZIP в порядке архива; подписи .sig тоже
-    показаны — это содержимое архива. У «голого» XML архив — сам файл,
-    поэтому пункт один — имя, сохранённое при импорте. Без сохранённого
-    файла блока нет (как нет и кнопок скачивания).
+    Проверяются все три случая — ZIP, «голый» XML и ответ без сохранённого
+    файла. Данные ответа, сохранённый архив и кнопки скачивания не менялись:
+    скрыт только вывод списка в карточке.
     """
     pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
     members = [
@@ -3586,30 +3829,12 @@ async def test_html_detail_archive_files_list(
     title = '<div class="case-card__title">Файлы архива</div>'
     page = await client.get(f"/rosreestr/{zipped_id}")
     assert page.status_code == 200
-    # Блок «Файлы архива» — под «Наследственным делом», перед «Запись создана»
-    assert (
-        page.text.index("Наследственное дело")
-        < page.text.index(title)
-        < page.text.index("Запись создана")
-    )
-    files_html = page.text.split(title, 1)[1].split("</ul>", 1)[0]
-    # Строки списка — имена записей ZIP в порядке архива, включая подписи
-    assert files_html.count('<li class="case-files__item">') == len(members)
-    positions = [files_html.index(name) for name in members]
-    assert positions == sorted(positions)
-    for name in members:
-        assert f'<span class="case-files__name">{name}</span>' in files_html
-    # Файлы только перечислены: ссылок и кнопок в списке нет
-    assert "href=" not in files_html
-    assert "btn" not in files_html
+    assert title not in page.text
 
     raw_page = await client.get(f"/rosreestr/{raw_id}")
     assert raw_page.status_code == 200
-    raw_html = raw_page.text.split(title, 1)[1].split("</ul>", 1)[0]
-    assert raw_html.count('<li class="case-files__item">') == 1
-    assert f'<span class="case-files__name">{raw_name}</span>' in raw_html
+    assert title not in raw_page.text
 
-    # Без сохранённого архива блока нет
     lost_page = await client.get(f"/rosreestr/{lost_id}")
     assert lost_page.status_code == 200
     assert title not in lost_page.text

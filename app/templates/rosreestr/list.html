@@ -235,6 +235,11 @@
      несёт data-pdf-list с id этого скрытого списка, а js/pdf-list.js
      переносит строки в окно #pdf-list-dialog и ставит его в левый верхний
      угол нажатой кнопки. Один PDF — окна нет, кнопка открывает файл сразу #}
+  {# Обёртка hidden: у .case-files в styles.css задан display: grid — авторское
+     правило перебивает браузерное [hidden] { display: none }, и списки были
+     видны под таблицей. У div своих правил в styles.css нет, поэтому hidden
+     скрывает блок целиком; сами ul и их id (для js/pdf-list.js) не меняются #}
+  <div hidden>
   {% for item in items %}
   {% set pdfs = preview_files.get(item.id) or [] %}
   {% if pdfs|length > 1 %}
@@ -245,6 +250,7 @@
   </ul>
   {% endif %}
   {% endfor %}
+  </div>
 
   {# Тот же переход по страницам под списком: после длинной таблицы «Назад» и
      «Вперёд» под рукой, без прокрутки наверх. .cards-more даёт верхний отступ

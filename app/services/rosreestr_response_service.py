@@ -33,7 +33,9 @@ from app.adapters.rosreestr_parser import (
     parse_attachment,
     pdf_document,
     rename_after_reg_members,
+    rename_after_reg_new_members,
 )
+from app.adapters.rosreestr_rules import DOC_TYPE_RIGHTS_AFTER_REG_NEW
 from app.core.errors import RosreestrNotFound
 from app.models.rosreestr import Property, RosreestrResponse
 from app.repositories import rosreestr_repository as repository
@@ -128,6 +130,22 @@ def _renamed_archive(data: bytes) -> bytes | None:
         return None
 
 
+def _renamed_archive_new(data: bytes) -> bytes | None:
+    """Архив выписки после регистрации нового формата без уведомлений и с ФИО.
+
+    ``None`` — галка «Переименовывать файлы внутри архива…»
+    (``rename_archive_members``) выключена или обработать не удалось:
+    импорт сохраняет исходный архив. Ошибка не должна ронять импорт ответа.
+    """
+    try:
+        if not mail_settings.processing_settings().rename_archive_members:
+            return None
+        return rename_after_reg_new_members(data)
+    except Exception:  # noqa: BLE001 — переименование не должно ронять импорт
+        logger.exception("Не удалось переименовать файлы архива ответа")
+        return None
+
+
 def _first_property(
     parsed: ParsedDocument,
 ) -> tuple[str | None, str | None, str | None]:
@@ -153,10 +171,13 @@ async def import_attachment(
     Если XML в архиве нет, печатная форма PDF всё равно даёт имя документа
     («Уведомление о получении ответа: <имя PDF>») и дату: служебные части
     имени PDF («report-<uuid>-», « ЭП») снимаются.
-    Для выписки после регистрации (оба формата) при включённой галке
+    Для выписки после регистрации старого формата при включённой галке
     «Переименовывать файлы внутри архива…» (``rename_archive_members``)
     комплект из четырёх файлов получает имена по ФИО получателя из XML
-    (``rename_after_reg_members``): переписанный архив сохраняется и дальше
+    (``rename_after_reg_members``); у нового формата («Выписка после
+    регистрации:») файлы «Уведомление…» удаляются, а комплекты получают
+    имена по ФИО заявителя («Заявитель: …» в ``recipient_statement``,
+    ``rename_after_reg_new_members``). Переписанный архив сохраняется и дальше
     идёт в скачивание, список файлов архива и копию в папку дела.
     «Получено» — дата создания файла в архиве (свойства ZIP-записи, «Создан»;
     00:00 UTC): она одна для письма и для ручной загрузки. Если ZIP такую
@@ -186,11 +207,20 @@ async def import_attachment(
     )
 
     # Выписка после регистрации: по галке «Переименовывать файлы внутри
-    # архива…» сохраняется архив с именами файлов по ФИО получателя; отпечатки
-    # и повтор письма считаются по исходному вложению — оно не меняется
+    # архива…» сохраняется переписанный архив (старый формат — имена по ФИО
+    # получателя, новый — без уведомлений и с именами по ФИО заявителя);
+    # отпечатки и повтор письма считаются по исходному вложению — оно
+    # не меняется
     archive_data = attachment.data
-    if parsed is not None and parsed.doc_type in AFTER_REG_DOC_TYPES:
-        renamed = await asyncio.to_thread(_renamed_archive, attachment.data)
+    if parsed is not None:
+        if parsed.doc_type in AFTER_REG_DOC_TYPES:
+            renamed = await asyncio.to_thread(_renamed_archive, attachment.data)
+        elif parsed.doc_type == DOC_TYPE_RIGHTS_AFTER_REG_NEW:
+            renamed = await asyncio.to_thread(
+                _renamed_archive_new, attachment.data
+            )
+        else:
+            renamed = None
         if renamed is not None:
             archive_data = renamed
 

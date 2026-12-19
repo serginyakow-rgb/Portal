@@ -12,6 +12,8 @@
    по-прежнему создаются при привязке и видны в карточке дела.
    Поле «Тип документа» из карточки убрано: тип по-прежнему хранится в базе,
    показывается в списке ответов и в фильтре.
+   Блок «Файлы архива» из карточки убран: список файлов архива на экране
+   не выводится, сохранённый архив и его скачивание/просмотр не изменились.
    Реквизиты письма (тема, отправитель, «Получено») и ФИО с датой рождения
    наследодателя из XML в карточке не показываются: они по-прежнему
    сохраняются в базе и используются при привязке к делу.
@@ -176,27 +178,6 @@
     </div>
   </div>
 
-  {# Файлы, лежащие внутри сохранённого архива: список читается по оглавлению
-     ZIP при каждом открытии карточки (archive_files — rosreestr_detail,
-     rosreestr_response_service.archive_files). Архив не распаковывается,
-     порядок — как в ZIP, подписи .sig тоже показаны: это содержимое архива.
-     None — сохранённого файла нет, блока нет (как нет и кнопок скачивания);
-     пустой список — файл есть, но оглавление не читается: подсказка. #}
-  {% if archive_files is not none %}
-  <div class="case-card">
-    <div class="case-card__title">Файлы архива</div>
-    {% if archive_files %}
-    <ul class="case-files">
-      {% for name in archive_files %}
-      <li class="case-files__item"><span class="case-files__name">{{ name }}</span></li>
-      {% endfor %}
-    </ul>
-    {% else %}
-    <p class="panel__hint">Не удалось прочитать содержимое архива.</p>
-    {% endif %}
-  </div>
-  {% endif %}
-
   <p class="case-created">
     Запись создана: {{ response.created_at_local.strftime('%d.%m.%Y %H:%M') }}
   </p>
@@ -205,12 +186,17 @@
 {% if preview_files|length > 1 %}
 {# Список PDF архива для окна выбора файла: кнопка-глаз несёт
    data-pdf-list="pdf-list-detail", а js/pdf-list.js переносит строки в окно
-   #pdf-list-dialog и ставит его в левый верхний угол нажатой кнопки #}
+   #pdf-list-dialog и ставит его в левый верхний угол нажатой кнопки.
+   Обёртка hidden: у .case-files в styles.css задан display: grid — авторское
+   правило перебивает браузерное [hidden] { display: none }, и список был бы
+   виден под карточкой; у div своих правил в styles.css нет #}
+<div hidden>
 <ul class="case-files" id="pdf-list-detail" hidden>
   {% for name, url in preview_files %}
   <li class="case-files__item"><a class="table__link" href="{{ url }}" target="_blank" rel="noopener">{{ name }}</a></li>
   {% endfor %}
 </ul>
+</div>
 {% endif %}
 
 {# Окно «PDF-файлы архива»: открывается кнопкой «Просмотр документа», когда в

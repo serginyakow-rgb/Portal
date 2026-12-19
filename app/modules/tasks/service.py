@@ -530,14 +530,19 @@ async def create_task(
 
 
 async def update_task(db: AsyncSession, task: Task, data: TaskUpdate) -> Task:
-    """Меняет поля карточки; столбец — только если сняли исполнителя.
+    """Меняет поля карточки; столбец меняет поле «Выполняет».
 
-    Форма правки столбец не присылает: карточка остаётся на месте. Исключение —
-    «Не выбран» в поле «Выполняет»: карточка без исполнителя не стоит в работе,
-    поэтому после сохранения возвращается в «На очереди» так же, как её
-    возвращает перетаскивание (move_task ставит её на место по сроку).
+    Форма правки столбец не присылает: карточка остаётся на месте. Исключения —
+    поле «Выполняет»:
+    - «Не выбран»: карточка без исполнителя не стоит в работе, поэтому после
+      сохранения возвращается в «На очереди» так же, как её возвращает
+      перетаскивание (move_task ставит её на место по сроку);
+    - карточка из «На очереди» сохранена с выбранным исполнителем: работу
+      начали, карточка переходит в «В работе» (место — по сроку, как при
+      перетаскивании).
     Перемещение по доске идёт через move_task.
     """
+    was_in_queue = task.status == DEFAULT_STATUS
     task.title = data.title
     task.contact = data.contact or None
     task.due_date = data.due_date
@@ -552,6 +557,11 @@ async def update_task(db: AsyncSession, task: Task, data: TaskUpdate) -> Task:
         # Место в столбце определит сортировка по сроку (move_task), поэтому
         # позицию, пришедшую вместе со столбцом, не переносим
         status = DEFAULT_STATUS
+        position = None
+    elif was_in_queue and status == DEFAULT_STATUS and task.assignee_id is not None:
+        # Карточку из «На очереди» сохранили с исполнителем: работу начали,
+        # карточка уходит в «В работе»; место в столбце — по сроку (move_task)
+        status = "in_progress"
         position = None
     if status != task.status or position is not None:
         if position is None:
@@ -583,20 +593,32 @@ async def move_task(
     в этом порядке, поэтому место, куда её бросили, значения не имеет. При
     перестановке внутри столбца ручной порядок сохраняется.
 
+    Если карточку перенесли в «На очереди» (DEFAULT_STATUS), исполнитель
+    снимается: в очереди карточка без исполнителя ждёт, пока её возьмут в
+    работу (то же правило, что у снятого исполнителя в окне правки —
+    update_task). При перестановке внутри «На очереди» исполнитель остаётся.
+
     Если карточку вытащили из «На очереди» (DEFAULT_STATUS) в другой столбец
     и исполнитель ещё не указан, им становится сотрудник, который её
     перетащил (actor_id): работу начал он. Уже выбранного исполнителя перенос
-    не меняет — ни в «На очереди», ни при перестановках между остальными
-    столбцами.
+    из очереди не меняет; при перестановках между остальными столбцами
+    исполнитель тоже сохраняется.
     """
     old_status = task.status
     column_changed = old_status != status
     target = await _column_tasks(db, status, exclude_id=task.id)
 
     task.status = status
+    # Карточка встала «На очередь» (пришла из другого столбца) — исполнитель
+    # снимается: работу сдаём в общую очередь
+    unassigned = (
+        column_changed and status == DEFAULT_STATUS and task.assignee_id is not None
+    )
     moved_out_of_queue = old_status == DEFAULT_STATUS and status != DEFAULT_STATUS
     reassigned = moved_out_of_queue and actor_id is not None and task.assignee_id is None
-    if reassigned:
+    if unassigned:
+        task.assignee_id = None
+    elif reassigned:
         task.assignee_id = actor_id
     target.insert(max(0, min(position, len(target))), task)
     if column_changed:
@@ -622,10 +644,10 @@ async def move_task(
     task.position = new_position
 
     await db.commit()
-    if reassigned:
+    if unassigned or reassigned:
         # Связь assignee кэширована в объекте (expire_on_commit=False): после
         # смены ключа её нужно перечитать, иначе имя исполнителя осталось бы
-        # прежним до нового запроса к БД
+        # прежним (или не снялось) до нового запроса к БД
         await db.refresh(task, ["assignee"])
     moved = await get_task(db, task.id)
     return moved if moved is not None else task

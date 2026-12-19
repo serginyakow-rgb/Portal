@@ -18,9 +18,13 @@
   только при включённой автопривязке (без неё ответ не связывается с делом);
 * ``rename_archive_members`` — «Переименовывать файлы внутри архива для
   выписок, пришедших после регистрации права (перехода права)»:
-  проверяется в ``rosreestr_response_service.import_attachment`` — комплект
-  из четырёх файлов такой выписки получает имена по ФИО получателя из XML
-  (``rosreestr_parser.rename_after_reg_members``);
+  проверяется в ``rosreestr_response_service.import_attachment`` — у выписки
+  после регистрации старого формата комплект из четырёх файлов получает
+  имена по ФИО получателя из XML
+  (``rosreestr_parser.rename_after_reg_members``), у нового формата
+  («Выписка после регистрации:») уведомления удаляются, а комплект
+  называется по ФИО заявителя
+  (``rosreestr_parser.rename_after_reg_new_members``);
 * ``auto_check`` и ``auto_check_minutes`` — «Проверять почту автоматически»
   и интервал в минутах: их читает ``rosreestr_scheduler.start_scheduler``.
 

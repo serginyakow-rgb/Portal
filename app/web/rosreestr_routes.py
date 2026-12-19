@@ -359,9 +359,6 @@ async def rosreestr_detail(
         if archive_path is not None
         else []
     )
-    # Файлы внутри сохранённого архива — для блока «Файлы архива»: None —
-    # архива нет (блока не будет), пустой список — архив не читается (подсказка)
-    archive_files = await rosreestr_response_service.archive_files(response)
     return render(
         request,
         "rosreestr/detail.html",
@@ -373,7 +370,6 @@ async def rosreestr_detail(
         candidates=candidates,
         file_name_shown=file_name_shown,
         preview_files=preview_files,
-        archive_files=archive_files,
         display_titles=DISPLAY_TITLES,
         link_sources=LINK_SOURCE_LABELS,
         linked=bool(linked),

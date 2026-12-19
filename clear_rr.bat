@@ -35,9 +35,9 @@ setlocal enableextensions
 set "MODE=all"
 if /i "%~1"=="hashes" set "MODE=hashes"
 set "YES="
-if /i "%~1"==="/yes" set "YES=1"
+if /i "%~1"=="/yes" set "YES=1"
 if /i "%~1"=="-y" set "YES=1"
-if /i "%~2"==="/yes" set "YES=1"
+if /i "%~2"=="/yes" set "YES=1"
 if /i "%~2"=="-y" set "YES=1"
 
 
@@ -54,14 +54,21 @@ echo ============================================================
 echo   Очистка раздела «Ответы из Росреестра»
 echo ============================================================
 echo.
+if /i "%MODE%"=="hashes" goto :text_hashes
 echo Будут удалены ВСЕ ответы Росреестра, их архивы и история проверки почты.
 echo Наследственные дела и остальные данные портала сохранятся.
 echo Копия удаляемых записей останется в папке backups.
 goto :ask
+
+:text_hashes
+echo Будут удалены ТОЛЬКО отпечатки содержимого и история проверки почты.
+echo Ответы, их архивы, наследственные дела и задачи останутся на месте.
+echo Копия удаляемых отпечатков останется в папке backups.
+
+:ask
 echo.
 
-if /i "%~1"=="/yes" goto :clear
-if /i "%~1"=="-y" goto :clear
+if defined YES goto :clear
 
 set "ANSWER="
 set /p "ANSWER=Продолжить? Введите Y и нажмите Enter: "
@@ -76,12 +83,19 @@ rem Сервер базы должен быть запущен: скрипт п�
 call "%~dp0scripts\start_pg.bat"
 
 echo.
-"%PY%" scripts\clear_rosreestr.py --delete
+set "ARGS=--delete"
+if /i "%MODE%"=="hashes" set "ARGS=--delete --hashes-only"
+"%PY%" scripts\clear_rosreestr.py %ARGS%
 if errorlevel 1 goto :fail
 
 echo.
+if /i "%MODE%"=="hashes" goto :done_hashes
 echo Готово. Чтобы принять ответы заново, откройте портал, раздел
 echo «Ответы из Росреестра», и нажмите «Проверить почту» или «Загрузить ZIP».
+goto :end
+
+:done_hashes
+echo Готово. Список уникальности очищен: ответы, архивы и дела остались на месте.
 goto :end
 
 :fail

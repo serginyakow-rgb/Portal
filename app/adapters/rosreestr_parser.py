@@ -42,10 +42,14 @@ XML: они перебираются по алфавиту, пока не опр
 Выписка после регистрации приходит комплектом из четырёх файлов с одним
 служебным именем (``report-…-02-01[0].xml``, ``… ЭП.pdf``, ``… .xml.sig``,
 ``… ЭП.pdf.sig``). :func:`rename_after_reg_members` переименовывает такой
-комплект по ФИО получателя из ``recipient_statement`` XML: ``ФИО.xml``,
-``ФИО.pdf``, ``ФИО.xml.sig``, ``ФИО.pdf.sig``; повторные имена
-нумеруются «ФИО(1)». Функция только переписывает ZIP и о настройках не
-знает: включает переименование сервис импорта по галке
+комплект старого формата по ФИО получателя из ``recipient_statement`` XML:
+``ФИО.xml``, ``ФИО.pdf``, ``ФИО.xml.sig``, ``ФИО.pdf.sig``; повторные имена
+нумеруются «ФИО(1)». :func:`rename_after_reg_new_members` — для нового формата
+(«Выписка после регистрации:»): файлы «Уведомление…» удаляются, а комплекты
+``Выписка_по_ОН_…_получатель_<Представитель>;<Заявитель>`` именуются по
+заявителю (текст после «Заявитель:» в ``recipient_statement``), комплектов
+в архиве может быть несколько. Функции только переписывают ZIP и о настройках
+не знают: включает переименование сервис импорта по галке
 ``rename_archive_members``.
 
 Парсер ничего не пишет в БД и не знает про HTTP: его результат — неизменяемые
@@ -64,7 +68,6 @@ from xml.etree import ElementTree as ET
 from app.adapters.rosreestr_fingerprint import REPORT_PREFIX_RE
 from app.adapters.rosreestr_rules import (
     DOC_TYPE_RIGHTS_AFTER_REG,
-    DOC_TYPE_RIGHTS_AFTER_REG_NEW,
     classify_document,
     display_name,
     strip_address_prefix,
@@ -106,14 +109,19 @@ PDF_FILE_PREFIX = "Документ"
 # « ЭП» — отметка подписи; в имени документа их нет
 PDF_SIGN_TAIL_RE = re.compile(r"\s+ЭП$", re.IGNORECASE)
 
-# Выписки после регистрации (старый и новый формат): их архив сервис импорта
-# переименовывает по ФИО получателя (``rename_after_reg_members``)
-AFTER_REG_DOC_TYPES = frozenset(
-    {DOC_TYPE_RIGHTS_AFTER_REG, DOC_TYPE_RIGHTS_AFTER_REG_NEW}
-)
+# Выписка после регистрации старого формата: её архив сервис импорта
+# переименовывает по ФИО получателя (``rename_after_reg_members``).
+# Новый формат («Выписка после регистрации:») обрабатывает своя функция
+# ``rename_after_reg_new_members``
+AFTER_REG_DOC_TYPES = frozenset({DOC_TYPE_RIGHTS_AFTER_REG})
 # Тег ФИО получателя: прямой ребёнок корня, «Иванов Иван Иванович»; у справок
 # встречается «Иванов Иван Иванович, нотариус» — после запятой не ФИО
 RECIPIENT_TAG = "recipient_statement"
+# Новый формат: перед заявителем через «;» идёт представитель —
+# «Алехина …, представитель заявителя …; Заявитель: Герасимов Михаил …»
+APPLICANT_RE = re.compile(r"заявитель\s*:\s*([^;]+)", re.IGNORECASE)
+# Служебные файлы нового формата («Уведомление_№_КУВД…») из архива удаляются
+NOTICE_PREFIX = "Уведомление"
 # Четыре роли файлов комплекта выписки после регистрации
 AFTER_REG_ROLES = ("xml", "pdf", "xml.sig", "pdf.sig")
 # Хвост отметки подписи PDF в имени файла архива: «… ЭП.pdf»
@@ -810,11 +818,17 @@ def _rebuild_zip(
     archive: zipfile.ZipFile,
     infos: list[zipfile.ZipInfo],
     renames: dict[str, str],
+    removed: frozenset[str] | set[str] = frozenset(),
 ) -> bytes:
-    """ZIP с новыми именами записей: дата, сжатие и атрибуты сохраняются."""
+    """ZIP с новыми именами записей: дата, сжатие и атрибуты сохраняются.
+
+    Записи из ``removed`` в новый архив не попадают.
+    """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as result:
         for info in infos:
+            if info.filename in removed:
+                continue
             new_info = zipfile.ZipInfo(
                 renames.get(info.filename, info.filename),
                 date_time=info.date_time,
@@ -879,5 +893,96 @@ def rename_after_reg_members(data: bytes) -> bytes:
             return data
         try:
             return _rebuild_zip(archive, infos, renames)
+        except (OSError, RuntimeError, zipfile.BadZipFile):
+            return data
+
+
+def _is_notice_member(name: str) -> bool:
+    """Файл уведомления: имя файла (без каталога) начинается с «Уведомление»."""
+    return name.rsplit("/", 1)[-1].casefold().startswith(NOTICE_PREFIX.casefold())
+
+
+def _applicant_fio(xml: bytes) -> str | None:
+    """ФИО заявителя из ``recipient_statement`` нового формата; нет — None.
+
+    Новый формат: «Алехина …, представитель заявителя, …; Заявитель: ФИО» —
+    берётся текст после «Заявитель:». Несколько заявителей в одном XML —
+    непонятно, чьё ФИО брать, набор не переименовывается. Без пометки
+    «Заявитель:» — как в старом формате: текст до первой запятой.
+    """
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    value = _text(_child(root, RECIPIENT_TAG))
+    if not value:
+        return None
+    applicants = APPLICANT_RE.findall(value)
+    if len(applicants) == 1:
+        cleaned = clean_name(applicants[0])
+        return cleaned or None
+    if applicants:
+        return None
+    cleaned = clean_name(value.split(",", 1)[0])
+    return cleaned or None
+
+
+def rename_after_reg_new_members(data: bytes) -> bytes:
+    """Переименовывает файлы выписки после регистрации нового формата.
+
+    Файлы с именем, начинающимся на «Уведомление», из архива удаляются.
+    Каждый полный комплект из четырёх файлов (XML, PDF, подписи обоих)
+    получает имена ``ФИО.xml``, ``ФИО.pdf``, ``ФИО.xml.sig``, ``ФИО.pdf.sig``,
+    где ФИО — заявитель («Заявитель: …») из ``recipient_statement`` XML этого
+    комплекта; комплектов может быть несколько. Занятые имена нумеруются без
+    пробела: ``ФИО(1).pdf``; сравнение имён — без учёта регистра. Если ФИО
+    нет или набор неполный, файлы комплекта не меняются. ZIP пересобирается
+    с сохранением даты, сжатия и атрибутов записей; нечего менять, не-ZIP
+    и битый архив — возвращаются исходные байты.
+    """
+    if not data or data[:2] != b"PK":
+        return data
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return data
+    with archive:
+        infos = archive.infolist()
+        removed = {
+            info.filename
+            for info in infos
+            if not info.is_dir() and _is_notice_member(info.filename)
+        }
+        taken = {
+            info.filename.casefold()
+            for info in infos
+            if info.filename not in removed
+        }
+        renames: dict[str, str] = {}
+        for folder, members in _after_reg_groups(infos):
+            xml_info = members["xml"][0]
+            if xml_info.filename in removed:
+                continue
+            try:
+                fio = _applicant_fio(archive.read(xml_info))
+            except (OSError, RuntimeError, zipfile.BadZipFile):
+                continue
+            if not fio:
+                continue
+            prefix = f"{folder}/" if folder else ""
+            for role in AFTER_REG_ROLES:
+                info = members[role][0]
+                suffix = _role_suffix(role)
+                target = f"{prefix}{fio}{suffix}"
+                if info.filename.casefold() == target.casefold():
+                    continue
+                if target.casefold() in taken:
+                    target = _numbered_name(prefix, fio, suffix, taken)
+                renames[info.filename] = target
+                taken.add(target.casefold())
+        if not renames and not removed:
+            return data
+        try:
+            return _rebuild_zip(archive, infos, renames, removed)
         except (OSError, RuntimeError, zipfile.BadZipFile):
             return data

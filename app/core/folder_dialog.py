@@ -13,6 +13,12 @@ COM-интерфейс с режимом ``FOS_PICKFOLDERS``, собранный
 (``FolderBrowserDialog`` в .NET Framework рисует старое дерево каталогов, и
 окна двух кнопок выглядели по-разному).
 
+Оба окна открываются с владельцем — окном переднего плана (как правило,
+браузером): ``IFileOpenDialog.Show(hwndOwner)`` у папки и
+``OpenFileDialog.ShowDialog(owner)`` у файла. Сервер — фоновый процесс без
+прав переднего плана, и диалог без владельца Windows показывает под окном
+браузера: его не видно. Окно с владельцем система держит над владельцем.
+
 Путь возвращается из дочернего процесса в base64: так кириллица в пути не
 зависит от кодовой страницы консоли, а стартовая папка передаётся через
 переменную окружения — экранировать её в тексте скрипта не нужно.
@@ -171,10 +177,18 @@ if (-not $picked) { exit 0 }
 [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($picked))
 """
 
-# Скрипт окна выбора файла. Отмена и крестик, как и у папки, дают пустой вывод
+# Скрипт окна выбора файла. Отмена и крестик, как и у папки, дают пустой вывод.
+# Владелец окна — окно переднего плана (браузер): без владельца фоновый процесс
+# Windows показывает диалог под окном браузера, и его не видно (как и у папки,
+# где hwndOwner передаётся в IFileOpenDialog.Show). NativeWindow — простейший
+# IWin32Window для уже существующего hwnd.
 _FILE_SCRIPT = """
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Namespace Portal -Name Native -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+'@
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
 $dialog.CheckFileExists = $true
 if ($env:PORTAL_FOLDER_DESCRIPTION) {
@@ -186,7 +200,21 @@ if ($env:PORTAL_FILE_FILTER) {
 if ($env:PORTAL_FOLDER_START -and (Test-Path -LiteralPath $env:PORTAL_FOLDER_START)) {
     $dialog.InitialDirectory = $env:PORTAL_FOLDER_START
 }
-if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit 0 }
+$hwnd = [Portal.Native]::GetForegroundWindow()
+if ($hwnd -ne [IntPtr]::Zero) {
+    $owner = New-Object System.Windows.Forms.NativeWindow
+    $owner.AssignHandle($hwnd)
+    try {
+        $result = $dialog.ShowDialog($owner)
+    }
+    finally {
+        $owner.ReleaseHandle()
+    }
+}
+else {
+    $result = $dialog.ShowDialog()
+}
+if ($result -ne [System.Windows.Forms.DialogResult]::OK) { exit 0 }
 [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($dialog.FileName))
 """
 

@@ -10,7 +10,7 @@
 - База — только PostgreSQL 17.5: переносная сборка EDB в
   `%LOCALAPPDATA%\PortalPostgreSQL`, запуск `scripts\start_pg.bat`, остановка
   `scripts\stop_pg.bat`; SQLite удалена из кода, тестов и сборки 06.12.2026.
-- Настольная сборка: `desktop/output/Portal-Setup-1.4.1.exe` (Inno Setup 6)
+- Настольная сборка: `desktop/output/Portal-Setup-1.4.2.exe` (Inno Setup 6)
   ставит программу в `%LOCALAPPDATA%\Programs\NotaryPortal` без прав
   администратора и сам настраивает базу — портативный PostgreSQL 17 в
   `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`, кластер `data` (initdb, UTF-8,
@@ -137,6 +137,17 @@
   «Открыть папку» в «Резервном копировании» и трей не менялись. Проверено:
   `pytest tests/test_cases.py -k "folder or requests_tab"` — 13 passed,
   живая проверка на машине портала — окно проводника стало передним.
+- Окно выбора файла и папки (`app/core/folder_dialog.py`, 20.12.2026):
+  оба диалога открываются с владельцем — окном переднего плана
+  (`GetForegroundWindow()`, обычно браузером): папка —
+  `IFileOpenDialog.Show(hwndOwner)`, файл — `OpenFileDialog.ShowDialog(owner)`
+  (`NativeWindow` с этим hwnd). Раньше окно выбора файла вызывалось без
+  владельца, и на другом компьютере фоновый сервер показывал его под окном
+  браузера (кнопка «Выбрать файл» в «Наследственных делах» и Google
+  Календаре — общий `pick_file`). Проверено: `tests/test_settings.py` —
+  32 passed, живая проверка — владелец окна `#32770` равен окну переднего
+  плана. Версия по умолчанию в `desktop/build.py` и `desktop/portal.iss` —
+  1.4.2, установщик пересобран: `Portal-Setup-1.4.2.exe` (63 536 969 байт).
 - «Просмотр документа» (19.12.2026): если в архиве ответа Росреестра
   несколько PDF, кнопка-глаз открывает окно со списком PDF у нажатой кнопки
   (левый верхний угол окна совпадает с углом кнопки; не помещается вниз —
@@ -282,6 +293,12 @@
 ## Последние изменения
 
 По одной строке на задачу; подробности — `memory-bank/archive/progress-2026-12.md`.
+
+- **20.12.2026** — окно выбора файла (`app/core/folder_dialog.py`) открывается
+  с владельцем — окном переднего плана (`GetForegroundWindow` +
+  `OpenFileDialog.ShowDialog(NativeWindow)`): фоновый сервер больше не
+  показывает диалог под окном браузера; установщик пересобран — 1.4.2.
+  → `.cline/CHANGELOG_WORK.md`
 
 - **20.12.2026** — установщик 1.4.1: `portal.iss` (`WriteEnvFile`) заменяет
   `.env` прошлых версий со строкой SQLite на настройки PostgreSQL — лечит

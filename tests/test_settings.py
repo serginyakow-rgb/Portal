@@ -520,6 +520,23 @@ def test_folder_dialog_opens_modern_window() -> None:
     assert "OpenFileDialog" in folder_dialog._FILE_SCRIPT
 
 
+def test_folder_dialog_has_foreground_owner() -> None:
+    """Оба окна открываются с владельцем — окном переднего плана (браузером).
+
+    Без владельца фоновый процесс сервера Windows показывает диалог под
+    активным окном: окно выбора файла уходило под окно браузера, а окно
+    выбора папки (у него владелец — ``Show(GetForegroundWindow())``) было
+    видно.
+    """
+    assert "GetForegroundWindow" in folder_dialog._SCRIPT
+    assert "Show(GetForegroundWindow())" in folder_dialog._SCRIPT
+    assert "GetForegroundWindow" in folder_dialog._FILE_SCRIPT
+    # Владелец окна выбора файла — тот же hwnd переднего плана
+    assert "ShowDialog($owner)" in folder_dialog._FILE_SCRIPT
+    # Без переднего окна окно открывается как раньше, без владельца
+    assert "ShowDialog()" in folder_dialog._FILE_SCRIPT
+
+
 def test_folder_dialog_unavailable_outside_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

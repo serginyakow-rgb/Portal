@@ -31,6 +31,45 @@ SQLite заменяется на PostgreSQL, `Portal.exe` до старта се
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 20.12.2026 — окно выбора файла: владелец — окно переднего плана, диалог не уходит под браузер
+
+Жалоба: после установки 1.4.1 на другом компьютере в «Настройки →
+Наследственные дела» окно по кнопке «Выбрать файл» открывается под окном
+браузера (его не видно), а «Выбрать папку» на той же странице — нормально.
+
+Причина: окно выбора папки передаёт владельца —
+`IFileOpenDialog.Show(GetForegroundWindow())` (окно браузера), и Windows
+держит диалог над владельцем. Окно выбора файла вызывало
+`OpenFileDialog.ShowDialog()` без владельца: сервер — фоновый процесс без
+прав переднего плана, и такой диалог Windows показывает под активным окном.
+На машине разработки портал запущен из консоли, поэтому там дефект не был
+заметен.
+
+- `app/core/folder_dialog.py` (`_FILE_SCRIPT`): владелец — окно переднего
+  плана (`GetForegroundWindow` через `Add-Type -MemberDefinition`),
+  `ShowDialog(owner)`, где `owner` — `System.Windows.Forms.NativeWindow` с
+  этим hwnd (`AssignHandle` / `ReleaseHandle`); при нулевом hwnd — прежний
+  `ShowDialog()`. Описание модуля дополнено. Маршруты и разметка не
+  менялись: кнопки «Выбрать файл» в «Наследственных делах» и Google
+  Календаре идут через общий `pick_file`.
+- `tests/test_settings.py`: новый `test_folder_dialog_has_foreground_owner`.
+- `desktop/build.py` и `desktop/portal.iss`: версия по умолчанию — 1.4.2
+  (исправление выходит в пересобранном установщике; 1.4.1 уже поставлен).
+  `README.md`, `PROJECT_MAP.md` — новая версия и размеры сборки.
+
+**Проверки:** `tests/test_settings.py` — 32 passed. Живая проверка на этой
+машине (`%TEMP%\probe_file_owner.py`): окно `#32770` с заголовком «Файл
+базы АРМ Экспресс (Inheritance2024.mdb)», `GetWindow(GW_OWNER)` = окно
+переднего плана (`owner_is_foreground=True`), закрытие `WM_CLOSE` → код 0,
+пустой вывод (`None`). `py_compile` — 0, `git diff --check` — чисто.
+Сборка `venv\Scripts\python.exe desktop\build.py` — `BUILD_RC=0`: ISCC
+`/DAppVersion=1.4.2 /DPgDir=…\PortalPostgreSQL\pgsql`,
+`desktop\output\Portal-Setup-1.4.2.exe` — 63 536 969 байт,
+`desktop\dist\Portal\Portal.exe` — 15 308 830 байт.
+
+Документация: `docs/modules/settings.md` (§4.8), `.cline/ARCHITECTURE.md`,
+`README.md`, `PROJECT_MAP.md`, `memory-bank/activeContext.md`.
+
 ## 20.12.2026 — установщик 1.4.1: старый `.env` с SQLite заменяется, понятная причина вместо «No module named 'aiosqlite'»
 
 Жалоба: `Portal-Setup-1.4.0.exe`, поставленный на компьютер, где портал уже

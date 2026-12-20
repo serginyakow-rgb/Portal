@@ -61,7 +61,7 @@ start.bat admin      :: создать администратора портал
 может запросить для Python доступ в брандмауэре — без него портал не откроется
 с других компьютеров конторы.
 
-## Установщик для Windows (`Portal-Setup-1.4.0.exe`)
+## Установщик для Windows (`Portal-Setup-1.4.1.exe`)
 
 Готовая сборка не требует Python и VS Code на компьютере конторы: приложение
 упаковано вместе с интерпретатором и библиотеками, а установщик ставит его
@@ -77,7 +77,12 @@ PostgreSQL 17 (`bin`, `lib`, `share`), при установке он кладё
 `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt`. Если кластер уже есть
 (`data\PG_VERSION`), установщик его не трогает — данные сохраняются при
 обновлении версии и переустановке; недостающий `.env` (или файл с заглушкой
-`CHANGE-ME`) он создаёт по паролю роли `portal` из `credentials.txt`.
+`CHANGE-ME`) он создаёт по паролю роли `portal` из `credentials.txt`. Файл `.env`
+от версии портала до 06.12.2026 со строкой
+`DATABASE_URL=sqlite+aiosqlite:///./portal.db` установщик заменяет на настройки
+PostgreSQL: SQLite из портала удалена, и со старым файлом `Portal.exe` не
+запускался («No module named 'aiosqlite'»); старый `portal.db` остаётся рядом
+как архив.
 
 **Как это работает после установки.** Установщик кладёт программу в
 `%LOCALAPPDATA%\Programs\NotaryPortal`, создаёт ярлыки в меню «Пуск» (и по
@@ -141,7 +146,7 @@ PostgreSQL 17 (`bin`, `lib`, `share`), при установке он кладё
 ### Сборка установщика
 
 ```powershell
-venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.0.exe
+venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.1.exe
 venv\Scripts\python.exe desktop\build.py --version 1.5.0 # другая версия
 venv\Scripts\python.exe desktop\build.py --pg-dir D:\pg\pgsql # свой PostgreSQL 17
 venv\Scripts\python.exe desktop\build.py --install-inno   # доставить Inno Setup

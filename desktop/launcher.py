@@ -237,6 +237,17 @@ def seed_default_admin() -> None:
         logger.exception("Не удалось создать учётную запись нотариуса: %s", exc)
 
 
+def is_sqlite_url(url: str | None) -> bool:
+    """True — строка подключения ведёт на файловую базу SQLite.
+
+    Настройки прошлых версий портала (до 06.12.2026) хранили
+    ``DATABASE_URL=sqlite+aiosqlite:///./portal.db``. SQLite из портала удалена,
+    драйвера aiosqlite в сборке нет — без этой проверки запуск падал с «No module
+    named 'aiosqlite'» вместо понятной причины.
+    """
+    return bool(url) and url.strip().lower().startswith("sqlite")
+
+
 def _env_value(name: str) -> str | None:
     """Читает значение из переменных окружения или из ``.env`` (пары KEY=VALUE)."""
     if os.environ.get(name):
@@ -724,6 +735,17 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError(
                 "Не указан пароль PostgreSQL: замените CHANGE-ME в DATABASE_URL "
                 f"на пароль роли portal\nФайл настроек: {env_path()}"
+            )
+        if is_sqlite_url(_env_value("DATABASE_URL")):
+            raise RuntimeError(
+                "В .env осталась база SQLite от прошлой версии портала: текущая "
+                "версия работает только с PostgreSQL.\n"
+                "Переустановите портал — установщик заменит настройки, или укажите "
+                "в DATABASE_URL строку "
+                "postgresql+asyncpg://portal:ПАРОЛЬ@127.0.0.1:5432/portal "
+                "(пароль роли portal — в "
+                r"%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt)."
+                f"\nФайл настроек: {env_path()}"
             )
         endpoint = database_endpoint()
         if endpoint is not None and not ensure_local_postgres(*endpoint):

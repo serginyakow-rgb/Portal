@@ -16,7 +16,8 @@
 ;
 ; Кластер создаётся один раз при установке; если папка data уже есть (обновление
 ; версии или ранее настроенная база), данные не трогаются, а недостающий .env
-; (или файл с заглушкой CHANGE-ME) пишется по паролю роли portal из
+; (или файл с заглушкой CHANGE-ME, или файл прошлой версии с базой SQLite)
+; пишется по паролю роли portal из
 ; credentials.txt. Папка backups/, .env и журнал лежат рядом с Portal.exe
 ; и переживают переустановку.
 
@@ -26,7 +27,7 @@
 #define AppExeName "Portal.exe"
 ; Версию передаёт build.py ключом /DAppVersion=...
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.4.1"
 #endif
 ; Папку портативного PostgreSQL передаёт build.py ключом /DPgDir=...
 #ifndef PgDir
@@ -259,13 +260,18 @@ end;
 { Пишет .env рядом с Portal.exe: строку подключения ролью portal и случайный
   SECRET_KEY. Файл только ASCII (SaveStringToFile пишет ANSI) — pydantic читает
   .env как UTF-8. Существующий .env без заглушки CHANGE-ME (рабочий портал) не
-  трогаем. Пустой PortalPw — пароль роли неизвестен, файл не пишем
+  трогаем. Исключение — .env прошлых версий со строкой SQLite
+  (DATABASE_URL=sqlite+aiosqlite:///./portal.db): SQLite из портала удалена
+  06.12.2026, драйвера aiosqlite в сборке нет, и Portal.exe с таким файлом
+  падает с «No module named 'aiosqlite'» — файл заменяется на настройки
+  PostgreSQL. Пустой PortalPw — пароль роли неизвестен, файл не пишем
   (launcher покажет сообщение с путём к .env). }
 function WriteEnvFile(PortalPw: String): Boolean;
 var
   EnvFile: String;
   { LoadStringFromFile в Inno 6 читает файл в AnsiString }
   EnvText: AnsiString;
+  LegacySqlite: Boolean;
 begin
   Result := True;
   if PortalPw = '' then
@@ -278,8 +284,13 @@ begin
   EnvText := '';
   if FileExists(EnvFile) then
     LoadStringFromFile(EnvFile, EnvText);
-  if (not FileExists(EnvFile)) or (Pos('CHANGE-ME', EnvText) > 0) then
+  { Строка подключения SQLite — признак .env от версии портала до 06.12.2026 }
+  LegacySqlite := (Pos('sqlite+aiosqlite', Lowercase(EnvText)) > 0) or
+    (Pos('sqlite://', Lowercase(EnvText)) > 0);
+  if (not FileExists(EnvFile)) or (Pos('CHANGE-ME', EnvText) > 0) or LegacySqlite then
   begin
+    if LegacySqlite then
+      Log('Файл настроек от прошлой версии (SQLite) — заменяю на PostgreSQL');
     if not SaveStringToFile(EnvFile,
       '# Portal settings (created by installer)' + #13#10 +
       'SECRET_KEY=' + GenerateSecretKey() + #13#10 +

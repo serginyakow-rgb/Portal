@@ -1,4 +1,4 @@
-# Текущий контекст (обновлено: 2026-12-19)
+# Текущий контекст (обновлено: 2026-12-20)
 
 Сводка состояния портала. Подробные записи задач за октябрь и ноябрь — в архиве
 (ссылки в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
@@ -10,13 +10,16 @@
 - База — только PostgreSQL 17.5: переносная сборка EDB в
   `%LOCALAPPDATA%\PortalPostgreSQL`, запуск `scripts\start_pg.bat`, остановка
   `scripts\stop_pg.bat`; SQLite удалена из кода, тестов и сборки 06.12.2026.
-- Настольная сборка: `desktop/output/Portal-Setup-1.4.0.exe` (Inno Setup 6)
+- Настольная сборка: `desktop/output/Portal-Setup-1.4.1.exe` (Inno Setup 6)
   ставит программу в `%LOCALAPPDATA%\Programs\NotaryPortal` без прав
   администратора и сам настраивает базу — портативный PostgreSQL 17 в
   `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`, кластер `data` (initdb, UTF-8,
   локаль C), роль и база `portal`, `credentials.txt` (`portal=…` /
   `postgres=…`), `.env` рядом с `Portal.exe`. Существующий кластер не
-  трогается: недостающий `.env` пишется по паролю из `credentials.txt`.
+  трогается: недостающий `.env` пишется по паролю из `credentials.txt`,
+  `.env` прошлых версий со строкой SQLite (`sqlite+aiosqlite:///…`)
+  заменяется на настройки PostgreSQL (в 1.4.0 такой файл оставался, и портал
+  на компьютере со старой установкой падал с «No module named 'aiosqlite'»).
   Проверено на этой машине: установка, повторная установка, удаление без
   `removedata` и запуск установленного портала (`/auth/login` → 200).
 - Работают: вход по ФИО и паролю с ролями («Пользователи», «Мой профиль»),
@@ -273,6 +276,13 @@
 ## Последние изменения
 
 По одной строке на задачу; подробности — `memory-bank/archive/progress-2026-12.md`.
+
+- **20.12.2026** — установщик 1.4.1: `portal.iss` (`WriteEnvFile`) заменяет
+  `.env` прошлых версий со строкой SQLite на настройки PostgreSQL — лечит
+  «No module named 'aiosqlite'» на компьютерах со старой установкой;
+  `desktop/launcher.py` (`is_sqlite_url`) до старта сервера показывает
+  причину с путём к `.env`, если такой файл всё же остался.
+  → `.cline/CHANGELOG_WORK.md`
 
 - **19.12.2026** — установщик 1.4.0 с портативным PostgreSQL «под ключ»:
   `desktop/portal.iss` ставит `bin/lib/share` в `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`,

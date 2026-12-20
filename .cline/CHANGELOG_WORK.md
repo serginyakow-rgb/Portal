@@ -28,6 +28,42 @@ PostgreSQL 17 «под ключ» (кластер, роль и база `portal`
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 20.12.2026 — установщик 1.4.1: старый `.env` с SQLite заменяется, понятная причина вместо «No module named 'aiosqlite'»
+
+Жалоба: `Portal-Setup-1.4.0.exe`, поставленный на компьютер, где портал уже
+стоял раньше, не запускался — окно «Портал не запустился: No module named
+'aiosqlite'». Причина: у старого установщика та же папка установки и тот же
+`AppId`; `.env`, созданный лаунчером версии до 06.12.2026, хранил
+`DATABASE_URL=sqlite+aiosqlite:///./portal.db`, а установщик 1.4.0 рабочий
+`.env` без `CHANGE-ME` не трогал («Файл настроек уже есть … не меняю»).
+SQLite из портала удалена 06.12.2026, драйвера `aiosqlite` в сборке нет —
+`create_async_engine` из `app/core/database.py` падал при импорте диалекта.
+
+- `desktop/portal.iss` (`WriteEnvFile`): `.env` со строкой подключения SQLite
+  (`sqlite+aiosqlite` / `sqlite://`, без учёта регистра) заменяется на
+  настройки PostgreSQL, как при `CHANGE-ME` — по паролю роли `portal` из
+  `credentials.txt`; в журнале установки — «Файл настроек от прошлой версии
+  (SQLite) — заменяю на PostgreSQL». Рабочий `.env` с PostgreSQL не меняется;
+  старый `portal.db` остаётся рядом с `Portal.exe` как архив.
+- `desktop/launcher.py`: `is_sqlite_url()` — до старта сервера проверяет
+  `DATABASE_URL` и при строке SQLite показывает причину и путь к `.env`
+  вместо «No module named 'aiosqlite'».
+- `desktop/build.py` и `desktop/portal.iss`: версия по умолчанию — 1.4.1.
+- Документация: `README.md`, `PROJECT_MAP.md`, `memory-bank/activeContext.md`.
+
+**Проверки:** `venv\Scripts\python.exe -m py_compile desktop\launcher.py
+desktop\build.py` — без ошибок; `git diff --check` — чисто; `is_sqlite_url()` —
+6 случаев (SQLite с `aiosqlite` и `sqlite://`, в верхнем регистре, PostgreSQL,
+пустая строка, `None`). Сборка `venv\Scripts\python.exe desktop\build.py` —
+`EXIT=0`, ISCC `/DAppVersion=1.4.1 /DPgDir=…\PortalPostgreSQL\pgsql`,
+`Successful compile (123,500 sec)`, `desktop\output\Portal-Setup-1.4.1.exe` —
+63 537 943 Б (20.12.2026 08:25:17). Тихая установка поверх старого `.env` на
+этой машине не запускалась (остановила бы рабочий кластер и портал);
+ожидаемое подтверждение на компьютере со старой установкой — в журнале
+установщика `%TEMP%\setup_*.log` строка «Файл настроек от прошлой версии
+(SQLite) — заменяю на PostgreSQL» и `DATABASE_URL=postgresql+asyncpg://portal:…`
+в `{app}\.env`.
+
 ## 19.12.2026 — установщик 1.4.0: портативный PostgreSQL «под ключ», настройка без прав администратора
 
 Установщик `Portal-Setup-1.4.0.exe` ставит программу в профиль пользователя

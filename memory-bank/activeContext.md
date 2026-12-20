@@ -229,9 +229,12 @@
   `docs/setup_instruction.html` — «Начальная настройка после установки»
   (5 рисунков в `docs/img/setup/`). Ссылки — в `README.md` (раздел
   «Структура»).
-- Git: все правки закоммичены и отправлены на GitHub — коммит `58933c1`
+- Git: все правки закоммичены и отправлены на GitHub — коммит `74cd168`
   (20.12.2026, ветка `main`), локальная ветка совпадает с `origin/main`.
-  Последние работы: `58933c1` (инструкции для сотрудников:
+  Последние работы: `74cd168` (установщик 1.4.3: библиотеки Visual C++ 2015–2022
+  в `pgsql\bin`, `alembic.ini` в ASCII, `.env` с `CHANGE-ME` лечится по
+  `credentials.txt`, `tests/test_launcher_env.py`, изоляция `mail.env` в
+  `tests/conftest.py`), `58933c1` (инструкции для сотрудников:
   `docs/user_instruction.html` — 11 разделов и приложение, 23 рисунка в
   `docs/img/guide/`, `docs/setup_instruction.html` — 5 рисунков в
   `docs/img/setup/`, ссылки в `README.md`), `480d2f7` (окно выбора файла

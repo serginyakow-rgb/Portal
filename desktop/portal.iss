@@ -5,11 +5,13 @@
 ;   1. PyInstaller (desktop/portal.spec) упаковывает приложение в portal.exe-папку
 ;      dist\Portal (режим --onedir, не --onefile);
 ;   2. Inno Setup упаковывает dist\Portal вместе с портативным PostgreSQL
-;      (bin, lib, share из {#PgDir}) в один Setup.exe.
+;      (bin, lib, share из {#PgDir}) и библиотеками Visual C++ для него
+;      ({#VcDir}) в один Setup.exe.
 ;
 ; Установка идёт в профиль пользователя, права администратора не нужны:
 ;   программа             {localappdata}\Programs\NotaryPortal   (Portal.exe + _internal)
 ;   программа сервера БД  {localappdata}\PortalPostgreSQL\pgsql (bin, lib, share)
+;   библиотеки VC++       {localappdata}\PortalPostgreSQL\pgsql\bin (vcruntime140, msvcp140)
 ;   кластер БД            {localappdata}\PortalPostgreSQL\data  (initdb при установке)
 ;   пароли ролей          {localappdata}\PortalPostgreSQL\credentials.txt
 ;   строка подключения    {app}\.env (генерируется установщиком: случайные пароли)
@@ -27,11 +29,16 @@
 #define AppExeName "Portal.exe"
 ; Версию передаёт build.py ключом /DAppVersion=...
 #ifndef AppVersion
-  #define AppVersion "1.4.2"
+  #define AppVersion "1.4.3"
 #endif
 ; Папку портативного PostgreSQL передаёт build.py ключом /DPgDir=...
 #ifndef PgDir
   #define PgDir "pgsql"
+#endif
+; Папку с библиотеками Visual C++ (vcruntime140.dll, msvcp140.dll и другие)
+; передаёт build.py ключом /DVcDir=...; её собирает desktop/build.py из System32
+#ifndef VcDir
+  #define VcDir "vcredist"
 #endif
 
 [Setup]
@@ -87,6 +94,13 @@ Source: "dist\Portal\*"; DestDir: "{app}"; Excludes: ".env,portal-desktop.json,p
 Source: "{#PgDir}\bin\*"; DestDir: "{localappdata}\PortalPostgreSQL\pgsql\bin"; Flags: ignoreversion
 Source: "{#PgDir}\lib\*"; DestDir: "{localappdata}\PortalPostgreSQL\pgsql\lib"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PgDir}\share\*"; DestDir: "{localappdata}\PortalPostgreSQL\pgsql\share"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Библиотеки Visual C++ для программ PostgreSQL. В дистрибутиве PostgreSQL их
+; нет, а на чистой Windows (без пакета «Visual C++ Redistributable 2015-2022»)
+; нет и в System32: initdb.exe падал с кодом 0xC0000135 (STATUS_DLL_NOT_FOUND),
+; кластер не создавался, и портал оставался без пароля PostgreSQL. Windows ищет
+; DLL сначала рядом с exe, поэтому файлы кладутся в pgsql\bin — их находят
+; initdb, postgres, pg_ctl, psql и icuuc67.dll.
+Source: "{#VcDir}\*.dll"; DestDir: "{localappdata}\PortalPostgreSQL\pgsql\bin"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Comment: "Портал нотариальной конторы"
@@ -310,6 +324,26 @@ begin
     Log('Файл настроек уже есть: ' + EnvFile + ' — не меняю');
 end;
 
+{ Подсказка к коду возврата программ PostgreSQL (initdb, pg_ctl, psql).
+  Код 0xC0000135 (1073741515, STATUS_DLL_NOT_FOUND) — не хватает библиотеки
+  DLL: у initdb, postgres и psql нет своих vcruntime140.dll и msvcp140.dll
+  в pgsql\bin (их кладёт установщик, Source {#VcDir}); при таком сбое
+  программа не запускается вовсе, поэтому её журнал (initdb.log) пуст.
+  0xC000007B (1073741701, STATUS_INVALID_IMAGE_FORMAT) — файл повреждён,
+  удалён антивирусом не полностью или не той разрядности (сборка 64-битная).
+  Для остальных кодов подсказки нет — возвращается пустая строка. }
+function PgFailureHint(Code: Integer): String;
+begin
+  Result := '';
+  if Code = -1073741515 then
+    Result := 'Не найдена библиотека DLL (код 0xC0000135): проверьте, что в ' +
+      PgBin() + ' лежат vcruntime140.dll, vcruntime140_1.dll и msvcp140.dll' +
+      ' (их ставит установщик; если файлов нет — их удалил антивирус).' + #13#10
+  else if Code = -1073741701 then
+    Result := 'Файл не запустился (код 0xC000007B): программа повреждена ' +
+      'или не той разрядности — переустановите портал.' + #13#10;
+end;
+
 { Создаёт кластер, роль и базу портала, пишет .env со случайными паролями.
   True — база готова (или уже была); False — показано окно с причиной. }
 function InitDatabase(): Boolean;
@@ -347,6 +381,7 @@ begin
   if ResultCode <> 0 then
   begin
     MsgBox('Не удалось создать кластер PostgreSQL (initdb, код ' + IntToStr(ResultCode) + ').' + #13#10 +
+      PgFailureHint(ResultCode) +
       'Подробности: ' + PgRoot() + '\initdb.log', mbError, MB_OK);
     Result := False;
     Exit;
@@ -369,6 +404,7 @@ begin
   if ResultCode <> 0 then
   begin
     MsgBox('Не удалось запустить PostgreSQL (pg_ctl, код ' + IntToStr(ResultCode) + ').' + #13#10 +
+      PgFailureHint(ResultCode) +
       'Проверьте, что порт ' + PG_PORT + ' свободен.' + #13#10 +
       'Подробности: ' + PgRoot() + '\pg.log', mbError, MB_OK);
     Result := False;
@@ -388,6 +424,7 @@ begin
   if ResultCode <> 0 then
   begin
     MsgBox('Не удалось создать роль и базу портала (psql, код ' + IntToStr(ResultCode) + ').' + #13#10 +
+      PgFailureHint(ResultCode) +
       'Подробности: ' + PgRoot() + '\psql.out', mbError, MB_OK);
     Result := False;
     Exit;
@@ -400,6 +437,7 @@ begin
   if ResultCode <> 0 then
   begin
     MsgBox('Роль portal создана, но вход в базу portal не удался (код ' + IntToStr(ResultCode) + ').' + #13#10 +
+      PgFailureHint(ResultCode) +
       'Подробности: ' + PgRoot() + '\psql.out', mbError, MB_OK);
     Result := False;
     Exit;

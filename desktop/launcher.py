@@ -6,9 +6,10 @@
 1. переходит в папку программы — от неё считаются ``.env``, ``backups/``,
    ``config/google_calendar/`` и журнал (все пути в проекте относительные);
 2. при первом запуске создаёт ``.env`` со случайным ``SECRET_KEY`` (строку
-   подключения к PostgreSQL берёт из ``PORTAL_DATABASE_URL``) и заводит
-   учётную запись нотариуса «Админ» с паролем «111111» (только в пустую базу,
-   чтобы не затронуть уже работающий портал);
+   подключения к PostgreSQL берёт из ``PORTAL_DATABASE_URL``, иначе — с
+   паролем роли ``portal`` из ``credentials.txt`` локального кластера) и
+   заводит учётную запись нотариуса «Админ» с паролем «111111» (только в
+   пустую базу, чтобы не затронуть уже работающий портал);
 3. проверяет связь с PostgreSQL: если строка подключения ведёт на этот
    компьютер, а сервер базы не запущен (например, после перезагрузки
    Windows), поднимает кластер из профиля пользователя командой ``pg_ctl`` —
@@ -131,12 +132,61 @@ def configure_logging() -> None:
     root.addHandler(handler)
 
 
+def postgres_password_from_credentials() -> str | None:
+    """Пароль роли portal из ``credentials.txt`` рядом с локальным кластером.
+
+    Установщик пишет туда строки ``portal=…`` и ``postgres=…`` (как в .env);
+    базы, настроенные вручную по README, хранят ``portal: …``. Пароль нужен,
+    когда ``.env`` рядом с программой потерян или остался с заглушкой
+    CHANGE-ME, а база уже создана: портал запускается без правки файла руками.
+    """
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / POSTGRES_ROOT_NAME
+    try:
+        lines = (root / "credentials.txt").read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" in stripped:
+            key, _, value = stripped.partition("=")
+        elif ":" in stripped:
+            key, _, value = stripped.partition(":")
+        else:
+            continue
+        if key.strip().lower() == "portal" and value.strip():
+            return value.strip()
+    return None
+
+
+def default_database_url() -> str:
+    """Строка подключения по умолчанию: с паролем роли portal, если он известен.
+
+    ``PORTAL_DATABASE_URL`` (база на другом компьютере) важнее всего; иначе
+    берётся локальный кластер и пароль из ``credentials.txt`` — так файл
+    настроек, созданный заново, сразу рабочий.
+    """
+    override = os.environ.get("PORTAL_DATABASE_URL")
+    if override:
+        return override
+    password = postgres_password_from_credentials()
+    if password:
+        return DEFAULT_DATABASE_URL.replace("CHANGE-ME", password)
+    return DEFAULT_DATABASE_URL
+
+
 def ensure_env_file() -> None:
     """Создаёт ``.env`` при первом запуске и заменяет в нём ключ-заглушку.
 
     Портал читает настройки из ``.env`` рядом с программой. В установочном
     пакете этого файла нет: его собирает эта функция, чтобы у каждой установки
     был свой ``SECRET_KEY`` (с общим ключом можно подделать cookie входа).
+    Строка подключения берётся с паролем роли portal из ``credentials.txt``,
+    поэтому и вновь созданный ``.env``, и файл с заглушкой CHANGE-ME (после
+    неудачной установки) становятся рабочими без правки руками.
     """
     path = env_path()
     secret = secrets.token_hex(32)
@@ -148,8 +198,9 @@ def ensure_env_file() -> None:
             f"SECRET_KEY={secret}\n"
             "\n"
             "# Строка подключения к PostgreSQL (асинхронный драйвер asyncpg).\n"
-            "# База ставится вместе с порталом; пароль роли — вместо CHANGE-ME.\n"
-            f"DATABASE_URL={os.environ.get('PORTAL_DATABASE_URL') or DEFAULT_DATABASE_URL}\n"
+            "# База ставится вместе с порталом; пароль роли portal — из\n"
+            "# credentials.txt рядом с кластером (подставлен автоматически).\n"
+            f"DATABASE_URL={default_database_url()}\n"
             "\n"
             "# Время жизни access-токена в минутах\n"
             "ACCESS_TOKEN_EXPIRE_MINUTES=480\n"
@@ -170,12 +221,21 @@ def ensure_env_file() -> None:
         return
 
     text = path.read_text(encoding="utf-8")
+    changed = False
     if "replace-me-with-a-long-random-string" in text:
-        path.write_text(
-            text.replace("replace-me-with-a-long-random-string", secret),
-            encoding="utf-8",
-        )
+        text = text.replace("replace-me-with-a-long-random-string", secret)
+        changed = True
         logger.info("В %s подставлен случайный SECRET_KEY", path)
+    if "CHANGE-ME" in text:
+        # Заглушка осталась от неудачной установки (кластер не был создан),
+        # а база и пароль уже есть: подставляем пароль роли portal
+        password = postgres_password_from_credentials()
+        if password:
+            text = text.replace("CHANGE-ME", password)
+            changed = True
+            logger.info("В %s подставлен пароль роли portal из credentials.txt", path)
+    if changed:
+        path.write_text(text, encoding="utf-8")
 
 
 async def _create_default_admin() -> bool:
@@ -734,7 +794,10 @@ def main(argv: list[str] | None = None) -> int:
         if "CHANGE-ME" in (_env_value("DATABASE_URL") or ""):
             raise RuntimeError(
                 "Не указан пароль PostgreSQL: замените CHANGE-ME в DATABASE_URL "
-                f"на пароль роли portal\nФайл настроек: {env_path()}"
+                "на пароль роли portal\n"
+                r"Пароль лежит в %LOCALAPPDATA%\PortalPostgreSQL\credentials.txt "
+                "(строка «portal=»); если базы ещё нет — переустановите портал.\n"
+                f"Файл настроек: {env_path()}"
             )
         if is_sqlite_url(_env_value("DATABASE_URL")):
             raise RuntimeError(

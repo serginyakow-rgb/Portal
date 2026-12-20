@@ -16,11 +16,16 @@
 5. находит портативный PostgreSQL 17 (``bin``, ``lib``, ``share``) — его
    установщик кладёт в ``%LOCALAPPDATA%\\PortalPostgreSQL\\pgsql`` и при
    установке создаёт кластер БД (см. ``desktop/portal.iss``, секция ``[Code]``);
-6. собирает установщик Inno Setup в ``desktop/output/Portal-Setup-<версия>.exe``.
+6. собирает библиотеки Visual C++ для PostgreSQL (``vcruntime140.dll``,
+   ``msvcp140.dll`` и другие) из ``C:\\Windows\\System32`` — установщик кладёт
+   их в ``pgsql\\bin``: в дистрибутиве PostgreSQL их нет, а на чистой Windows
+   (без пакета VC++ 2015-2022) нет и в System32, и ``initdb`` падал с кодом
+   0xC0000135 (нет DLL);
+7. собирает установщик Inno Setup в ``desktop/output/Portal-Setup-<версия>.exe``.
 
 Ключи:
 
-* ``--version 1.4.2`` — версия установщика (по умолчанию ``1.4.2``);
+* ``--version 1.4.3`` — версия установщика (по умолчанию ``1.4.3``);
 * ``--skip-exe`` — не пересобирать Portal.exe, взять готовый из ``dist``;
 * ``--skip-installer`` — остановиться на папке ``dist/Portal``;
 * ``--pg-dir PATH`` — папка PostgreSQL 17 (по умолчанию ищется в
@@ -73,6 +78,32 @@ PG_DIR_CANDIDATES = (
     Path(os.environ.get("LOCALAPPDATA", "")) / "PortalPostgreSQL" / "pgsql",
     Path(r"C:\Program Files\PostgreSQL\17"),
 )
+
+# Библиотеки среды Visual C++ (x64) для PostgreSQL: их требуют initdb.exe,
+# pg_ctl.exe, postgres.exe, psql.exe и icuuc67.dll. В дистрибутиве PostgreSQL
+# этих DLL нет (они лежат только в pgAdmin 4\python), а на чистой Windows без
+# пакета «Visual C++ Redistributable 2015-2022» нет и в System32 — initdb
+# падал с кодом 0xC0000135 (STATUS_DLL_NOT_FOUND) и кластер не создавался.
+# Установщик кладёт файлы в pgsql\bin: Windows ищет DLL сначала рядом с exe.
+VC_RUNTIME_DIR_NAME = "vcredist"
+VC_RUNTIME_DLLS = (
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "vcruntime140_threads.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "msvcp140_atomic_wait.dll",
+    "msvcp140_codecvt_ids.dll",
+    "concrt140.dll",
+    "vcomp140.dll",
+)
+# Без этих трёх библиотек программы PostgreSQL не запустятся — сборка падает
+VC_RUNTIME_REQUIRED = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
+# Источник библиотек — System32 машины сборки (64-битная Windows)
+SYSTEM32_DIR = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+# Разрядка PE-файла x64 в заголовке COFF (0x014c — x86, не подходит)
+PE_MACHINE_X64 = 0x8664
 
 # Файлы приложения, которые должны лежать рядом с Portal.exe, а не в _internal
 COMPANION_ITEMS = (
@@ -241,11 +272,65 @@ def install_inno() -> Path | None:
     return find_inno()
 
 
-def build_installer(version: str, pg_dir: Path) -> Path:
+def _pe_machine(path: Path) -> int:
+    """Разрядка PE-файла по заголовку COFF (0x8664 — x64, 0x014c — x86, 0 — не PE)."""
+    data = path.read_bytes()
+    if data[:2] != b"MZ":
+        return 0
+    offset = int.from_bytes(data[0x3C:0x40], "little")
+    if offset + 6 > len(data) or data[offset : offset + 4] != b"PE\0\0":
+        return 0
+    return int.from_bytes(data[offset + 4 : offset + 6], "little")
+
+
+def stage_vc_runtime() -> Path:
+    """Собирает библиотеки Visual C++ для PostgreSQL в отдельную папку.
+
+    Установщик кладёт их в ``pgsql\\bin`` (см. ``desktop/portal.iss``): без них
+    ``initdb.exe`` на чистой Windows не запускается (0xC0000135 — не найдена
+    DLL) и кластер базы не создаётся. Библиотеки берутся из System32 машины
+    сборки, поэтому сборка проверяет разрядку: 32-битный Python подставил бы
+    x86-версии, которые рядом с 64-битными exe не загрузятся.
+    """
+    target = WORK_DIR / VC_RUNTIME_DIR_NAME
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    copied: list[str] = []
+    missing_required: list[str] = []
+    for name in VC_RUNTIME_DLLS:
+        source = SYSTEM32_DIR / name
+        if not source.exists():
+            if name in VC_RUNTIME_REQUIRED:
+                missing_required.append(name)
+            continue
+        if _pe_machine(source) != PE_MACHINE_X64:
+            raise SystemExit(
+                f"Библиотека {source} не 64-битная — сборка идёт 32-битным "
+                "Python? Нужен 64-битный интерпретатор из venv"
+            )
+        shutil.copy2(source, target / name)
+        copied.append(name)
+    if missing_required:
+        raise SystemExit(
+            "В System32 нет библиотек Visual C++ для PostgreSQL: "
+            f"{', '.join(missing_required)}.\n"
+            "Установите пакет «Visual C++ Redistributable 2015-2022 (x64)» "
+            "(vc_redist.x64.exe) и повторите сборку."
+        )
+    print(
+        f"Библиотеки Visual C++ для PostgreSQL ({len(copied)}): "
+        + ", ".join(copied)
+    )
+    return target
+
+
+def build_installer(version: str, pg_dir: Path, vc_dir: Path) -> Path:
     """Собирает установщик Inno Setup из desktop/portal.iss.
 
     ``/DPgDir`` указывает скрипту, откуда брать ``bin``, ``lib`` и ``share``
-    PostgreSQL (в установщик они попадают в ``{localappdata}\\PortalPostgreSQL``).
+    PostgreSQL (в установщик они попадают в ``{localappdata}\\PortalPostgreSQL``),
+    ``/DVcDir`` — папку с библиотеками Visual C++ для ``pgsql\\bin``.
     """
     compiler = find_inno()
     if compiler is None:
@@ -259,6 +344,7 @@ def build_installer(version: str, pg_dir: Path) -> Path:
             str(compiler),
             f"/DAppVersion={version}",
             f"/DPgDir={pg_dir}",
+            f"/DVcDir={vc_dir}",
             str(ISS_FILE),
         ],
         cwd=DESKTOP_DIR,
@@ -272,7 +358,7 @@ def build_installer(version: str, pg_dir: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     """Выполняет шаги сборки по порядку и печатает путь к готовому установщику."""
     parser = argparse.ArgumentParser(description="Сборка установщика портала")
-    parser.add_argument("--version", default="1.4.2", help="версия установщика")
+    parser.add_argument("--version", default="1.4.3", help="версия установщика")
     parser.add_argument("--skip-exe", action="store_true", help="не пересобирать Portal.exe")
     parser.add_argument(
         "--skip-installer", action="store_true", help="только папка dist/Portal"
@@ -301,7 +387,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.install_inno and find_inno() is None:
         install_inno()
     pg_dir = find_pg_dir(args.pg_dir)
-    setup = build_installer(args.version, pg_dir)
+    vc_dir = stage_vc_runtime()
+    setup = build_installer(args.version, pg_dir, vc_dir)
     print(f"Установщик готов: {setup}")
     return 0
 

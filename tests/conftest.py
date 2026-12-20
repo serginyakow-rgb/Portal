@@ -140,9 +140,20 @@ def mail_settings_dir(
     действующего ящика (``services/mail_settings``), поэтому тесты не должны
     зависеть от файла ``mail.json``, который нотариус сохранил в рабочей папке
     портала. Рабочий каталог при прогоне не затрагивается.
+
+    По той же причине закрыт и ``mail.env`` рабочей папки: на машине, где ящик
+    Росреестра настроен, «действующий ящик» находился бы в каждом тесте — так
+    сохранение галки «Проверять почту автоматически» поднимало настоящий
+    планировщик (``services/rosreestr_scheduler``) на событийном цикле теста, а
+    после его закрытия следующий тест падал на остановке планировщика. Тесты,
+    которым нужен ящик из mail.env, просят фикстуру ``env_settings``.
     """
     directory = tmp_path / "mail_settings"
     monkeypatch.setattr(mail_settings, "SETTINGS_DIR", directory)
+    no_mail_env = get_settings().model_copy(
+        update={"MAIL_HOST": "", "MAIL_USER": "", "MAIL_PASSWORD": ""}
+    )
+    monkeypatch.setattr(mail_settings, "get_settings", lambda: no_mail_env)
     yield directory
 
 

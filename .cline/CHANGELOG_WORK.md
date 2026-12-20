@@ -37,6 +37,76 @@ PostgreSQL 17 «под ключ»: кластер, роль и база `portal`
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 20.12.2026 — установщик 1.4.3: библиотеки Visual C++ для PostgreSQL, `alembic.ini` без кириллицы, `.env` с `CHANGE-ME` лечится по `credentials.txt`
+
+Жалоба: `Portal-Setup-1.4.2.exe` на чистой Windows 10/11 (виртуальная машина,
+пакет Visual C++ 2015–2022 не установлен) не смог создать базу — окно
+установщика «Не удалось создать базу данных», а `initdb.log` пуст; после
+установки портал не запускался с «Не указан пароль PostgreSQL / CHANGE-ME».
+Три причины:
+
+1. `initdb.exe` (портативный PostgreSQL 17 сборки EDB) зависит от
+   `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` и др. На чистой
+   системе их нет, процесс завершается с кодом 1073741515 (`0xC0000135` — DLL
+   не найдена) ещё до первой строки журнала.
+2. `.env`, записанный неудачной установкой, остался с заглушкой `CHANGE-ME`;
+   настоящий пароль роли `portal` при этом лежал в `credentials.txt`.
+3. `alembic.ini` читается Alembic в кодировке локали (`encoding="locale"`):
+   русские комментарии в файле давали `UnicodeDecodeError` на компьютере с
+   нерусской локалью (например, cp1252).
+
+- `desktop/build.py`: библиотеки VC++ 2015–2022 копируются из
+  `C:\Windows\System32` в `desktop\build\vcredist` (`VC_RUNTIME_DLLS`,
+  `VC_RUNTIME_REQUIRED`, `_pe_machine()` — проверка разрядности PE,
+  `stage_vc_runtime()` — ошибка с подсказкой, если обязательной DLL нет) и
+  передаются установщику ключом `/DVcDir=…`; версия по умолчанию — `1.4.3`.
+- `desktop/portal.iss`: `#ifndef VcDir`, копирование `{#VcDir}\*.dll` в
+  `{localappdata}\PortalPostgreSQL\pgsql\bin` (Windows ищет DLL рядом с
+  `initdb.exe`/`pg_ctl.exe`/`psql.exe` в первую очередь, права администратора не
+  нужны); новая `PgFailureHint(Code)` — для кодов 0xC0000135 / 0xC000007B все
+  четыре сообщения об отказе БД дополняются причиной и советом (раньше при
+  пустом `initdb.log` причина была непонятна); `#define AppVersion "1.4.3"`.
+- `desktop/launcher.py`: `postgres_password_from_credentials()` (пароль роли
+  `portal` из `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt`, формы
+  `portal=…` и `portal: …`) и `default_database_url()`; `ensure_env_file()`
+  подставляет этот пароль и в новый `.env`, и в существующий с `CHANGE-ME`
+  (рядом с заменой `SECRET_KEY`); текст ошибки про `CHANGE-ME` указывает на
+  `credentials.txt`. `PORTAL_DATABASE_URL` по-прежнему важнее файла.
+- `alembic.ini`: русские комментарии переведены на английский, файл — чистый
+  ASCII (0 не-ASCII байт), читается в `cp1252`, `cp1251`, `ascii`, `utf-8`.
+- `tests/test_launcher_env.py` (8): пароль из `credentials.txt` в обоих
+  форматах, отсутствие файла, приоритет `PORTAL_DATABASE_URL`, новый `.env` с
+  паролем, замена `CHANGE-ME` и `SECRET_KEY` в существующем, сохранение
+  заглушки без `credentials.txt`, ASCII-проверка `alembic.ini`.
+- Документация: `README.md`, `PROJECT_MAP.md`, `docs/setup_instruction.html`
+  (примечание про `CHANGE-ME` — про 1.4.3 и библиотеки VC++),
+  `memory-bank/activeContext.md`.
+- Тесты: автофикстура `mail_settings_dir` (`tests/conftest.py`) закрывает и
+  `mail.env` рабочей папки. На машине с настроенным ящиком Росреестра
+  сохранение галки «Проверять почту автоматически» в
+  `tests/test_mail_settings.py` поднимало настоящий планировщик на событийном
+  цикле теста, и `test_scheduler_uses_portal_auto_check_settings` падал
+  (`RuntimeError: Event loop is closed` в `stop_scheduler`). Там же:
+  `stop_scheduler` (`app/services/rosreestr_scheduler.py`) не падает, если
+  событийный цикл планировщика уже закрыт.
+
+**Проверки:** `py_compile desktop\launcher.py desktop\build.py` — 0;
+`stage_vc_runtime()` — 10 DLL в `desktop\build\vcredist`; живые пробы
+`%TEMP%\probe_launcher.py` — `OK, exit=0` (нет файла, `=`, `:`,
+`PORTAL_DATABASE_URL`, новый `.env`, починка `CHANGE-ME`, без
+`credentials.txt`), `%TEMP%\probe_alembic.py` — `alembic.ini` разбирается в
+четырёх кодировках; `tests/test_launcher_env.py` — 8 passed; полный `pytest tests` — 379 тестов:
+374 passed, 5 skipped (пропуски — нет архивов `Test_zip`), 0 failed. Сборка
+`venv\Scripts\python.exe desktop\build.py` — `ISCC /DAppVersion=1.4.3
+/DPgDir=…\PortalPostgreSQL\pgsql /DVcDir=…\desktop\build\vcredist`,
+`Successful compile (90,641 sec)`, все 10 DLL сжаты,
+`desktop\output\Portal-Setup-1.4.3.exe` — 64 042 916 байт (20.12.2026
+16:00:51). Тихая установка на этой машине не запускалась (остановила бы
+рабочий кластер и портал); ожидаемое подтверждение на чистой машине —
+`initdb.log` не пуст, кластер создан, в `pgsql\bin` есть `vcruntime140.dll` /
+`vcruntime140_1.dll` / `msvcp140.dll`, в `.env` нет `CHANGE-ME`, в
+`portal-desktop.log` нет `UnicodeDecodeError`, `/auth/login` → 200.
+
 ## 20.12.2026 — инструкции для сотрудников: иллюстрированные HTML-файлы в `docs/`
 
 Две самостоятельные инструкции (отдельные HTML-файлы: стили внутри, снимки

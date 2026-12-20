@@ -72,7 +72,7 @@ start.bat admin      :: создать администратора портал
 может запросить для Python доступ в брандмауэре — без него портал не откроется
 с других компьютеров конторы.
 
-## Установщик для Windows (`Portal-Setup-1.4.2.exe`)
+## Установщик для Windows (`Portal-Setup-1.4.3.exe`)
 
 Готовая сборка не требует Python и VS Code на компьютере конторы: приложение
 упаковано вместе с интерпретатором и библиотеками, а установщик ставит его
@@ -84,6 +84,12 @@ PostgreSQL 17 (`bin`, `lib`, `share`), при установке он кладё
 `%LOCALAPPDATA%\PortalPostgreSQL\data` (`initdb`, UTF-8, локаль C, пароль
 суперпользователя `postgres` случайный), заводит роль `portal` и базу
 `portal` и записывает `.env` со строкой подключения и случайным `SECRET_KEY`.
+В установщик входят и библиотеки Visual C++ для PostgreSQL (`vcruntime140.dll`,
+`vcruntime140_1.dll`, `msvcp140.dll` и другие, папка
+`%LOCALAPPDATA%\PortalPostgreSQL\pgsql\bin`): в дистрибутиве PostgreSQL их нет,
+а на чистой Windows без пакета «Visual C++ Redistributable 2015-2022» их нет и
+в System32 — без них `initdb` не запускается вовсе (код 0xC0000135, «не найдена
+DLL»), кластер не создаётся, и портал показывал «Не указан пароль PostgreSQL».
 Руками базу заводить не нужно; пароли ролей лежат в
 `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt`. Если кластер уже есть
 (`data\PG_VERSION`), установщик его не трогает — данные сохраняются при
@@ -157,7 +163,7 @@ PostgreSQL: SQLite из портала удалена, и со старым фа
 ### Сборка установщика
 
 ```powershell
-venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.2.exe
+venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.3.exe
 venv\Scripts\python.exe desktop\build.py --version 1.5.0 # другая версия
 venv\Scripts\python.exe desktop\build.py --pg-dir D:\pg\pgsql # свой PostgreSQL 17
 venv\Scripts\python.exe desktop\build.py --install-inno   # доставить Inno Setup
@@ -180,6 +186,13 @@ PostgreSQL для установщика берётся из первой под
 pgAdmin 4 и StackBuilder — около 131 МБ). Перед сборкой скрипт проверяет, что
 в `dist\Portal\_internal\asyncpg` есть скомпилированные модули `protocol` и
 `pgproto`.
+
+Библиотеки Visual C++ для PostgreSQL скрипт берёт из `C:\Windows\System32`
+машины сборки (там их ставит пакет «Visual C++ Redistributable 2015-2022 (x64)»),
+складывает в `desktop\build\vcredist` и передаёт установщику ключом `/DVcDir`;
+тот кладёт их в `pgsql\bin`. Если нужной библиотеки в System32 нет или она не
+64-битная, сборка останавливается с подсказкой — установщик без этих DLL не
+поставить на чистую Windows.
 
 Файлы настольной сборки:
 

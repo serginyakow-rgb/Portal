@@ -198,9 +198,10 @@ Portal/
 ├── scripts/stop_pg.bat          штатно остановить переносной PostgreSQL
 ├── docs/                        справка: memory_map.md, progress.md, modules/, changelog-archive/
 ├── desktop/                     настольная сборка: launcher.py, build.py, portal.spec, portal.iss
-├── tests/                       pytest: conftest (база <portal>_test), test_cases, test_settings,
+├── tests/                       pytest: conftest (база <portal>_test, временные настройки почты без mail.env), test_cases, test_settings,
 │                                test_inheritance_export (импорт из .mdb), test_mail_settings,
-│                                test_rosreestr, test_clear_rosreestr
+│                                test_rosreestr, test_clear_rosreestr,
+│                                test_launcher_env (пароль PG и `.env` лаунчера)
 ├── alembic.ini                  конфиг Alembic (DSN берётся из настроек портала)
 ├── requirements.txt             зафиксированные зависимости
 ├── run.bat                      запуск: venv, зависимости, .env, админ, сервер
@@ -475,7 +476,8 @@ desktop/portal.iss             Inno Setup: %LOCALAPPDATA%\Programs\NotaryPortal,
                                (bin, lib, share) в %LOCALAPPDATA%\PortalPostgreSQL,
                                initdb/pg_ctl/psql в [Code], удаление по задаче
 desktop/build.py               сборка одной командой (pip -> icon -> exe -> setup),
-                               поиск PostgreSQL 17 (--pg-dir) и проверка asyncpg
+                               поиск PostgreSQL 17 (--pg-dir), библиотеки Visual C++
+                               для него (/DVcDir) и проверка asyncpg
 ```
 
 Порядок сборки: `desktop/build.py` → `dist/Portal/Portal.exe` (+ рядом копии
@@ -484,13 +486,16 @@ desktop/build.py               сборка одной командой (pip -> 
 `output/Portal-Setup-<версия>.exe`. Шаблоны и статика кладутся рядом с exe
 намеренно: `app/main.py` монтирует их относительными путями от рабочего
 каталога, а не от `_internal`. Версию задаёт `desktop/build.py` (`--version`,
-по умолчанию `1.4.2`) ключом `/DAppVersion`, запасное значение —
+по умолчанию `1.4.3`) ключом `/DAppVersion`, запасное значение —
 `#define AppVersion` в `portal.iss`; выпуск 1.2.0 (07.11.2026): 773 файла,
 `Portal.exe` 13 474 999 байт, установщик 34 933 640 байт; выпуск 1.4.0
 (19.12.2026): установщик с портативным PostgreSQL — 63 541 870 байт; выпуск
 1.4.1 (20.12.2026): замена `.env` прошлых версий со строкой SQLite — 63 537 943 Б;
 выпуск 1.4.2 (20.12.2026): окно выбора файла открывается с владельцем —
-окном переднего плана, `Portal.exe` 15 308 830 байт, установщик 63 536 969 Б.
+окном переднего плана, `Portal.exe` 15 308 830 байт, установщик 63 536 969 Б;
+выпуск 1.4.3 (20.12.2026): библиотеки Visual C++ 2015–2022 для портативного
+PostgreSQL (`/DVcDir` → `pgsql\bin`), `alembic.ini` без кириллицы, `.env` с
+`CHANGE-ME` лечится по `credentials.txt` — установщик 64 042 916 Б.
 
 Установщик 1.4.0 ставит базу «под ключ»: в архив входят `bin`, `lib` и
 `share` портативного PostgreSQL 17 из `{#PgDir}` (`/DPgDir`, по умолчанию
@@ -498,6 +503,19 @@ desktop/build.py               сборка одной командой (pip -> 
 `C:\Program Files\PostgreSQL\17`; `find_pg_dir` проверяет `initdb.exe`,
 `pg_ctl.exe`, `postgres.exe`, `psql.exe`, `libpq.dll`, `lib/plpgsql.dll`,
 `share/postgres.bki`; без `doc`, `include`, pgAdmin 4 и StackBuilder).
+Выпуск 1.4.3 добавил библиотеки Visual C++ для PostgreSQL: в дистрибутиве EDB
+их нет (лежат только в pgAdmin 4\python), а на чистой Windows без пакета
+«Visual C++ Redistributable 2015-2022» их нет и в System32 — `initdb`
+падал с 0xC0000135 (STATUS_DLL_NOT_FOUND, код 1073741515), кластер не
+создавался, установщик писал `.env` с заглушкой `CHANGE-ME`, и портал
+показывал «Не указан пароль PostgreSQL». `stage_vc_runtime()` в `build.py`
+берёт `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` и ещё семь
+библиотек из System32 машины сборки в `desktop\build\vcredist`, проверяет
+разрядку PE (0x8664) и падает, если обязательной библиотеки нет; `portal.iss`
+кладёт `{#VcDir}\*.dll` в `pgsql\bin` (Windows ищет DLL сначала рядом с exe).
+Отдельно `alembic.ini` держится в чистом ASCII: alembic читает его в
+кодировке локали (`encoding="locale"`), и русские комментарии давали
+`UnicodeDecodeError` при старте на компьютере с нерусской локалью.
 Секция `[Code]` в `portal.iss` при `ssPostInstall` (если нет
 `data\PG_VERSION`): `initdb -U postgres -A scram-sha-256 --pwfile -E UTF8
 --locale=C` со случайным паролем, дописывает в `postgresql.conf`
@@ -533,7 +551,11 @@ desktop/build.py               сборка одной командой (pip -> 
   `pg_ctl start` (как `scripts\start_pg.bat`; сначала переносная сборка
   `pgsql\bin\pg_ctl.exe`, затем установленный PostgreSQL 17). Пароль-заглушка
   `CHANGE-ME` в `.env` и недоступная база дают окно с причиной и путём к `.env`
-  до запуска сервера — вместо общего «сервер не поднялся на порту 8000»;
+  до запуска сервера — вместо общего «сервер не поднялся на порту 8000».
+  С 1.4.3 `ensure_env_file()` сам подставляет пароль роли `portal` из
+  `credentials.txt` (`postgres_password_from_credentials`) и в новый `.env`,
+  и в оставшийся от неудачной установки файл с заглушкой, поэтому окно
+  появляется только когда пароля нет вовсе (база не создана);
   `alembic/env.py` зовёт `fileConfig` только при запуске из командной строки,
   чтобы миграции при старте не гасили файловый журнал `portal-desktop.log`;
 - `--create-admin` вызывает `scripts/create_admin.py` через `importlib` и сам

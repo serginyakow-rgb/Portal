@@ -542,9 +542,14 @@ Get-Content "$env:LOCALAPPDATA\PortalPostgreSQL\pg.log" -Tail 30</code></pre>
 <div class="note">
   <p><strong>Если при запуске окно сообщает «Не указан пароль PostgreSQL: замените CHANGE-ME
   в DATABASE_URL на пароль роли portal»</strong> — в файле <code>.env</code> осталась строка
-  подключения с заглушкой. Переустановите портал: установщик пропишет пароль роли <code>portal</code>
-  из <code>%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt</code>. Тот же пароль (строка
-  <code>portal=…</code>) можно вписать в <code>DATABASE_URL</code> вручную.</p>
+  подключения с заглушкой. Начиная с установщика <strong>1.4.3</strong> портал сам подставляет
+  пароль роли <code>portal</code> из <code>%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt</code>
+  (строка <code>portal=…</code>) — окно остаётся только тогда, когда база при установке не создана.
+  Так бывало в 1.4.2 на чистой Windows: <code>initdb</code> не запускался, потому что не хватало
+  библиотек Visual C++ (в 1.4.3 они входят в установщик). Переустановите портал установщиком
+  1.4.3 или новее; если установщик покажет окно «Не удалось создать кластер PostgreSQL»,
+  в нём будет подсказка, чего не хватает. Тот же пароль (строка <code>portal=…</code>) можно
+  вписать в <code>DATABASE_URL</code> вручную.</p>
 </div>
 
 <h2 id="checklist">8. Короткий чек-лист после установки</h2>

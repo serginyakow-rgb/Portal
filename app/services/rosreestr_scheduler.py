@@ -113,7 +113,12 @@ def stop_scheduler(scheduler: Any | None = None) -> None:
         _scheduler = None
     # Планировщик, уже заменённый reload_scheduler, остановлен — не ошибка
     if getattr(target, "running", False):
-        target.shutdown(wait=False)
+        try:
+            target.shutdown(wait=False)
+        except RuntimeError:
+            # Событийный цикл планировщика уже закрыт (остановка приложения,
+            # прогон тестов): задачи всё равно не работают, ошибку не поднимаем
+            logger.debug("Планировщик почты Росреестра: событийный цикл закрыт")
 
 
 def reload_scheduler() -> Any | None:

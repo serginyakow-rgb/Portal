@@ -10,18 +10,24 @@
 - База — только PostgreSQL 17.5: переносная сборка EDB в
   `%LOCALAPPDATA%\PortalPostgreSQL`, запуск `scripts\start_pg.bat`, остановка
   `scripts\stop_pg.bat`; SQLite удалена из кода, тестов и сборки 06.12.2026.
-- Настольная сборка: `desktop/output/Portal-Setup-1.4.2.exe` (Inno Setup 6)
+- Настольная сборка: `desktop/output/Portal-Setup-1.4.3.exe` (Inno Setup 6)
   ставит программу в `%LOCALAPPDATA%\Programs\NotaryPortal` без прав
   администратора и сам настраивает базу — портативный PostgreSQL 17 в
-  `%LOCALAPPDATA%\PortalPostgreSQL\pgsql`, кластер `data` (initdb, UTF-8,
+  `%LOCALAPPDATA%\PortalPostgreSQL\pgsql` (в 1.4.3 рядом с его `bin`
+  кладутся библиотеки Visual C++ 2015–2022 — без них на чистой Windows
+  `initdb` падал с кодом 0xC0000135), кластер `data` (initdb, UTF-8,
   локаль C), роль и база `portal`, `credentials.txt` (`portal=…` /
   `postgres=…`), `.env` рядом с `Portal.exe`. Существующий кластер не
   трогается: недостающий `.env` пишется по паролю из `credentials.txt`,
   `.env` прошлых версий со строкой SQLite (`sqlite+aiosqlite:///…`)
   заменяется на настройки PostgreSQL (в 1.4.0 такой файл оставался, и портал
-  на компьютере со старой установкой падал с «No module named 'aiosqlite'»).
-  Проверено на этой машине: установка, повторная установка, удаление без
-  `removedata` и запуск установленного портала (`/auth/login` → 200).
+  на компьютере со старой установкой падал с «No module named 'aiosqlite'»);
+  лаунчер 1.4.3 сам заменяет `CHANGE-ME` в `.env` паролем из
+  `credentials.txt`, а `alembic.ini` держится в чистом ASCII (Alembic читает
+  его в кодировке локали). Проверено на этой машине: установка (1.4.0–1.4.2),
+  повторная установка, удаление без `removedata` и запуск установленного
+  портала (`/auth/login` → 200); 1.4.3 собран, установка на чистой Windows
+  ещё не проверялась.
 - Работают: вход по ФИО и паролю с ролями («Пользователи», «Мой профиль»),
   «База знаний» (`templates_db`), «Задачи» (канбан, корзина, «Контакты»,
   значок срока), 6 страниц калькуляторов, «Резервное копирование» с
@@ -310,6 +316,17 @@
 ## Последние изменения
 
 По одной строке на задачу; подробности — `memory-bank/archive/progress-2026-12.md`.
+
+- **20.12.2026** — установщик 1.4.3 (чистая Windows без пакета VC++):
+  `desktop/build.py` копирует библиотеки Visual C++ 2015–2022 из `System32` в
+  `desktop\build\vcredist` и передаёт `/DVcDir=…`, `portal.iss` кладёт их в
+  `pgsql\bin` (лечит `initdb` с кодом 0xC0000135) и подсказывает причину в
+  `PgFailureHint`; `alembic.ini` — чистый ASCII (не падает на нерусской
+  локали); `desktop/launcher.py` (`postgres_password_from_credentials`,
+  `default_database_url`) лечит `.env` с `CHANGE-ME` по `credentials.txt`;
+  `tests/test_launcher_env.py` (8); `tests/conftest.py` закрывает `mail.env`
+  рабочей папки (иначе тест планировщика падал на закрытом цикле, а
+  `stop_scheduler` теперь это переживает). → `.cline/CHANGELOG_WORK.md`
 
 - **20.12.2026** — инструкции для сотрудников: `docs/user_instruction.html`
   (11 разделов и приложение, 23 рисунка в `docs/img/guide/`, снимки с тестового

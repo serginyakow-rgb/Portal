@@ -29,7 +29,7 @@
 #define AppExeName "Portal.exe"
 ; Версию передаёт build.py ключом /DAppVersion=...
 #ifndef AppVersion
-  #define AppVersion "1.4.3"
+  #define AppVersion "1.4.5"
 #endif
 ; Папку портативного PostgreSQL передаёт build.py ключом /DPgDir=...
 #ifndef PgDir
@@ -151,6 +151,27 @@ Type: filesandordirs; Name: "{app}"; Tasks: removedata
   Если кластер уже существует (data\PG_VERSION), данные не трогаются:
   обновление версии сохраняет базу. Перед копированием файлов и при
   удалении работающий PostgreSQL останавливается pg_ctl stop -m fast.
+  Пароль роли portal берётся из credentials.txt — реестра параметров доступа:
+  при повторных установках этот файл не перезаписывается, а .env рядом с
+  Portal.exe, если он рабочий (нет заглушки CHANGE-ME), не меняется вовсе.
+  Если кластер создан вручную по README и credentials.txt нет, установщик
+  задаёт роли portal новый пароль сам (AdoptExistingCluster): на время смены
+  разрешает вход с этого компьютера без пароля (trust в pg_hba.conf), меняет
+  пароль, возвращает pg_hba.conf как был и перечитывает конфигурацию.
+  Порт кластера читается из postgresql.auto.conf / postgresql.conf: у
+  кластера по README («из установленного сервера») это 5433, и .env пишется
+  именно с ним.
+
+  Каталог архивов ответов Росреестра (STORAGE_DIR в .env). Если в базе уже
+  есть записи notary_probate.rosreestr_responses и файлы из stored_path лежат
+  на диске, установщик пишет абсолютный путь этой папки (StorageDirFromDb):
+  у базы, заведённой в папке репозитория или на другом компьютере, stored_path
+  абсолютные, и с относительным config/rosreestr файлы не находятся — в
+  разделе «Ответы из Росреестра» пропадает кнопка «Просмотр документа».
+  Рабочий .env с относительным STORAGE_DIR правится построчно
+  (UpdateStorageDirInEnv), остальные строки не меняются. Свежая база получает
+  обычное значение config/rosreestr; абсолютный путь, заданный руками, не
+  трогается, как и .env с базой на другом компьютере.
 }
 
 const
@@ -158,6 +179,10 @@ const
   PG_PORT = '5432';
   PWD_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
   HEX_CHARS = '0123456789abcdef';
+  { Метка временных trust-правил, которые установщик добавляет в pg_hba.conf на
+    время смены пароля роли portal: по ней они и удаляются (в т.ч. после
+    прерванной установки) }
+  TRUST_MARK = 'portal-installer';
 
 function PgRoot(): String;
 begin
@@ -173,6 +198,70 @@ end;
 function PgData(): String;
 begin
   Result := PgRoot() + '\data';
+end;
+
+{ Порт локального кластера из файла настроек сервера (postgresql.auto.conf,
+  postgresql.conf): строка «port = 5433». Кластер, созданный вручную по README
+  («кластер из установленного сервера»), слушает 5433, и установщик обязан
+  писать в .env именно этот порт — иначе портал не найдёт базу. Пустая
+  строка — значения в файле нет. }
+function PortFromConfFile(const ConfFile: String): String;
+var
+  Text: AnsiString;
+  S, Line, Value: String;
+  I, P: Integer;
+begin
+  Result := '';
+  if not FileExists(ConfFile) then
+    Exit;
+  if not LoadStringFromFile(ConfFile, Text) then
+    Exit;
+  S := Text;
+  Line := '';
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I <= Length(S)) and (S[I] <> #13) and (S[I] <> #10) then
+      Line := Line + S[I]
+    else
+    begin
+      Line := Trim(Line);
+      { Закомментированные строки («#port = 5432») отсекаются: первый символ
+        у них «#», а не «port» }
+      if (Copy(Line, 1, 4) = 'port') and (Pos('=', Line) > 0) then
+      begin
+        Value := Trim(Copy(Line, Pos('=', Line) + 1, Length(Line)));
+        P := Pos('#', Value);
+        if P > 0 then
+          Value := Trim(Copy(Value, 1, P - 1));
+        { Значение может быть в кавычках: port = '5433' }
+        if (Length(Value) >= 2) and (Value[1] = '''') and
+          (Value[Length(Value)] = '''') then
+          Value := Copy(Value, 2, Length(Value) - 2);
+        { В порте только цифры — остальное не значение настройки }
+        if (Length(Value) > 0) and (Length(Value) <= 5) then
+        begin
+          Result := Value;
+          for P := 1 to Length(Value) do
+            if (Value[P] < '0') or (Value[P] > '9') then
+              Result := '';
+          if Result <> '' then
+            Exit;
+        end;
+      end;
+      Line := '';
+    end;
+  end;
+end;
+
+{ Порт кластера: postgresql.auto.conf (ALTER SYSTEM) важнее postgresql.conf,
+  значение по умолчанию — 5432 }
+function ClusterPort(): String;
+begin
+  Result := PortFromConfFile(PgData() + '\postgresql.auto.conf');
+  if Result = '' then
+    Result := PortFromConfFile(PgData() + '\postgresql.conf');
+  if Result = '' then
+    Result := PG_PORT;
 end;
 
 { Random в Pascal Script Inno сам получает новое случайное зерно при каждом
@@ -271,18 +360,190 @@ begin
   end;
 end;
 
-{ Пишет .env рядом с Portal.exe: строку подключения ролью portal и случайный
-  SECRET_KEY. Файл только ASCII (SaveStringToFile пишет ANSI) — pydantic читает
-  .env как UTF-8. Существующий .env без заглушки CHANGE-ME (рабочий портал) не
-  трогаем. Исключение — .env прошлых версий со строкой SQLite
-  (DATABASE_URL=sqlite+aiosqlite:///./portal.db): SQLite из портала удалена
-  06.12.2026, драйвера aiosqlite в сборке нет, и Portal.exe с таким файлом
-  падает с «No module named 'aiosqlite'» — файл заменяется на настройки
-  PostgreSQL. Пустой PortalPw — пароль роли неизвестен, файл не пишем
-  (launcher покажет сообщение с путём к .env). }
-function WriteEnvFile(PortalPw: String): Boolean;
+{ Меняет пароль в строке DATABASE_URL существующего .env, не трогая остальные
+  строки: SECRET_KEY, PORTAL_PORT и правки руками сохраняются. Нужен, когда
+  роли portal задан новый пароль (AdoptExistingCluster), а .env рабочий и
+  WriteEnvFile его не перезаписывает. Файл с не-ASCII текстом (русские
+  комментарии пишет launcher в UTF-8) не трогаем: построчная пересборка через
+  кодировку локали их испортила бы — такой .env пишется заново.
+  Строка подключения к другому компьютеру (не 127.0.0.1/localhost) — тоже не
+  трогаем: смена пароля локального кластера её не касается, и переписывать
+  такой .env установщик не должен. True — файл в согласии с новым паролем или
+  не относится к этому компьютеру; False — файл нужно писать заново (его нет,
+  он не ASCII или в нём нет строки DATABASE_URL с паролем). }
+function ReplacePasswordInEnv(const EnvFile, NewPw: String): Boolean;
 var
-  EnvFile: String;
+  Text: AnsiString;
+  S, Line, ResultText, Host: String;
+  I, P, Q: Integer;
+  Changed: Boolean;
+begin
+  Result := False;
+  if not FileExists(EnvFile) then
+    Exit;
+  if not LoadStringFromFile(EnvFile, Text) then
+    Exit;
+  S := Text;
+  { Байты > 127 (UTF-8 комментарии) пережили бы пересборку не всегда }
+  for I := 1 to Length(S) do
+    if Ord(S[I]) > 127 then
+    begin
+      Log(EnvFile + ': есть не-ASCII текст — правлю не построчно, а файлом');
+      Exit;
+    end;
+  ResultText := '';
+  Line := '';
+  Changed := False;
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I <= Length(S)) and (S[I] <> #10) then
+    begin
+      if S[I] <> #13 then
+        Line := Line + S[I];
+    end
+    else
+    begin
+      if (not Changed) and (Copy(Line, 1, 13) = 'DATABASE_URL=') then
+      begin
+        P := Pos('://', Line);
+        if P > 0 then
+        begin
+          { Конец имени роли — «:» (а у строки без пароля — «@») }
+          Q := P + 3;
+          while (Q <= Length(Line)) and (Line[Q] <> ':') do
+            Q := Q + 1;
+          if (Q <= Length(Line)) and (Line[Q] = ':') then
+          begin
+            P := Q + 1;
+            { Пароль — до «@»; в пароле установщика «@» не бывает }
+            while (Q <= Length(Line)) and (Line[Q] <> '@') do
+              Q := Q + 1;
+            if (Q <= Length(Line)) and (Line[Q] = '@') then
+            begin
+              { Хост после «@»: локальный кластер — 127.0.0.1 или localhost }
+              Host := Copy(Line, Q + 1, Length(Line));
+              if (Pos('127.0.0.1', Host) = 0) and (Pos('localhost', Host) = 0) then
+              begin
+                Log(EnvFile + ': база на другом компьютере — пароль в .env не меняю');
+                Result := True;
+                Exit;
+              end;
+              Line := Copy(Line, 1, P - 1) + NewPw + Copy(Line, Q, Length(Line));
+              Changed := True;
+            end;
+          end;
+        end;
+      end;
+      if (I <= Length(S)) or (Line <> '') then
+        { Синтетический последний проход не добавляет пустую строку в конец }
+        ResultText := ResultText + Line + #13#10;
+      Line := '';
+    end;
+  end;
+  if Changed then
+    Result := SaveStringToFile(EnvFile, ResultText, False);
+  if Result then
+    Log('В ' + EnvFile + ' заменён пароль в строке DATABASE_URL');
+end;
+
+{ Годный SECRET_KEY из существующего .env (не короче 32 символов, только
+  0-9a-f) — чтобы при починке .env ключ сохранился и сотрудникам не пришлось
+  входить заново. '' — строки нет или она заглушка. }
+function SecretKeyFromEnv(const EnvFile: String): String;
+var
+  Text: AnsiString;
+  S, Line, Value: String;
+  I, P: Integer;
+  Ok: Boolean;
+begin
+  Result := '';
+  if not FileExists(EnvFile) then
+    Exit;
+  if not LoadStringFromFile(EnvFile, Text) then
+    Exit;
+  S := Text;
+  Line := '';
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I <= Length(S)) and (S[I] <> #10) then
+    begin
+      if S[I] <> #13 then
+        Line := Line + S[I];
+    end
+    else
+    begin
+      if Copy(Line, 1, 11) = 'SECRET_KEY=' then
+      begin
+        Value := Trim(Copy(Line, 12, Length(Line)));
+        Ok := Length(Value) >= 32;
+        if Ok then
+          for P := 1 to Length(Value) do
+            if Pos(Copy(Value, P, 1), '0123456789abcdefABCDEF') = 0 then
+              Ok := False;
+        if Ok then
+        begin
+          Result := Value;
+          Exit;
+        end;
+      end;
+      Line := '';
+    end;
+  end;
+end;
+
+{ Записывает текст (строки через #13#10) в файл как UTF-8 без BOM.
+  pydantic читает .env как UTF-8, а SaveStringToFile пишет в кодировке локали:
+  русское имя пользователя в пути STORAGE_DIR (C:\Users\Иван\...) сломало бы
+  файл настроек. Для ASCII-текста результат тот же, что у SaveStringToFile. }
+function SaveTextUtf8(const FileName, Text: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Line: String;
+  I, Count: Integer;
+begin
+  Count := 0;
+  SetLength(Lines, 0);
+  Line := '';
+  for I := 1 to Length(Text) + 1 do
+  begin
+    if (I <= Length(Text)) and (Text[I] <> #10) then
+    begin
+      if Text[I] <> #13 then
+        Line := Line + Text[I];
+    end
+    else
+    begin
+      { Синтетический последний проход пустую строку не добавляет }
+      if (I <= Length(Text)) or (Line <> '') then
+      begin
+        SetLength(Lines, Count + 1);
+        Lines[Count] := Line;
+        Count := Count + 1;
+      end;
+      Line := '';
+    end;
+  end;
+  Result := SaveStringsToUTF8FileWithoutBOM(FileName, Lines, False);
+end;
+
+{ Пишет .env рядом с Portal.exe: строку подключения ролью portal и SECRET_KEY
+  (годный ключ существующего .env сохраняется, иначе случайный). Файл пишется
+  в UTF-8 без BOM (SaveTextUtf8): pydantic читает .env как UTF-8, а в
+  STORAGE_DIR бывает русское имя пользователя. Существующий .env без заглушки
+  CHANGE-ME (рабочий портал) не трогаем. Исключение — .env прошлых версий со
+  строкой SQLite (DATABASE_URL=sqlite+aiosqlite:///./portal.db): SQLite из
+  портала удалена 06.12.2026, драйвера aiosqlite в сборке нет, и Portal.exe с
+  таким файлом падает с «No module named 'aiosqlite'» — файл заменяется на
+  настройки PostgreSQL. Пустой PortalPw — пароль роли неизвестен, файл не
+  пишем (launcher покажет сообщение с путём к .env). Force — переписать, даже
+  если файл выглядит рабочим (пароль роли только что изменён, а заменить его в
+  строке DATABASE_URL не удалось). StorageDir — каталог архивов ответов
+  Росреестра по записям базы (StorageDirFromDb): у базы, перенесённой из
+  другой папки, пути к файлам абсолютные, и с относительным config/rosreestr
+  кнопка «Просмотр документа» не работает; '' — обычное значение. }
+function WriteEnvFile(PortalPw: String; Force: Boolean; StorageDir: String): Boolean;
+var
+  EnvFile, SecretKey, DirValue: String;
   { LoadStringFromFile в Inno 6 читает файл в AnsiString }
   EnvText: AnsiString;
   LegacySqlite: Boolean;
@@ -301,27 +562,211 @@ begin
   { Строка подключения SQLite — признак .env от версии портала до 06.12.2026 }
   LegacySqlite := (Pos('sqlite+aiosqlite', Lowercase(EnvText)) > 0) or
     (Pos('sqlite://', Lowercase(EnvText)) > 0);
-  if (not FileExists(EnvFile)) or (Pos('CHANGE-ME', EnvText) > 0) or LegacySqlite then
+  if Force or (not FileExists(EnvFile)) or (Pos('CHANGE-ME', EnvText) > 0) or LegacySqlite then
   begin
     if LegacySqlite then
       Log('Файл настроек от прошлой версии (SQLite) — заменяю на PostgreSQL');
-    if not SaveStringToFile(EnvFile,
+    { SECRET_KEY: годный ключ существующего .env сохраняется — вход сотрудников
+      не сбрасывается }
+    SecretKey := SecretKeyFromEnv(EnvFile);
+    if SecretKey = '' then
+      SecretKey := GenerateSecretKey()
+    else
+      Log('SECRET_KEY из ' + EnvFile + ' сохранён');
+    if StorageDir <> '' then
+      DirValue := StorageDir
+    else
+      DirValue := 'config/rosreestr';
+    if not SaveTextUtf8(EnvFile,
       '# Portal settings (created by installer)' + #13#10 +
-      'SECRET_KEY=' + GenerateSecretKey() + #13#10 +
-      'DATABASE_URL=postgresql+asyncpg://portal:' + PortalPw + '@127.0.0.1:' + PG_PORT + '/portal' + #13#10 +
+      'SECRET_KEY=' + SecretKey + #13#10 +
+      'DATABASE_URL=postgresql+asyncpg://portal:' + PortalPw + '@127.0.0.1:' + ClusterPort() + '/portal' + #13#10 +
       'ACCESS_TOKEN_EXPIRE_MINUTES=480' + #13#10 +
       'BACKUP_DIR=backups' + #13#10 +
-      'STORAGE_DIR=config/rosreestr' + #13#10 +
-      'PORTAL_PORT=8000' + #13#10, False) then
+      'STORAGE_DIR=' + DirValue + #13#10 +
+      'PORTAL_PORT=8000' + #13#10) then
     begin
       MsgBox('Не удалось записать файл настроек: ' + EnvFile, mbError, MB_OK);
       Result := False;
       Exit;
     end;
-    Log('Записан файл настроек ' + EnvFile);
+    Log('Записан файл настроек ' + EnvFile + ' (STORAGE_DIR=' + DirValue + ')');
   end
   else
     Log('Файл настроек уже есть: ' + EnvFile + ' — не меняю');
+end;
+
+{ Каталог архивов ответов Росреестра по записям базы: папка, в которой реально
+  лежат ZIP-файлы из notary_probate.rosreestr_responses. Нужен, когда база
+  заведена в другой папке (портал ставится поверх базы из репозитория или
+  перенесён с другого компьютера): в stored_path записан абсолютный путь того
+  места, и с относительным STORAGE_DIR=config/rosreestr файлы не находятся —
+  в списке ответов пропадает кнопка «Просмотр документа». Пути читает psql:
+  вывод в UTF-8 (SET client_encoding) и раскодируется Utf8Decode — в путях
+  бывает кириллица (имя пользователя). Берётся самый свежий по id ответ, файл
+  которого есть на диске. '' — таблицы или записей нет либо файлов на диске
+  не найти (тогда остаётся обычное значение config/rosreestr). }
+function StorageDirFromDb(const Port, PortalPw: String): String;
+var
+  SqlFile, OutFile, Uri, S, Line, Path, Dir: String;
+  Raw: AnsiString;
+  ResultCode, I: Integer;
+  Found: Boolean;
+begin
+  Result := '';
+  SqlFile := ExpandConstant('{tmp}\portal-pg-storage.sql');
+  OutFile := ExpandConstant('{tmp}\portal-pg-storage.out');
+  { Кодировка вывода — UTF-8: тогда Utf8Decode ниже даёт верные символы }
+  if not SaveStringToFile(SqlFile,
+    'SET client_encoding TO ''UTF8'';' + #13#10 +
+    'SELECT stored_path FROM notary_probate.rosreestr_responses' + #13#10 +
+    'WHERE stored_path IS NOT NULL AND stored_path <> '''' ' + #13#10 +
+    'ORDER BY id DESC LIMIT 200;' + #13#10, False) then
+  begin
+    Log('Не записан временный SQL: ' + SqlFile);
+    Exit;
+  end;
+  DeleteFile(OutFile);
+  Uri := 'postgresql://portal:' + PortalPw + '@127.0.0.1:' + Port + '/portal';
+  { -t -A: только значения, по строке на путь; -f: SQL из файла, чтобы кавычки
+    не ломали командную строку (как у PsqlRun) }
+  RunLogged(PgBin() + '\psql.exe',
+    Format('-X -w -q -t -A -f "%s" "%s"', [SqlFile, Uri]), OutFile, ResultCode);
+  DeleteFile(SqlFile);
+  if not LoadStringFromFile(OutFile, Raw) then
+  begin
+    Log('Каталог архивов по базе не прочитан: ' + OutFile + ' (psql, код ' +
+      IntToStr(ResultCode) + ')');
+    Exit;
+  end;
+  DeleteFile(OutFile);
+  S := Utf8Decode(Raw);
+  Line := '';
+  Found := False;
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I <= Length(S)) and (S[I] <> #10) then
+    begin
+      if S[I] <> #13 then
+        Line := Line + S[I];
+    end
+    else
+    begin
+      Path := Trim(Line);
+      Line := '';
+      { Только абсолютный путь вида C:\...: относительные записи и сообщения
+        psql об ошибке пропускаются }
+      if (Length(Path) > 3) and (Path[2] = ':') and (Path[3] = '\') then
+      begin
+        Dir := ExtractFileDir(Path);
+        if (Dir <> '') and FileExists(Path) then
+        begin
+          Result := Dir;
+          Found := True;
+        end;
+      end;
+    end;
+    if Found then
+      Break;
+  end;
+  if Result <> '' then
+    Log('Каталог архивов ответов по базе: ' + Result)
+  else
+    Log('Архивов ответов на диске по базе не найдено (psql, код ' +
+      IntToStr(ResultCode) + ') — STORAGE_DIR остаётся обычным');
+end;
+
+{ Правит строку STORAGE_DIR= в существующем .env: относительное значение
+  (config/rosreestr — так писал установщик 1.4.4) заменяется каталогом,
+  найденным в базе (StorageDirFromDb). Абсолютный путь, заданный руками, не
+  трогается; .env с DATABASE_URL не на этот компьютер — тоже (то же правило,
+  что у ReplacePasswordInEnv). Файл без строки STORAGE_DIR= получает её в
+  конец: без строки действует значение по умолчанию config/rosreestr.
+  True — файл в порядке (изменён или менять не нужно); False — файл нужно
+  писать заново: он не ASCII, и построчная пересборка испортила бы русские
+  комментарии лаунчера (UTF-8) — его перепишет WriteEnvFile. }
+function UpdateStorageDirInEnv(const EnvFile, StorageDir: String): Boolean;
+var
+  Text: AnsiString;
+  S, Line, ResultText, Value, Host: String;
+  I, P, Q: Integer;
+  Changed, LineFound: Boolean;
+begin
+  Result := True;
+  if (StorageDir = '') or (not FileExists(EnvFile)) then
+    Exit;
+  if not LoadStringFromFile(EnvFile, Text) then
+    Exit;
+  S := Text;
+  { Байты > 127 (UTF-8 комментарии) пережили бы пересборку не всегда }
+  for I := 1 to Length(S) do
+    if Ord(S[I]) > 127 then
+    begin
+      Log(EnvFile + ': есть не-ASCII текст — STORAGE_DIR правлю перезаписью файла');
+      Result := False;
+      Exit;
+    end;
+  ResultText := '';
+  Line := '';
+  Changed := False;
+  LineFound := False;
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I <= Length(S)) and (S[I] <> #10) then
+    begin
+      if S[I] <> #13 then
+        Line := Line + S[I];
+    end
+    else
+    begin
+      if Copy(Line, 1, 12) = 'STORAGE_DIR=' then
+      begin
+        LineFound := True;
+        Value := Trim(Copy(Line, 13, Length(Line)));
+        { Абсолютный путь (диск «C:» или сетевая папка «\\сервер») задан
+          руками — не трогаем }
+        if (Pos(':', Value) = 0) and (Copy(Value, 1, 2) <> '\\') then
+        begin
+          Line := 'STORAGE_DIR=' + StorageDir;
+          Changed := True;
+        end;
+      end
+      else if Copy(Line, 1, 13) = 'DATABASE_URL=' then
+      begin
+        P := Pos('://', Line);
+        if P > 0 then
+        begin
+          Q := P + 3;
+          while (Q <= Length(Line)) and (Line[Q] <> '@') do
+            Q := Q + 1;
+          if Q <= Length(Line) then
+          begin
+            Host := Copy(Line, Q + 1, Length(Line));
+            if (Pos('127.0.0.1', Host) = 0) and (Pos('localhost', Host) = 0) then
+            begin
+              Log(EnvFile + ': база на другом компьютере — STORAGE_DIR не меняю');
+              Exit;
+            end;
+          end;
+        end;
+      end;
+      if (I <= Length(S)) or (Line <> '') then
+        { Синтетический последний проход не добавляет пустую строку в конец }
+        ResultText := ResultText + Line + #13#10;
+      Line := '';
+    end;
+  end;
+  if not LineFound then
+  begin
+    ResultText := ResultText + 'STORAGE_DIR=' + StorageDir + #13#10;
+    Changed := True;
+  end;
+  if Changed then
+  begin
+    Result := SaveTextUtf8(EnvFile, ResultText);
+    if Result then
+      Log('В ' + EnvFile + ' прописан каталог архивов: ' + StorageDir);
+  end;
 end;
 
 { Подсказка к коду возврата программ PostgreSQL (initdb, pg_ctl, psql).
@@ -344,21 +789,276 @@ begin
       'или не той разрядности — переустановите портал.' + #13#10;
 end;
 
+{ ---- Приём существующего кластера ------------------------------------- }
+
+{ Убирает из текста pg_hba.conf временный блок установщика: строку с меткой
+  TRUST_MARK и две следующие за ней строки (trust-правила для 127.0.0.1 и
+  ::1). Нужен и до записи — прерванная прошлая установка не должна оставить
+  кластер с входом без пароля, — и при восстановлении файла: он возвращается
+  таким, каким был до установщика. }
+function StripInstallerTrust(const Text: String): String;
+var
+  S, Line: String;
+  I, Skip: Integer;
+begin
+  Result := '';
+  S := Text;
+  Line := '';
+  Skip := 0;
+  for I := 1 to Length(S) + 1 do
+  begin
+    { Конец строки — только #10; #13 из CRLF в строку не попадает (иначе
+      каждая строка удваивалась бы пустой) }
+    if (I <= Length(S)) and (S[I] <> #10) then
+    begin
+      if S[I] <> #13 then
+        Line := Line + S[I];
+    end
+    else
+    begin
+      if Pos(TRUST_MARK, Line) > 0 then
+        { Метка установщика: две следующие строки — наши trust-правила }
+        Skip := 2
+      else if (Skip > 0) and (Trim(Line) <> '') then
+        Skip := Skip - 1
+      else if (I <= Length(S)) or (Line <> '') then
+        { Последний, синтетический проход (I = Length(S)+1) пустую строку не
+          добавляет: иначе в конце файла появлялась бы лишняя пустая строка }
+        Result := Result + Line + #13#10;
+      Line := '';
+    end;
+  end;
+end;
+
+{ Перечитывает pg_hba.conf запущенного сервера; если сервер не запущен —
+  поднимает кластер. True — сервер работает и принял новые правила входа. }
+function PgReloadOrStart(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  { reload остановленный сервер не поднимает: ненулевой код — он не запущен }
+  RunLogged(PgBin() + '\pg_ctl.exe', Format('-D "%s" reload', [PgData()]),
+    PgRoot() + '\pg_ctl.out', ResultCode);
+  if ResultCode <> 0 then
+  begin
+    Log('pg_ctl start: ' + PgData());
+    RunLogged(PgBin() + '\pg_ctl.exe',
+      Format('-D "%s" -l "%s" -w -t 60 start', [PgData(), PgRoot() + '\pg.log']),
+      PgRoot() + '\pg_ctl.out', ResultCode);
+  end;
+  Result := ResultCode = 0;
+end;
+
+{ Одна SQL-команда через psql: -X — без psqlrc, -w — пароль не спрашивать
+  (вход по временному trust). Команда пишется во временный файл и передаётся
+  через -f: так в командной строке нет кавычек SQL. True — psql вернул 0. }
+function PsqlRun(const Port, RoleName, Database, Sql: String): Boolean;
+var
+  ResultCode: Integer;
+  SqlFile, Params: String;
+begin
+  SqlFile := ExpandConstant('{tmp}\portal-pg-adopt.sql');
+  if not SaveStringToFile(SqlFile, Sql + ';' + #13#10, False) then
+  begin
+    Log('Не записан временный SQL: ' + SqlFile);
+    Result := False;
+    Exit;
+  end;
+  { NB: строка [Code] не может начинаться с «[» — список параметров Format на той же строке }
+  Params := Format('-X -w -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p %s -U %s -d %s -f "%s"', [Port, RoleName, Database, SqlFile]);
+  RunLogged(PgBin() + '\psql.exe', Params, PgRoot() + '\psql.out', ResultCode);
+  DeleteFile(SqlFile);
+  Result := ResultCode = 0;
+end;
+
+{ Запоминает пароль роли portal в credentials.txt — реестре параметров доступа
+  (его читают установщик и Portal.exe). Для следующих установок файл —
+  источник правды: если строка «portal=…» в нём уже есть, файл не трогаем
+  (пароль действует); если файла нет — создаём; если файл есть, но без этой
+  строки — дописываем её в конец, сохраняя «postgres=…» и комментарии. }
+procedure SavePortalPassword(const PortalPw: String);
+var
+  FileName, S: String;
+  Text: AnsiString;
+begin
+  if PortalPw = '' then
+    Exit;
+  FileName := PgRoot() + '\credentials.txt';
+  if FileExists(FileName) then
+  begin
+    if PortalPasswordFromCredentials() <> '' then
+    begin
+      Log('credentials.txt уже содержит пароль роли portal — не меняю');
+      Exit;
+    end;
+    if LoadStringFromFile(FileName, Text) then
+      S := Text
+    else
+      S := '';
+    if (Length(S) > 0) and (S[Length(S)] <> #10) then
+      S := S + #13#10;
+    SaveStringToFile(FileName, S + 'portal=' + PortalPw + #13#10, False);
+    Log('В credentials.txt дописан пароль роли portal: ' + FileName);
+    Exit;
+  end;
+  SaveStringToFile(FileName, 'portal=' + PortalPw + #13#10, False);
+  Log('Записан ' + FileName + ' с паролем роли portal');
+end;
+
+{ Кластер уже есть, а пароль роли portal неизвестен: кластер создавали вручную
+  по README и credentials.txt не вели. Старый пароль не нужен: временно
+  разрешаем вход с этого компьютера без пароля (trust первыми строками
+  pg_hba.conf), перечитываем конфигурацию, подключаемся ролью-суперпользователем
+  кластера (postgres у кластера установщика, portal у кластера по README),
+  задаём роли portal новый случайный пароль, возвращаем pg_hba.conf как был и
+  перечитываем конфигурацию снова. Новый пароль сохраняется в credentials.txt.
+  '' — не удалось (pg_hba.conf всё равно возвращён на место). }
+function AdoptExistingCluster(): String;
+var
+  HbaFile, Port, NewPw, RoleName, CleanHba, Sql: String;
+  OriginalHba: AnsiString;
+  ResultCode, Index: Integer;
+  PasswordSet: Boolean;
+begin
+  Result := '';
+  NewPw := GeneratePassword(24);
+  Port := ClusterPort();
+  HbaFile := PgData() + '\pg_hba.conf';
+
+  if not LoadStringFromFile(HbaFile, OriginalHba) then
+  begin
+    Log('pg_hba.conf не прочитан: ' + HbaFile);
+    Exit;
+  end;
+  { Исходный файл без следов прошлой прерванной установки }
+  CleanHba := StripInstallerTrust(OriginalHba);
+
+  { Временный вход без пароля: строки идут первыми и выигрывают у scram-правил }
+  if not SaveStringToFile(HbaFile,
+    '# ' + TRUST_MARK + ' temporary local trust (removed after password reset)' + #13#10 +
+    'host    all             all             127.0.0.1/32            trust' + #13#10 +
+    'host    all             all             ::1/128                 trust' + #13#10 +
+    CleanHba, False) then
+  begin
+    Log('pg_hba.conf не записан: ' + HbaFile);
+    Exit;
+  end;
+
+  PasswordSet := False;
+  if PgReloadOrStart() then
+  begin
+    { Сначала меняем пароль существующей роли portal; если роли ещё не было —
+      создаём её. Логин — суперпользователь кластера, пароль не спрашивается }
+    for Index := 1 to 2 do
+    begin
+      if Index = 1 then
+        RoleName := 'postgres'
+      else
+        RoleName := 'portal';
+      Sql := Format('ALTER ROLE portal LOGIN CREATEDB PASSWORD ''%s''', [NewPw]);
+      if (not PasswordSet) and PsqlRun(Port, RoleName, 'postgres', Sql) then
+        PasswordSet := True;
+    end;
+    for Index := 1 to 2 do
+    begin
+      if Index = 1 then
+        RoleName := 'postgres'
+      else
+        RoleName := 'portal';
+      Sql := Format('CREATE ROLE portal LOGIN CREATEDB PASSWORD ''%s''', [NewPw]);
+      if (not PasswordSet) and PsqlRun(Port, RoleName, 'postgres', Sql) then
+        PasswordSet := True;
+    end;
+    { База портала: ошибка «уже существует» допустима — проверка ниже }
+    if PasswordSet then
+      PsqlRun(Port, 'portal', 'postgres',
+        'CREATE DATABASE portal OWNER portal ENCODING ''UTF8'' TEMPLATE template0');
+    { Проверка: роль portal входит в базу portal (вход ещё по trust) }
+    if PasswordSet then
+      PasswordSet := PsqlRun(Port, 'portal', 'portal', 'SELECT 1');
+  end
+  else
+    Log('Сервер PostgreSQL не запущен — см. ' + PgRoot() + '\pg_ctl.out');
+
+  { pg_hba.conf возвращаем как был: trust не должен остаться в кластере }
+  SaveStringToFile(HbaFile, CleanHba, False);
+  RunLogged(PgBin() + '\pg_ctl.exe', Format('-D "%s" reload', [PgData()]),
+    PgRoot() + '\pg_ctl.out', ResultCode);
+
+  if not PasswordSet then
+  begin
+    Log('Пароль роли portal не изменён: см. ' + PgRoot() + '\pg_ctl.out и psql.out');
+    Exit;
+  end;
+
+  SavePortalPassword(NewPw);
+  Log('Кластер принят: ' + PgData() + ', роли portal задан новый пароль, порт ' + Port);
+  Result := NewPw;
+end;
+
 { Создаёт кластер, роль и базу портала, пишет .env со случайными паролями.
+  Кластер уже есть — данные не трогаются: пароль роли portal берётся из
+  credentials.txt, а если его там нет (кластер создан вручную по README) —
+  роли задаётся новый пароль (AdoptExistingCluster).
   True — база готова (или уже была); False — показано окно с причиной. }
 function InitDatabase(): Boolean;
 var
   ResultCode: Integer;
-  SuperPw, PortalPw, PwFile, SqlFile, Uri, ConfFile, InitParams: String;
+  SuperPw, PortalPw, PwFile, SqlFile, Uri, ConfFile, InitParams, EnvFile: String;
+  ForceEnv: Boolean;
+  StorageDir: String;
 begin
   Result := True;
+  EnvFile := ExpandConstant('{app}\.env');
 
   if FileExists(PgData() + '\PG_VERSION') then
   begin
-    Log('Кластер PostgreSQL уже есть: ' + PgData() + ' — данные не трогаю');
+    Log('Кластер PostgreSQL уже есть: ' + PgData() + ' — данные не трогаю, порт ' +
+      ClusterPort());
     { База настроена раньше (вручную или прошлой версией): берём пароль
       из credentials.txt, чтобы портал запустился без правки .env руками }
-    Result := WriteEnvFile(PortalPasswordFromCredentials());
+    PortalPw := PortalPasswordFromCredentials();
+    ForceEnv := False;
+    if PortalPw = '' then
+    begin
+      { credentials.txt не вели (кластер создан вручную по README): задаём
+        роли portal новый пароль и записываем его в credentials.txt }
+      PortalPw := AdoptExistingCluster();
+      if PortalPw <> '' then
+        { Пароль роли изменён — в .env должен попасть новый. ASCII-файл (его
+          писал установщик) правим построчно, сохраняя SECRET_KEY и настройки;
+          файл с русскими комментариями (launcher, UTF-8) пишется заново, но
+          SECRET_KEY в нём сохраняется (SecretKeyFromEnv) }
+        ForceEnv := FileExists(EnvFile) and (not ReplacePasswordInEnv(EnvFile, PortalPw));
+    end;
+    if PortalPw = '' then
+      { Молча не пропускаем: иначе Portal.exe покажет лишь «Не указан пароль» }
+      MsgBox('Кластер PostgreSQL уже есть: ' + PgData() + #13#10 +
+        'Пароль роли portal неизвестен (credentials.txt нет), а сменить его ' +
+        'автоматически не удалось.' + #13#10 + #13#10 +
+        'Подробности: ' + PgRoot() + '\pg_ctl.out и ' + PgRoot() + '\psql.out' + #13#10 + #13#10 +
+        'Впишите в ' + ExpandConstant('{app}\.env') + ' строку' + #13#10 +
+        'DATABASE_URL=postgresql+asyncpg://portal:ПАРОЛЬ@127.0.0.1:' +
+        ClusterPort() + '/portal', mbError, MB_OK);
+    { Каталог архивов ответов Росреестра по записям базы: у базы, заведённой в
+      другой папке (репозиторий, другой компьютер), stored_path абсолютные, и с
+      относительным STORAGE_DIR=config/rosreestr кнопка «Просмотр документа»
+      не работает. Сервер после StopPostgres в ssInstall может быть остановлен —
+      PgReloadOrStart его поднимет (Portal.exe потом видит уже запущенный) }
+    StorageDir := '';
+    if PortalPw <> '' then
+    begin
+      if PgReloadOrStart() then
+        StorageDir := StorageDirFromDb(ClusterPort(), PortalPw)
+      else
+        Log('Сервер PostgreSQL не запущен — каталог архивов по базе не определить');
+    end;
+    { Рабочий .env с относительным STORAGE_DIR правится построчно: остальные
+      строки (SECRET_KEY, порт, правки руками) сохраняются }
+    if (StorageDir <> '') and (not ForceEnv) and FileExists(EnvFile) then
+      if not UpdateStorageDirInEnv(EnvFile, StorageDir) then
+        ForceEnv := True;
+    Result := WriteEnvFile(PortalPw, ForceEnv, StorageDir);
     Exit;
   end;
 
@@ -447,8 +1147,9 @@ begin
   SaveStringToFile(PgRoot() + '\credentials.txt',
     'portal=' + PortalPw + #13#10 + 'postgres=' + SuperPw + #13#10, False);
 
-  { 6. Настройки портала: строка подключения и SECRET_KEY }
-  Result := WriteEnvFile(PortalPw);
+  { 6. Настройки портала: строка подключения и SECRET_KEY (каталог архивов
+    ответов — обычный: база только что создана, ответов в ней нет) }
+  Result := WriteEnvFile(PortalPw, False, '');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

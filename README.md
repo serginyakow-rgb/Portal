@@ -72,7 +72,7 @@ start.bat admin      :: создать администратора портал
 может запросить для Python доступ в брандмауэре — без него портал не откроется
 с других компьютеров конторы.
 
-## Установщик для Windows (`Portal-Setup-1.4.3.exe`)
+## Установщик для Windows (`Portal-Setup-1.4.5.exe`)
 
 Готовая сборка не требует Python и VS Code на компьютере конторы: приложение
 упаковано вместе с интерпретатором и библиотеками, а установщик ставит его
@@ -94,12 +94,34 @@ DLL»), кластер не создаётся, и портал показыва
 `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt`. Если кластер уже есть
 (`data\PG_VERSION`), установщик его не трогает — данные сохраняются при
 обновлении версии и переустановке; недостающий `.env` (или файл с заглушкой
-`CHANGE-ME`) он создаёт по паролю роли `portal` из `credentials.txt`. Файл `.env`
+`CHANGE-ME`) он создаёт по паролю роли `portal` из `credentials.txt`
+(начиная с 1.4.4). Если кластер заводили вручную по README и `credentials.txt`
+не вели, установщик сам задаёт роли `portal` новый случайный пароль: на время
+смены разрешает вход с этого компьютера без пароля (`trust` в `pg_hba.conf`),
+меняет пароль, возвращает `pg_hba.conf` как был и записывает пароль в
+`credentials.txt`; если это не удалось, показывается окно с причиной и готовой
+строкой `DATABASE_URL`. Порт в `.env` берётся из настроек кластера
+(`postgresql.conf` / `postgresql.auto.conf`) — у кластера по README это 5433,
+а не 5432. `credentials.txt` установщик только дополняет: если строка
+`portal=…` в нём уже есть, файл не меняется, а рабочий `.env` не
+перезаписывается — пароль, порт и `SECRET_KEY` переживают обновление версии.
+Если `.env` указывает на базу другого компьютера (`DATABASE_URL` не на
+`127.0.0.1`), установщик его не трогает вовсе.
+Файл `.env`
 от версии портала до 06.12.2026 со строкой
 `DATABASE_URL=sqlite+aiosqlite:///./portal.db` установщик заменяет на настройки
 PostgreSQL: SQLite из портала удалена, и со старым файлом `Portal.exe` не
 запускался («No module named 'aiosqlite'»); старый `portal.db` остаётся рядом
 как архив.
+Начиная с 1.4.5 установщик прописывает в `.env` каталог архивов ответов
+Росреестра (`STORAGE_DIR`): если в базе уже есть ответы и их ZIP-файлы лежат на
+диске (базу вели в папке репозитория или перенесли с другого компьютера — в
+`stored_path` записаны абсолютные пути), в `.env` попадает абсолютный путь этой
+папки. С относительным `STORAGE_DIR=config/rosreestr` (папка рядом с
+`Portal.exe`) такие архивы не находились, и в разделе «Ответы из Росреестра»
+пропадала кнопка «Просмотр документа». Абсолютный `STORAGE_DIR`, вписанный
+руками, и `.env` с базой на другом компьютере установщик не трогает; у свежей
+базы остаётся `config/rosreestr`.
 
 **Как это работает после установки.** Установщик кладёт программу в
 `%LOCALAPPDATA%\Programs\NotaryPortal`, создаёт ярлыки в меню «Пуск» (и по
@@ -163,7 +185,7 @@ PostgreSQL: SQLite из портала удалена, и со старым фа
 ### Сборка установщика
 
 ```powershell
-venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.3.exe
+venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.5.exe
 venv\Scripts\python.exe desktop\build.py --version 1.5.0 # другая версия
 venv\Scripts\python.exe desktop\build.py --pg-dir D:\pg\pgsql # свой PostgreSQL 17
 venv\Scripts\python.exe desktop\build.py --install-inno   # доставить Inno Setup
@@ -208,6 +230,45 @@ desktop/
 
 Для сборки нужен интерпретатор из `venv`, PostgreSQL 17 (см. выше) и Inno
 Setup 6 (ключ `--install-inno` скачивает его сам).
+
+### Выпуск релиза на GitHub
+
+Репозиторий публичный (`https://github.com/serginyakow-rgb/Portal`), но сам
+установщик в git не попадает: `desktop\dist\`, `desktop\build\` и
+`desktop\output\` перечислены в `.gitignore`. Готовая сборка передаётся через
+GitHub Releases: к аннотированному тегу `v<версия>` прикладывается один файл
+`Portal-Setup-<версия>.exe` (образец — релиз `v1.4.3` от 21.12.2026). Порядок
+выпуска:
+
+1. Поднять версию: `#define AppVersion` в `desktop\portal.iss`, `--version` по
+   умолчанию в `desktop\build.py`, заголовок и пример сборки в этом файле;
+   выпуск дописать в `PROJECT_MAP.md`, запись о работе — в
+   `.cline\CHANGELOG_WORK.md` (сверху, новые записи первыми).
+2. Собрать: `venv\Scripts\python.exe desktop\build.py` →
+   `desktop\output\Portal-Setup-<версия>.exe`. Если менялся только
+   `portal.iss` и `Portal.exe` пересобирать не нужно — ключ `--skip-exe`.
+3. Поставить установщик поверх на этом компьютере (можно молча:
+   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEMP%\portal-setup-<версия>.log`),
+   проверить журнал установки, `.env` и запуск портала; размеры `Portal.exe` и
+   установщика записать в `PROJECT_MAP.md` и журнал.
+4. Закоммитить правки в `main` и отправить: `git push origin main`.
+5. Поставить аннотированный тег и отправить его:
+   `git tag -a v<версия> -m "Portal v<версия> - installer for Windows"`,
+   `git push origin v<версия>`.
+6. Оформить релиз на GitHub: тег `v<версия>`, заголовок «Portal <версия> —
+   установщик для Windows», описание по образцу `v1.4.3` — «Что нового в
+   <версия>» (пункты из журнала), «Установка», «Файл» (имя, размер в байтах,
+   SHA-256, ProductVersion); вложить `Portal-Setup-<версия>.exe`. Через
+   веб-интерфейс (Releases → Draft a new release) или REST API:
+   `POST /repos/serginyakow-rgb/Portal/releases`, затем
+   `POST <upload_url>?name=Portal-Setup-<версия>.exe` (`upload_url` приходит в
+   ответе, без `{?name,label}`). Хеш файла:
+   `(Get-FileHash desktop\output\Portal-Setup-<версия>.exe -Algorithm SHA256).Hash`.
+7. Дописать в шапку `.cline\CHANGELOG_WORK.md` и в `memory-bank\activeContext.md`
+   хеш коммита и тег, закоммитить («Память проекта: все правки отправлены на
+   GitHub (<хеш>)») и отправить.
+
+Команда `gh` не нужна: хватает веб-интерфейса GitHub или его REST API.
 
 ## Вход и роли
 

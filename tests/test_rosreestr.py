@@ -3926,6 +3926,96 @@ def test_zip_members_lists_files_without_directories(tmp_path: Path) -> None:
     assert rosreestr_files.zip_members(broken) == []
 
 
+def test_resolve_path_finds_archive_by_name_in_storage(
+    storage: Path, tmp_path: Path
+) -> None:
+    """Путь из базы — из другой папки, а файл лежит в STORAGE_DIR: найден.
+
+    Так бывает, когда база велась в папке репозитория (в ``stored_path`` —
+    абсолютный путь той машины) или её перенесли. Имя архива на диске —
+    случайный UUID, поэтому совпадение имени и есть тот же файл. Поиск идёт
+    только внутри STORAGE_DIR: файл с чужим именем не отдаётся.
+    """
+    archive = rosreestr_files.save_archive(b"PK\x03\x04data", "report.zip")
+    foreign = str(tmp_path / "repo" / "config" / "rosreestr" / archive.name)
+    assert not Path(foreign).exists()
+    assert rosreestr_files.resolve_path(foreign) == archive.resolve()
+
+    # Файла с таким именем в хранилище нет — None: за пределы каталога не идём
+    other = str(tmp_path / "repo" / "config" / "rosreestr" / "deadbeef.zip")
+    assert rosreestr_files.resolve_path(other) is None
+    # Каталог вместо файла и «..» запасной поиск не подхватывает
+    assert rosreestr_files.resolve_path(str(tmp_path)) is None
+    assert rosreestr_files.resolve_path("..") is None
+
+
+def test_remove_file_by_name_touches_only_storage_copy(
+    storage: Path, tmp_path: Path
+) -> None:
+    """Удаление по «чужому» пути стирает файл из STORAGE_DIR, а не рядом с ним."""
+    archive = rosreestr_files.save_archive(b"PK\x03\x04data", "report.zip")
+    foreign_dir = tmp_path / "repo" / "config" / "rosreestr"
+    foreign_dir.mkdir(parents=True)
+    outside = foreign_dir / archive.name
+    outside.write_bytes(b"PK\x03\x04outside")
+
+    assert rosreestr_files.remove_file(str(outside)) is True
+    assert not archive.exists()
+    assert outside.read_bytes() == b"PK\x03\x04outside"
+
+
+async def test_html_preview_button_when_stored_path_from_another_folder(
+    storage: Path,
+    session_maker: async_sessionmaker,
+    client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    """Глаз есть и у ответа, чей ``stored_path`` указывает на другую папку.
+
+    В ``stored_path`` — абсолютный путь машины, где велась база (папка
+    репозитория), архив лежит в STORAGE_DIR портала. Файл находится по имени:
+    список и карточка показывают «Просмотр документа», а /files/archive-pdf
+    отдаёт PDF из архива.
+    """
+    pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    data = zip_bytes(
+        {
+            "report.xml": SPRAVKA_XML.encode("utf-8"),
+            "Документ 02-59-0000000-1 ЭП.pdf": pdf,
+        }
+    )
+    async with session_maker() as db:
+        response, _ = await rosreestr_response_service.import_attachment(
+            db,
+            attachment(
+                "Справка о правах отд. л._2026-01-15_Иванов Иван Иванович.zip", data
+            ),
+        )
+        response_id = response.id
+        name = Path(response.stored_path or "").name
+        foreign = tmp_path / "repo" / "config" / "rosreestr" / name
+        response.stored_path = str(foreign)
+        await db.commit()
+
+    assert not foreign.exists()
+    page = await client.get("/rosreestr/")
+    assert page.status_code == 200
+    rows = re.findall(r"<tr>(.*?)</tr>", page.text, re.S)
+    row = next(
+        item for item in rows if f"/rosreestr/{response_id}/download" in item
+    )
+    assert "/files/archive-pdf?token=" in row
+    token = row.split("/files/archive-pdf?token=", 1)[1].split('"', 1)[0]
+    opened = await client.get(f"/files/archive-pdf?token={token}")
+    assert opened.status_code == 200
+    assert opened.headers["content-type"] == "application/pdf"
+    assert opened.content == pdf
+
+    detail = await client.get(f"/rosreestr/{response_id}")
+    assert detail.status_code == 200
+    assert "/files/archive-pdf?token=" in detail.text
+
+
 async def test_html_detail_archive_files_list(
     storage: Path,
     session_maker: async_sessionmaker,

@@ -13,7 +13,10 @@
 
 Запись и удаление блокирующие; сервис вызывает их через asyncio.to_thread.
 Удаление проверяет, что путь находится внутри STORAGE_DIR: значение из базы
-не должно позволить стереть чужой файл.
+не должно позволить стереть чужой файл. Запись из базы указывает на другую
+папку (базу перенесли или портал поставлен в другой каталог) — файл с тем же
+именем ищется внутри STORAGE_DIR (``resolve_path``): имена на диске —
+случайные UUID, поэтому совпадение имени и есть тот же архив.
 """
 from __future__ import annotations
 
@@ -72,18 +75,32 @@ def resolve_path(stored_path: str | None) -> Path | None:
 
     Проверка вложенности обязательна: путь приходит из базы, и без неё
     подменённое значение увело бы скачивание за пределы каталога.
+
+    Путь из базы бывает из другой папки (портал поставлен на компьютер, где
+    база велась в папке репозитория, или базу перенесли): тогда записанный
+    абсолютный путь на диск не указывает, и файл ищется по имени внутри
+    STORAGE_DIR. Имена архивов на диске — случайные UUID, поэтому совпадение
+    имени означает тот же файл; поиск идёт в каталоге хранения, так что
+    подменённое значение по-прежнему не выводит за его пределы.
     """
     text = (stored_path or "").strip()
     if not text:
         return None
     candidate = Path(text)
+    name = candidate.name
+    if name in ("", ".", ".."):
+        return None
     try:
         resolved = candidate.resolve()
-        if not resolved.is_relative_to(_root()):
+        if resolved.is_relative_to(_root()):
+            return resolved if resolved.is_file() else None
+        local = _root() / name
+        if not local.is_file():
             return None
+        resolved = local.resolve()
+        return resolved if resolved.is_relative_to(_root()) else None
     except (OSError, ValueError):
         return None
-    return resolved if resolved.is_file() else None
 
 
 def zip_members(path: Path | None) -> list[str]:

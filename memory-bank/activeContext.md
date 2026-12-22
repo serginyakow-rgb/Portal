@@ -1,4 +1,4 @@
-# Текущий контекст (обновлено: 2026-12-20)
+# Текущий контекст (обновлено: 2026-12-22)
 
 Сводка состояния портала. Подробные записи задач за октябрь и ноябрь — в архиве
 (ссылки в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
@@ -10,7 +10,7 @@
 - База — только PostgreSQL 17.5: переносная сборка EDB в
   `%LOCALAPPDATA%\PortalPostgreSQL`, запуск `scripts\start_pg.bat`, остановка
   `scripts\stop_pg.bat`; SQLite удалена из кода, тестов и сборки 06.12.2026.
-- Настольная сборка: `desktop/output/Portal-Setup-1.4.3.exe` (Inno Setup 6)
+- Настольная сборка: `desktop/output/Portal-Setup-1.4.5.exe` (Inno Setup 6)
   ставит программу в `%LOCALAPPDATA%\Programs\NotaryPortal` без прав
   администратора и сам настраивает базу — портативный PostgreSQL 17 в
   `%LOCALAPPDATA%\PortalPostgreSQL\pgsql` (в 1.4.3 рядом с его `bin`
@@ -27,7 +27,27 @@
   его в кодировке локали). Проверено на этой машине: установка (1.4.0–1.4.2),
   повторная установка, удаление без `removedata` и запуск установленного
   портала (`/auth/login` → 200); 1.4.3 собран, установка на чистой Windows
-  ещё не проверялась.
+  ещё не проверялась. В 1.4.4 (22.12.2026) установщик принимает и кластер
+  без `credentials.txt`: сам задаёт роли `portal` новый пароль (временно
+  `trust` в `pg_hba.conf` с меткой `portal-installer`, затем файл
+  возвращается байт-в-байт), порт берёт из настроек кластера (`ClusterPort`),
+  `credentials.txt` только дополняет, а рабочий `.env` не перезаписывает;
+  проверено установкой поверх на этой машине (порт 5433, `/auth/login` → 200).
+  Пароль роли `portal` в кластере с тех пор — из
+  `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt` (проектный `.env` для
+  разработки и тестов нужно обновить руками).
+  В 1.4.5 (22.12.2026) установщик определяет каталог архивов ответов
+  Росреестра по записям базы (`StorageDirFromDb`: `psql` с
+  `client_encoding=UTF8`, `Utf8Decode`, папка первого существующего
+  `stored_path`) и прописывает его в `STORAGE_DIR` — в рабочий `.env`
+  построчно (`UpdateStorageDirInEnv`), в новый/переписываемый — сразу;
+  `.env` пишется в UTF-8 без BOM (`SaveTextUtf8`). Без этого у базы из папки
+  репозитория (в `stored_path` абсолютные пути) с относительным
+  `STORAGE_DIR=config/rosreestr` пропадала кнопка «Просмотр документа»;
+  вторая линия — `rosreestr_files.resolve_path` ищет файл по имени внутри
+  `STORAGE_DIR`. Проверено установкой поверх на этой машине (`.env`:
+  357 Б, 7 CRLF, без BOM, `STORAGE_DIR` = папка архивов из базы;
+  `/rosreestr/` → 200, 65 кнопок-«глаз», PDF отдаётся 200 `application/pdf`).
 - Работают: вход по ФИО и паролю с ролями («Пользователи», «Мой профиль»),
   «База знаний» (`templates_db`), «Задачи» (канбан, корзина, «Контакты»,
   значок срока), 6 страниц калькуляторов, «Резервное копирование» с
@@ -319,6 +339,41 @@
 ## Последние изменения
 
 По одной строке на задачу; подробности — `memory-bank/archive/progress-2026-12.md`.
+
+- **22.12.2026** — установщик 1.4.5: `STORAGE_DIR` (каталог архивов ответов
+  Росреестра) определяется по записям базы и прописывается в `.env`
+  (`StorageDirFromDb`, `UpdateStorageDirInEnv`), `.env` пишется в UTF-8 без
+  BOM (`SaveTextUtf8` → `SaveStringsToUTF8FileWithoutBOM`), в приложении
+  `rosreestr_files.resolve_path` ищет файл по имени внутри `STORAGE_DIR`, если
+  путь из базы ведёт в другую папку (`remove_file`/`copy_to_case_folder`
+  работают через него — чужой файл с тем же именем не трогается); тесты
+  `test_resolve_path_finds_archive_by_name_in_storage`,
+  `test_remove_file_by_name_touches_only_storage_copy`,
+  `test_html_preview_button_when_stored_path_from_another_folder`; проверено
+  установкой поверх (`.env` → абсолютный `STORAGE_DIR` из базы, `/rosreestr/`
+  → 200, кнопка-глаз и PDF). → `.cline/CHANGELOG_WORK.md`
+
+- **22.12.2026** — установщик 1.4.4: существующий кластер без
+  `credentials.txt` (заведён вручную по README, порт 5433) принимается сам —
+  `AdoptExistingCluster` временно добавляет `trust` в `pg_hba.conf` с меткой
+  `portal-installer`, меняет пароль роли `portal` через `psql -f`, возвращает
+  `pg_hba.conf` байт-в-байт (блок прошлой прерванной установки вычищается) и
+  пишет пароль в `credentials.txt`; порт берётся из `postgresql.auto.conf` /
+  `postgresql.conf` (`ClusterPort`, а не `PG_PORT` 5432); `credentials.txt`
+  только дополняется, рабочий `.env` не перезаписывается (при смене пароля
+  меняется лишь он в `DATABASE_URL`, `SECRET_KEY` сохраняется); отказ приёма —
+  окно с готовой строкой `DATABASE_URL`. Проверено установкой поверх на этой
+  машине, лог портала чистый, `/auth/login` → 200. Пароль роли `portal` в
+  кластере заменён — строку `DATABASE_URL` проектного `.env` обновить руками.
+  → `.cline/CHANGELOG_WORK.md`
+
+- **22.12.2026** — резервная копия портала целиком собрана и вынесена из
+  проекта: папка `Rezerv/` (родной `portal-backup-*.json` с открытыми
+  паролями и ключом Google, `pg_dump -Fc` всей БД — наследственные дела 677,
+  ответы Росреестра 224, `.env`, `mail.env`, `config/` — `mail.json`, 224 ZIP,
+  ключ и токен Google) добавлена в `.gitignore`; пользователь перенёс её из
+  каталога проекта — **в проекте папки нет**, код портала не менялся.
+  → `.cline/CHANGELOG_WORK.md`
 
 - **20.12.2026** — установщик 1.4.3 (чистая Windows без пакета VC++):
   `desktop/build.py` копирует библиотеки Visual C++ 2015–2022 из `System32` в

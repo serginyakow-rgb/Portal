@@ -41,6 +41,230 @@ PostgreSQL 17 «под ключ»: кластер, роль и база `portal`
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 22.12.2026 — установщик 1.4.5: каталог архивов ответов Росреестра (`STORAGE_DIR`) по записям базы, файл ищется по имени внутри хранилища, `.env` пишется в UTF-8
+
+Наблюдение: на компьютере, где база заведена в папке репозитория
+(`config\rosreestr`, в `stored_path` — абсолютные пути), установленный портал с
+`.env` установщика (`STORAGE_DIR=config/rosreestr` относительно папки
+`NotaryPortal`) архивов не находил: в списке ответов и в карточке пропадала
+кнопка «Просмотр документа», хотя скачивание архива работало.
+
+- `app/services/rosreestr_files.py` — `resolve_path`: если записанный в базе
+  путь вне `STORAGE_DIR` или файла там нет, файл ищется по имени внутри
+  `STORAGE_DIR` (имена на диске — случайные UUID, совпадение имени и есть тот
+  же архив); найденное всё равно проверяется на вложенность в `STORAGE_DIR`.
+  `remove_file` и `copy_to_case_folder` работают через `resolve_path`, поэтому
+  удаление стирает только копию из хранилища, файл с тем же именем в чужой
+  папке не трогается.
+- `tests/test_rosreestr.py`:
+  `test_resolve_path_finds_archive_by_name_in_storage`,
+  `test_remove_file_by_name_touches_only_storage_copy`,
+  `test_html_preview_button_when_stored_path_from_another_folder` (список,
+  `/files/archive-pdf` и карточка при «чужом» `stored_path`).
+- `desktop/portal.iss` (`#define AppVersion "1.4.5"`):
+  - `StorageDirFromDb(порт, пароль)` — `psql -X -w -q -t -A -f` с
+    `SET client_encoding TO 'UTF8'` читает `stored_path` из
+    `notary_probate.rosreestr_responses` (свежие по `id DESC`), вывод
+    раскодируется `Utf8Decode` (в путях кириллица — имя пользователя), берётся
+    первый существующий файл вида `C:\…`, результатом — его папка;
+  - `UpdateStorageDirInEnv(файл, каталог)` — построчно правит существующий
+    `.env`: относительный `STORAGE_DIR=` заменяется найденным каталогом,
+    абсолютный `STORAGE_DIR` (задан руками) и `.env` с базой на другом
+    компьютере не трогаются, без строки `STORAGE_DIR=` она дописывается; файл
+    не ASCII (комментарии лаунчера) — возвращает False, и `.env` переписывает
+    `WriteEnvFile` с сохранением `SECRET_KEY`;
+  - `SaveTextUtf8` (`SaveStringsToUTF8FileWithoutBOM`) — `.env` пишется в UTF-8
+    без BOM: `SaveStringToFile` пишет в кодировке локали, и русский путь в
+    `STORAGE_DIR` ломал файл для pydantic (для ASCII байты те же: 357 Б,
+    7 строк CRLF, без BOM);
+  - `InitDatabase` (существующий кластер): после пароля из `credentials.txt` —
+    `PgReloadOrStart` (после `StopPostgres` в `ssInstall` сервер бывает
+    остановлен) и `StorageDirFromDb`; найденный каталог уходит в
+    `WriteEnvFile(…, Force, StorageDir)` и в `UpdateStorageDirInEnv`. Свежая
+    база получает `config/rosreestr`, как раньше.
+- `desktop/build.py`: версия по умолчанию 1.4.5 (docstring и `--version`).
+  Документация: `README.md` (раздел установщика — абзац про `STORAGE_DIR`,
+  пример сборки; новый раздел «Выпуск релиза на GitHub» — порядок выпуска:
+  версия → сборка → проверка установкой → коммит → тег `v<версия>` → релиз
+  с вложением `Portal-Setup-<версия>.exe` → хеш и тег в память),
+  `PROJECT_MAP.md` (выпуск 1.4.5 и правило выкладки через GitHub Releases),
+  `docs/setup_instruction.html` (врезка про 1.4.5),
+  `docs/modules/rosreestr.md` (абзац «Где лежат архивы»),
+  `memory-bank/activeContext.md`.
+
+Проверки:
+- `pytest tests/test_rosreestr.py` — 152 теста (6 пропусков — архивы `Test`),
+  все зелёные; `tests/test_file_preview.py`, `tests/test_clear_rosreestr.py`,
+  `tests/test_rosreestr_fingerprint.py` — зелёные. База для тестов —
+  `DATABASE_URL` с паролем из `credentials.txt` (порт 5433): в проектном `.env`
+  пароль устарел.
+- Сборка: `venv\Scripts\python.exe desktop\build.py` → `Portal.exe` 15 333 993 Б,
+  `ISCC /DAppVersion=1.4.5 …` → `desktop\output\Portal-Setup-1.4.5.exe`
+  (64 551 789 Б, 22.12.2026 11:24:18), `[Code]` скомпилировался.
+- Установка поверх на этой машине (`/VERYSILENT`, кластер 5433, `.env` с
+  относительным `STORAGE_DIR=config/rosreestr` — как после 1.4.4): в журнале —
+  «pg_ctl start», «Каталог архивов ответов по базе:
+  C:\Users\iRU\.cline\data\workspaces\chat\Portal\config\rosreestr»,
+  «В …\.env прописан каталог архивов…», «Файл настроек уже есть … — не меняю»;
+  `.env` — 357 Б, без BOM, 7 CRLF, `SECRET_KEY` и строка подключения не
+  изменились.
+- Запуск установленного `Portal.exe`: порт 8000, `/rosreestr/` → 200 (16 строк),
+  65 ссылок `/files/archive-pdf?token=`, первая отдаёт 200 `application/pdf`
+  359 232 Б (`%PDF-`), в карточке ответа кнопка-глаз есть. (Запуск из оболочки
+  агента сначала упал с `InvalidPasswordError`: в оболочке висела устаревшая
+  `DATABASE_URL` из прошлой сессии, она перекрывает `.env`; в системе
+  переменной нет — `[Environment]::GetEnvironmentVariable('DATABASE_URL', 'User'/
+  'Machine')` пусты, ярлык из «Пуск» её не наследует.)
+
+## 22.12.2026 — установщик 1.4.4: кластер без `credentials.txt` принимается сам, порт берётся из настроек кластера, параметры доступа не перезаписываются
+
+Жалоба: установка `Portal-Setup-1.4.3.exe` (и установка поверх) запускает
+портал, а он сразу падает окном «Не указан пароль PostgreSQL: замените
+CHANGE-ME в DATABASE_URL на пароль роли portal». Причина: кластер на этой
+машине заведён вручную по README (суперпользователь `portal`, порт **5433**,
+`credentials.txt` не ведётся). Установщик на существующем кластере
+(`data\PG_VERSION`) брал пароль только из `credentials.txt`, при пустом
+пароле `WriteEnvFile` молча выходил (одна строка `Log`, пользователю не
+видна), затем лаунчер писал `.env` с заглушкой `CHANGE-ME` и портом **5432**
+(константа `PG_PORT`) — пароль и порт оба неверные.
+
+- `desktop/portal.iss` (AppVersion 1.4.4):
+  - `PortFromConfFile(ConfFile)` и `ClusterPort()` — порт кластера из
+    `postgresql.auto.conf`, затем `postgresql.conf` (кавычки, комментарии,
+    только цифры; по умолчанию 5432). `WriteEnvFile` пишет `DATABASE_URL` с
+    `ClusterPort()`, а не с `PG_PORT` — у кластера по README это 5433;
+  - `AdoptExistingCluster()` — кластер есть, а пароль роли `portal` неизвестен:
+    в `pg_hba.conf` первыми строками добавляется блок `trust` для 127.0.0.1 и
+    ::1 с меткой `TRUST_MARK = 'portal-installer'`, `PgReloadOrStart()`
+    перечитывает конфигурацию (остановленный сервер поднимает `pg_ctl start`),
+    `PsqlRun()` выполняет SQL через `psql -X -w -f <временный файл>`
+    ролью-суперпользователем кластера (`postgres`, затем `portal`):
+    `ALTER ROLE portal LOGIN CREATEDB PASSWORD` → при неудаче
+    `CREATE ROLE portal …` → `CREATE DATABASE portal` → проверка `SELECT 1`
+    ролью `portal`; затем `pg_hba.conf` возвращается в исходном виде
+    (`StripInstallerTrust()` убирает и блок прерванной прошлой установки),
+    сервер снова получает `reload`, пароль пишется в `credentials.txt`;
+  - `SavePortalPassword()` — `credentials.txt` как реестр параметров доступа:
+    строку `portal=…` не перезаписывает, недостающую дописывает, сохраняя
+    `postgres=…` и комментарии; при обновлении версии пароль не меняется;
+  - `ReplacePasswordInEnv()` — если пароль роли всё же изменён, а `.env`
+    рабочий (без `CHANGE-ME`), в нём меняется только пароль в
+    `DATABASE_URL` (ASCII-файл; `SECRET_KEY`, `PORTAL_PORT`, правки руками
+    сохраняются). Файл с не-ASCII текстом (русские комментарии лаунчера в
+    UTF-8) построчно не пересобирается — пишется заново, но `SECRET_KEY`
+    сохраняется (`SecretKeyFromEnv()`, 32+ символа `0-9a-f`); теперь ключ
+    сохраняется и при починке `.env` с `CHANGE-ME`/SQLite-строкой. Строка
+    подключения не к этому компьютеру (хост после `@` — не `127.0.0.1` и не
+    `localhost`) не трогается вовсе, и `.env` тогда тоже не переписывается;
+  - `WriteEnvFile(PortalPw, Force)` — новый параметр `Force`; при отказе
+    `AdoptExistingCluster` показывается окно с причиной, путями к
+    `pg_ctl.out`/`psql.out` и готовой строкой `DATABASE_URL` (раньше —
+    только `Log`, и портал падал с «Не указан пароль PostgreSQL»);
+  - `StripInstallerTrust()`/`ReplacePasswordInEnv()`/`SecretKeyFromEnv()`:
+    строки режутся только по `#10` (`#13` из CRLF отбрасывается), и
+    синтетический последний проход не добавляет пустую строку — иначе
+    `pg_hba.conf` получал по пустой строке после каждой строки.
+- `desktop/build.py`: версия по умолчанию — 1.4.4 (docstring и `--version`).
+- Документация: `README.md` (раздел «Установщик»: приём кластера без
+  `credentials.txt`, порт из настроек кластера, `credentials.txt` только
+  дополняется, рабочий `.env` не перезаписывается, `Portal-Setup-1.4.4.exe`),
+  `PROJECT_MAP.md` (раздел о `[Code]`: новые функции, правило «параметры
+  доступа установщик только читает»), `docs/setup_instruction.html`
+  (врезка про 1.4.4), `memory-bank/activeContext.md`.
+
+Проверки (эта машина: кластер 5433 без `credentials.txt`, установка 1.4.3
+поверх, `Portal.exe` падал с окном про CHANGE-ME):
+
+- `py_compile desktop/build.py` — OK; `pytest tests/test_launcher_env.py` —
+  8 passed (лаунчер не менялся). Ошибки компиляции Inno по ходу: строка
+  `[Code]`, начинающаяся с `#` или `[` (`#13#10` и список `Format` перенесены
+  на строку выше), переменная с именем `Out` (зарезервировано) — исправлено.
+- Сборка: `venv\Scripts\python.exe desktop\build.py --version 1.4.4
+  --install-inno` (PyInstaller — `Portal.exe` 15 333 532 Б, 10:34:52; ISCC —
+  `Successful compile (45,969 sec)` последней сборки), итог
+  `desktop\output\Portal-Setup-1.4.4.exe` — 64 538 870 Б, 22.12.2026 10:57:26.
+- Тихая установка поверх рабочей (несколько прогонов, журналы
+  `desktop\output\install-*.log`, затем удалены):
+  1) кластер без `credentials.txt` → «порт 5433», `pg_ctl start`,
+     `credentials.txt` записан, «Кластер принят … порт 5433», `.env` записан с
+     `...portal:<пароль>@127.0.0.1:5433/portal`; на первом прогоне
+     `pg_hba.conf` получил лишние пустые строки (исправлено, см. выше);
+  2) повтор с исправлением: `pg_hba.conf` после установки **совпадает
+     байт-в-байт** с исходным (SHA-256 `EF22BB95…41EABF`, 122 строки), блок
+     `trust` в файле не остаётся;
+  3) `credentials.txt` есть → пароль не меняется, `.env` не переписывается
+     («Файл настроек уже есть … не меняю»), `pg_hba.conf` не меняется;
+  4) `.env` ASCII без `credentials.txt` → «заменён пароль в строке
+     DATABASE_URL», `SECRET_KEY` прежний, пароль совпал с `credentials.txt`;
+  5) `.env` с русским комментарием (UTF-8) без `credentials.txt` →
+     «есть не-ASCII текст — правлю не построчно, а файлом», `.env` записан
+     заново, `SECRET_KEY` сохранён, пароль совпал;
+  6) `.env` с `DATABASE_URL` на `10.0.0.5:5432` без `credentials.txt` →
+     «база на другом компьютере — пароль в .env не меняю», `.env` не изменился
+     (тот же SHA-256), пароль роли и `credentials.txt` при этом обновлены;
+  7) возврат к рабочему состоянию (`.env` на `127.0.0.1:5433`) — пароль в
+     строке заменён, `SECRET_KEY` прежний, `pg_hba.conf` байт-в-байт.
+- Живой запуск установленного портала (`Portal.exe --no-browser`):
+  `uvicorn` на `0.0.0.0:8001` (8000 держит сервер разработки),
+  «Портал слушает http://127.0.0.1:8001», `/auth/login` → 200 (5375 Б),
+  ошибок в `portal-desktop.log` нет. Первые запуски падали с
+  `password authentication failed for user "portal"` — в окружении терминала
+  VS Code задана переменная `DATABASE_URL` со старым паролем, и она
+  перекрывает `.env` (в реестре User/Machine её нет); с чистым окружением
+  портал поднимается.
+- Побочный эффект: пароль роли `portal` в кластере заменён на новый из
+  `%LOCALAPPDATA%\PortalPostgreSQL\credentials.txt` (сейчас
+  `portal=866cbudd2an3z2yjb74uejms`) — строку `DATABASE_URL` в **проектном**
+  `.env` (разработка и тесты на этом же кластере) нужно обновить руками: в
+  репозитории `.env` только читаем. Установленный портал после последней
+  проверки запущен и отвечает на `http://127.0.0.1:8001` (порт 8000 занят
+  сервером разработки), `/auth/login` → 200.
+
+## 22.12.2026 — резервная копия портала целиком собрана вне репозитория (папка `Rezerv`)
+
+Просьба: сохранить одной копией все данные портала — настройки с закрытыми
+ключами, доступ к почте Росреестра, «Задачи», «Наследственные дела»,
+«Ответы из Росреестра». Код портала не менялся, из правок — строка `Rezerv/`
+в `.gitignore`.
+
+- `Rezerv/portal-backup-20261222-082709.json` — родная копия
+  (`build_backup` с флагами `include_plain_passwords` и
+  `include_google_credentials`, `service.dumps`): `users` 4 (у всех
+  `hashed_password` и `password_plain`), `inheritance` 8, `card_templates` 7,
+  `templates_db` 343 (12 разделов, 72 тега, 89 блоков, 170 привязок),
+  `tasks` 57, `contacts` 21, `google_calendar` — почта аккаунта, ключ
+  OAuth-клиента и токен в base64.
+- `Rezerv/portal-db-20261222-082714.dump` — `pg_dump -Fc` всей БД `portal`
+  (обе схемы): `notary_probate.cases` 677, `properties` 31,
+  `rosreestr_responses` 224, `rosreestr_response_hashes` 377 и таблицы
+  `public` (`users`, `tasks`, `contacts`, `card_templates`,
+  `inheritance_tariffs`, `sections`, `tags`, `template_blocks`, `block_tags`,
+  `alembic_version`): наследственные дела и ответы Росреестра в реестр
+  разделов копии не входят, поэтому — дампом.
+- `Rezerv/.env`, `Rezerv/mail.env` — `SECRET_KEY`, `DATABASE_URL`,
+  `ACCESS_TOKEN_EXPIRE_MINUTES`; `MAIL_*` (включая `MAIL_PASSWORD`).
+- `Rezerv/config/` — копия папки настроек (231 файл, 100,1 МБ):
+  `google_calendar/credentials.json`, `token.json`, `account.txt`;
+  `rosreestr/mail.json` (ящик с паролем и настройки обработки),
+  `recent_links.json`, `recent_files.json`, 224 ZIP-архива ответов (по одному
+  на строку `rosreestr_responses`); `inheritance_cases/settings.json`.
+- `Rezerv/README.txt` — опись, счётчики, команды проверки и восстановления
+  (`pg_restore`, «Настройки → Резервное копирование»).
+- Сборка: PostgreSQL поднят `scripts\start_pg.bat` (порт 5433); одноразовые
+  скрипты — в `%TEMP%` (в репозиторий не попали, удалены); `pg_dump` — из
+  `C:\Program Files\PostgreSQL\17\bin`, пароль роли — через `PGPASSWORD`,
+  не в командной строке.
+- Проверки: SHA256 всех 231 файла `config/` и `.env`/`mail.env` совпали с
+  источником; `pg_restore -l` читает дамп, счётчики таблиц совпали с живой БД;
+  JSON разобран, разделы и секреты на месте; `git check-ignore` подтвердил
+  `Rezerv/`, `git status` показывал только `M .gitignore`.
+
+**Папки `Rezerv` в проекте нет**: 22.12.2026 пользователь перенёс её из
+каталога проекта, копия хранится вне репозитория. Строка `Rezerv/` в
+`.gitignore` оставлена — если копию соберут в проекте снова, в git она не
+попадёт. В копию не входят папки наследственных дел на диске
+(`cases.case_folder`), логи, `venv/`, `backups/`.
+
 ## 20.12.2026 — установщик 1.4.3: библиотеки Visual C++ для PostgreSQL, `alembic.ini` без кириллицы, `.env` с `CHANGE-ME` лечится по `credentials.txt`
 
 Жалоба: `Portal-Setup-1.4.2.exe` на чистой Windows 10/11 (виртуальная машина,

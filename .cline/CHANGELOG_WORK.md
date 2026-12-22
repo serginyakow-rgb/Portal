@@ -50,6 +50,51 @@ PostgreSQL 17 «под ключ»: кластер, роль и база `portal`
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 22.12.2026 — полная проверка портала после выпуска 1.4.6: тесты, живой сервер, схема, шаблоны, статика
+
+Код и настройки не менялись — только прогон проверок (read-only, рабочая база
+только читалась).
+
+Проверки:
+- `venv\Scripts\python.exe -m pytest -o addopts= -q -rs --tb=short` (полный
+  `tests/`, тестовая база): `382 tests collected` → 376 passed, 6 skipped,
+  0 failed; `.pytest_cache\v\cache\lastfailed` — `{}`, в выводе нет `F`/`E`.
+  Пропуски — только тесты на реальных архивах выписок из Росреестра
+  (`tests/test_rosreestr.py`, папок `Test/` и `test-zip/` на машине нет).
+  Из предупреждений — лишь `DeprecationWarning` `python-jose`
+  (`datetime.utcnow()`).
+- `scripts/check_pages.py --url http://127.0.0.1:8000` (рабочий uvicorn,
+  рабочая база): 13 адресов, все 200, медианы 6,8–33,7 мс.
+- Дополнительный read-only обход 28 адресов (GET с токеном администратора,
+  временный скрипт вне репозитория) — все 200, `Traceback` в ответах нет:
+  `/`, `/docs`, `/openapi.json`, `/rosreestr/`, `/settings`,
+  `/settings/backup`, `/settings/card-templates`, `/settings/google-calendar`,
+  `/settings/inheritance-tariff`, `/settings/users`, `/cases/new`,
+  `/cases/222`, `/cases/222/edit`, `/rosreestr/1458`,
+  `/templates-db/search`, `/templates-db/blocks/new`,
+  `/templates-db/sections/new`, `/tasks/create`, 9 калькуляторов; JSON-API —
+  `/api/v1/cases`, `/api/v1/rosreestr`, `/settings/backup/files`,
+  `/tasks/state`, `/templates-db/blocks/more`.
+- `alembic current` → `0013_rosreestr_after_reg_title (head)`; `alembic check`
+  → «No new upgrade operations detected».
+- `python -m compileall -q app alembic scripts desktop tests` — 0 ошибок;
+  Jinja2 — 44 шаблона компилируются; `node --check` (node v26.13.0) —
+  21 JS-файл OK; `git diff --check` — чисто.
+- Рабочая база (только `count(*)`): пользователи 5, `notary_probate.cases`
+  245, `rosreestr_responses` 201, `rosreestr_response_hashes` 350, задачи 40,
+  контакты 21, `card_templates` 7, `inheritance_tariffs` 8,
+  `notary_probate.properties` 14.
+- Сборка на месте: `desktop\output\Portal-Setup-1.4.6.exe` — 64 048 596 Б,
+  22.12.2026 22:15:16, SHA-256
+  `7228C49200DCC5D2614EFCDD54FE68963335096C01529878CF077CAAFC014A61`.
+- Намеренно не запускалось: синхронизация почты (IMAP) и Google Календарь
+  (внешние сервисы, побочные эффекты; покрыто тестами с заглушками), запись
+  в рабочую базу (покрыто тестами на тестовой базе), повторный запуск
+  установленного `Portal.exe` 1.4.6 (проверен при сборке; рабочий сервер на
+  8000 не трогался).
+- Мелочь: `.cline/PROJECT_MAP.md` всё ещё пишет «112 тестов» (по факту 382) —
+  не правилось.
+
 ## 22.12.2026 — установщик 1.4.6: валидатор пунктов шаблона карточки, сборка на этой машине
 
 - `app/modules/settings/schemas.py`: `CardTemplateInput.validate_checks` —

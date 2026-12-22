@@ -29,7 +29,7 @@
 #define AppExeName "Portal.exe"
 ; Версию передаёт build.py ключом /DAppVersion=...
 #ifndef AppVersion
-  #define AppVersion "1.4.5"
+  #define AppVersion "1.4.6"
 #endif
 ; Папку портативного PostgreSQL передаёт build.py ключом /DPgDir=...
 #ifndef PgDir

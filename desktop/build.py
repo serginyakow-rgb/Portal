@@ -25,7 +25,7 @@
 
 Ключи:
 
-* ``--version 1.4.5`` — версия установщика (по умолчанию ``1.4.5``);
+* ``--version 1.4.6`` — версия установщика (по умолчанию ``1.4.6``);
 * ``--skip-exe`` — не пересобирать Portal.exe, взять готовый из ``dist``;
 * ``--skip-installer`` — остановиться на папке ``dist/Portal``;
 * ``--pg-dir PATH`` — папка PostgreSQL 17 (по умолчанию ищется в
@@ -358,7 +358,7 @@ def build_installer(version: str, pg_dir: Path, vc_dir: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     """Выполняет шаги сборки по порядку и печатает путь к готовому установщику."""
     parser = argparse.ArgumentParser(description="Сборка установщика портала")
-    parser.add_argument("--version", default="1.4.5", help="версия установщика")
+    parser.add_argument("--version", default="1.4.6", help="версия установщика")
     parser.add_argument("--skip-exe", action="store_true", help="не пересобирать Portal.exe")
     parser.add_argument(
         "--skip-installer", action="store_true", help="только папка dist/Portal"

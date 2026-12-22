@@ -486,7 +486,7 @@ desktop/build.py               сборка одной командой (pip -> 
 `output/Portal-Setup-<версия>.exe`. Шаблоны и статика кладутся рядом с exe
 намеренно: `app/main.py` монтирует их относительными путями от рабочего
 каталога, а не от `_internal`. Версию задаёт `desktop/build.py` (`--version`,
-по умолчанию `1.4.5`) ключом `/DAppVersion`, запасное значение —
+по умолчанию `1.4.6`) ключом `/DAppVersion`, запасное значение —
 `#define AppVersion` в `portal.iss`; выпуск 1.2.0 (07.11.2026): 773 файла,
 `Portal.exe` 13 474 999 байт, установщик 34 933 640 байт; выпуск 1.4.0
 (19.12.2026): установщик с портативным PostgreSQL — 63 541 870 байт; выпуск
@@ -504,7 +504,10 @@ PostgreSQL (`/DVcDir` → `pgsql\bin`), `alembic.ini` без кириллицы,
 по записям базы (`StorageDirFromDb`, `UpdateStorageDirInEnv`), `.env` пишется
 в UTF-8 без BOM (`SaveTextUtf8`), файл архива ищется по имени внутри
 `STORAGE_DIR` (`resolve_path`) — `Portal.exe` 15 333 993 Б, установщик
-64 551 789 Б.
+64 551 789 Б;
+выпуск 1.4.6 (22.12.2026): исправлен валидатор пунктов шаблона карточки
+(`CardTemplateInput.validate_checks` возвращает очищенный список) —
+`Portal.exe` 15 310 559 Б, установщик 64 048 596 Б.
 
 Готовый установщик в git не хранится (`desktop/dist/`, `desktop/build/`,
 `desktop/output/` — в `.gitignore`): сборка выкладывается вложением к

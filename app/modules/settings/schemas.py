@@ -92,6 +92,7 @@ class CardTemplateInput(BaseModel):
             raise ValueError(
                 f"Пунктов проверки слишком много (максимум {MAX_TEMPLATE_CHECKS})"
             )
+        return cleaned
 
 
 class MailAccountInput(BaseModel):

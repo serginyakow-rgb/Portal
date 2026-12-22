@@ -72,7 +72,7 @@ start.bat admin      :: создать администратора портал
 может запросить для Python доступ в брандмауэре — без него портал не откроется
 с других компьютеров конторы.
 
-## Установщик для Windows (`Portal-Setup-1.4.5.exe`)
+## Установщик для Windows (`Portal-Setup-1.4.6.exe`)
 
 Готовая сборка не требует Python и VS Code на компьютере конторы: приложение
 упаковано вместе с интерпретатором и библиотеками, а установщик ставит его
@@ -185,7 +185,7 @@ PostgreSQL: SQLite из портала удалена, и со старым фа
 ### Сборка установщика
 
 ```powershell
-venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.5.exe
+venv\Scripts\python.exe desktop\build.py                 # Portal-Setup-1.4.6.exe
 venv\Scripts\python.exe desktop\build.py --version 1.5.0 # другая версия
 venv\Scripts\python.exe desktop\build.py --pg-dir D:\pg\pgsql # свой PostgreSQL 17
 venv\Scripts\python.exe desktop\build.py --install-inno   # доставить Inno Setup

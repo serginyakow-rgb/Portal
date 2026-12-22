@@ -48,6 +48,33 @@ PostgreSQL 17 «под ключ»: кластер, роль и база `portal`
 Подробности за октябрь–ноябрь — в архиве (ссылки
 в конце файла), декабрьская хроника — в `memory-bank/archive/progress-2026-12.md`.
 
+## 22.12.2026 — установщик 1.4.6: валидатор пунктов шаблона карточки, сборка на этой машине
+
+- `app/modules/settings/schemas.py`: `CardTemplateInput.validate_checks` —
+  добавлен `return cleaned` (валидатор возвращал `None`, и форма «Добавить
+  шаблон» с отмеченными пунктами проверки отклонялась Pydantic).
+- Версия 1.4.6: `desktop/portal.iss` (`#define AppVersion "1.4.6"`),
+  `desktop/build.py` (docstring и `--version` по умолчанию), `README.md`
+  (заголовок «Установщик для Windows (`Portal-Setup-1.4.6.exe`)» и пример
+  сборки), `PROJECT_MAP.md` (версия по умолчанию и выпуск 1.4.6).
+
+Проверки:
+- Сборка: `venv\Scripts\python.exe desktop\build.py` → `Portal.exe`
+  15 310 559 Б (22.12.2026 22:13:39), `ISCC /DAppVersion=1.4.6
+  /DPgDir=…\PortalPostgreSQL\pgsql /DVcDir=…\desktop\build\vcredist` →
+  `Successful compile (88,531 sec)`, `desktop\output\Portal-Setup-1.4.6.exe`
+  — 64 048 596 Б, 22.12.2026 22:15:16, ProductVersion 1.4.6, SHA-256
+  `7228C49200DCC5D2614EFCDD54FE68963335096C01529878CF077CAAFC014A61`.
+- Установка поверх на этой машине (`/VERYSILENT`, кластер 5432, журнал
+  `%TEMP%\portal-setup-1.4.6.log`): в журнале — «pg_ctl start»,
+  «В …\NotaryPortal\.env прописан каталог архивов:
+  C:\Users\azaza\.cline\data\workspaces\chat\Portal\config\rosreestr»,
+  «Файл настроек уже есть … — не меняю»; `.env` — 359 Б, 7 CRLF, без BOM,
+  `STORAGE_DIR` — абсолютный путь из базы.
+- Запуск установленного `Portal.exe` (порт 8001 — 8000 занят рабочим
+  сервером): `/auth/login` → 200 (5375 Б), `/` и `/dashboard` → 303.
+- `py_compile desktop/build.py` — чисто, `git diff --check` — чисто.
+
 ## 22.12.2026 — сборка установщика на другом компьютере: `desktop/pgsql/` в `.gitignore`, требования к машине сборки в README
 
 Вопрос: можно ли собрать установщик на другом компьютере, не привязан ли он к

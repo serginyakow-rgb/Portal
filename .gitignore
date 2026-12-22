@@ -79,6 +79,10 @@ desktop/build/
 desktop/output/
 desktop/portal.ico
 
+# Дистрибутив PostgreSQL 17 для сборки установщика (bin, lib, share, ~130 МБ):
+# скачивается с сайта EDB, в публичный репозиторий не попадает
+desktop/pgsql/
+
 # Редакторы / ОС
 .vscode/
 .idea/
